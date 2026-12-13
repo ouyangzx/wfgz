@@ -534,7 +534,7 @@ class ArtifactStore {
     this.save();
 
     analytics.track('meta_upgrade', {
-      system: 'sect_talent',
+      system: 'artifact',
       item_id: `artifact_${slot}_lv${cur.level}`,
       cost_currency: cost.spiritStones,
       power_before: powerBefore,
@@ -629,7 +629,7 @@ class ArtifactStore {
     this.save();
 
     analytics.track('meta_upgrade', {
-      system: 'sect_talent',
+      system: 'artifact',
       item_id: `artifact_${slot}_ascend_${cur.quality}`,
       cost_currency: asc.cost.spiritStones,
       power_before: powerBefore,

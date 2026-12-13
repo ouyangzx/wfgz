@@ -155,6 +155,7 @@ export class CommercialUiController {
   private closeCallbackOverride: (() => void) | null = null;
   private liveTimer: number | null = null;
   private mountedStaminaHost: HTMLElement | null = null;
+  private mountedStaminaOnClose: (() => void) | null = null;
   private staminaTimer: number | null = null;
 
   constructor(callbacks: CommercialUiCallbacks) {
@@ -169,6 +170,7 @@ export class CommercialUiController {
       this.staminaTimer = null;
     }
     this.mountedStaminaHost = null;
+    this.mountedStaminaOnClose = null;
   }
 
   public isOpen(): boolean {
@@ -247,8 +249,9 @@ export class CommercialUiController {
     `;
   }
 
-  public mountStaminaPill(container: HTMLElement): void {
+  public mountStaminaPill(container: HTMLElement, onClose?: () => void): void {
     this.mountedStaminaHost = container;
+    this.mountedStaminaOnClose = onClose ?? null;
     this.refreshMountedStaminaPill();
     if (this.staminaTimer === null && typeof window !== 'undefined') {
       this.staminaTimer = window.setInterval(() => {
@@ -258,14 +261,15 @@ export class CommercialUiController {
   }
 
   public refreshMountedStaminaPill(): void {
-    if (!this.mountedStaminaHost) return;
+    if (!this.mountedStaminaHost || !this.mountedStaminaHost.isConnected) return;
     this.mountedStaminaHost.innerHTML = this.renderStaminaPillHtml();
+    const onClose = this.mountedStaminaOnClose ?? undefined;
     this.mountedStaminaHost.querySelector('[data-comm-open-stamina]')?.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.openStaminaRefillModal();
+      this.openStaminaRefillModal(onClose ? { onClose } : undefined);
     });
     this.mountedStaminaHost.querySelector('[data-comm-stamina-pill]')?.addEventListener('click', () => {
-      this.openStaminaRefillModal();
+      this.openStaminaRefillModal(onClose ? { onClose } : undefined);
     });
   }
 
@@ -302,7 +306,10 @@ export class CommercialUiController {
     return false;
   }
 
-  public openStaminaRefillModal(opts?: { onClose?: () => void; onRefilled?: () => void }): void {
+  public openStaminaRefillModal(
+    optsOrOnClose?: { onClose?: () => void; onRefilled?: () => void } | (() => void)
+  ): void {
+    const opts = typeof optsOrOnClose === 'function' ? { onClose: optsOrOnClose } : optsOrOnClose;
     this.stopLiveTimer();
     this.modalOpen = true;
     this.closeCallbackOverride = opts?.onClose ?? null;

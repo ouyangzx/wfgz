@@ -287,12 +287,12 @@ class DailyDungeonStore {
     runeStore.grantMaterials(runeShardsGained, 0);
     this.save();
 
-    analytics.track('patrol_claim', {
-      system: 'patrol',
-      item_id: 'normal',
+    analytics.track('meta_upgrade', {
+      system: 'dungeon',
+      item_id: `spirit_mine_k${safeKills}`,
       cost_currency: 0,
-      stones_gained: stonesGained,
-      hours_claimed: 0,
+      power_before: 0,
+      power_after: stonesGained,
     });
 
     return {

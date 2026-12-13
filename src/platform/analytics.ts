@@ -117,7 +117,7 @@ export interface BiEventMap {
 
   // 5. 局外养成 (5)
   meta_upgrade: {
-    system: 'sect_talent' | 'codex_star' | 'seven_day' | 'ad_milestone';
+    system: 'sect_talent' | 'artifact' | 'dungeon' | 'codex_star' | 'seven_day' | 'ad_milestone';
     item_id: string;
     cost_currency: number;
     power_before?: number;

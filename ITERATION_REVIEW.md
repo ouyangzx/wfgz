@@ -171,6 +171,39 @@
   - **🏯 秘境试炼**：实机从大厅一键切入 **⛏️ 灵脉矿洞（90 秒护山免伤狂掘）**，`#hud-mode-strip` 倒计时与 48 怪密集刷矿流运行稳定；同步上线 50 层 **🗼 通天剑塔** 与每日一键扫荡。
   - **🩺 十八项爽点诊断 SDK**：`window.__XIANXIA_FEEL__.computeFeelHealthScore()` 实时采样 18 项心流指标并可由 `📊` 面板一键打开可视化诊断页（全量严格锁定 `'iaa_only'` 零内购）。
 
+---
+
+## 八、Round 13 全链路深度排雷、软锁清零、横竖屏布局与合规精修实测台账
+
+> 评审模式：三路并行深度只读审计（引擎/技能/副本状态 + 商业化经济/AI 缓存/版号文案 + 无头 Chromium 横竖屏全弹窗/HUD 碰撞压测）→ 全量靶向清零 **29 项 P0/P1/P2 实机缺陷** → 双端回归验证 100% PASS。
+
+### 1. 构建、包体与回归门禁
+| 核验项 | Round 12 基线 | Round 13 修复后实测 | 结论 |
+|---|---:|---:|---|
+| TypeScript 编译 (`tsc --noEmit`) | 0 报错 | **0 报错**（60 modules，2.47s） | ✅ PASS |
+| Vite CSS / 资源警告 | 0 条 | **0 条** | ✅ PASS |
+| `dist-minigame/` 首包总计 | 1,831.92 KB（44.72%） | **1,840.86 KB（1.80 MB / 占 4 MB 上限 44.94%）** | ✅ 余量 2.20 MB |
+| 全弹窗/全标签控制台、异常、404、破图 | 0 / 0 / 0 / 0 | **横竖屏全程 0 / 0 / 0 / 0** | ✅ 清零 |
+| 玩家可见原始英文缩写 (`Lv/Boss/CD/HP/XP/ms`) | 4 类屏幕多处残留 | **全站实测 `english_leaks: {}`（0 处残留）** | ✅ 版号级纯中文 |
+
+### 2. 靶向清零的核心缺陷（29 项实证修复）
+- **P0 软锁与阻断清零（7 项）**：
+  1. **主界面灵气胶囊关闭软锁**：`mountStaminaPill(host, onClose)` 透传 `() => renderStart()`，横竖屏关闭 `#comm-stamina-close` 100% 返回主界面。
+  2. **主界面蔡加尼克 → AI 悟道台软锁 & 拦截口诀空指针崩溃**：`openAiForgeModal` 支持 `onClose` 标题态回退并增加 `PRESET_MANTRAS[0]` 空值兜底。
+  3. **`📊` 性能面板溢屏不可关闭（`1280×720` 下 `✕` 位于 `top: -46px`）**：`.compact-modal` 增设 `max-height: 90vh; overflow-y: auto` + `.tel-list` 独立滚动，实测横屏（`t: 36..684`, `✕ t: 53..87`）与竖屏（`t: 104..740`, `✕ t: 121..155`）顶部关闭键与底部全部按钮 100% 落在视口内且真实点击关闭通过。
+  4. **通天剑塔超时复活次帧瞬死**：`reviveWithTribulationClear()` 在剑塔模式补足 `dungeonTimerLeft >= 30s`。
+  5. **通天剑塔精英怪触门永久卡死层数**：护山阵未破时将镇塔精英扣血后弹回场中，确保每只精英可击杀。
+  6. **升级「天胡暴击 (`rarity_up`)」与灵匣 `3/5` 连爆兑现**：`rollUpgrades` 接入 `forceHighRarity` 与 `fusionWeightMult`，灵匣多连抽自动将同批非禁忌卡与高品阶强化完整发放到位。
+- **P1 布局、副本路由、经济、AI 缓存与广告治理（16 项）**：
+  - **商道仙阁九标签栏防裁切**：`.comm-tab-bar` 改为紧凑折行，实测 `1280×720`（`938 === 938px`）与 `390×844`（`345 === 345px`）9 个标签 100% 落在视口内、0 裁切。
+  - **竖屏 `390×844` 提示条零遮挡**：`.toast-banner` 下移至 `top: 186px` 并开启换行，与 `#hud-wave` 交集面积 **`0 px²`**、零右缘裁字。
+  - **副本重开与败北复仇路由**：`#btn-restart` 与 `#btn-reopen` 按模式精准分流——矿洞点重开安全返主界面（封堵免费重刷）、剑塔点重开精准重试当前层（`getTowerFloor()`）、主线严格走体力守卫；剑塔封顶第 50 层不现第 51 层按钮；剑塔失败不再误发主线保底灵石。
+  - **机制与数值补齐**：法宝玉佩与双金/双冰暴击接入 `damageBoss()`；分岔口 `fusionWeightMult` 真实生效；迷雾图鉴 3 个错配分支 Key（`thunder_pillar`/`thunder_grid`/`vortex_twin`）修正；`startNewRun()`/`continueEndless()` 跨局状态彻底隔离（清空非本命 `customSpell` 并恢复无尽爽点采样）。
+  - **广告、缓存与遥测修正**：修复 L2 骨架缓存被鸿蒙保底污染无限出鸿蒙与双发 BI；修复 `patrol_fast_claim`/`free_gacha_daily` 与副本广告日上限冲突；实装局内激励单局上限 `perRunCap`（复活 1 / 突破 2 / 借法 1 且 `skipPity: true`）；修正 `🏮 仙阁商道` 幽灵红点（新号为 0）、`resetTelemetry()` 进度条同步、隐世真言 `Set` 去重、单源 `stage_end` 上报与 `artifact`/`dungeon` BI 归因、0 图纸时不误推法宝强化。
+- **P2 合规、防作弊与零 GC 精修（6 项）**：
+  - 封堵设备时钟回拨白嫖 15 分钟离线挂机漏洞；单 Boss `游剑绕斩` 贴边自动向场心偏转；缓存 `activeTerrainMechanic` 与预分配 `projectedPopPool`（Canvas2D 严格 0-GC）；全量清洗玩家可见 `Lv/Boss/CD/s/ms/RewardedVideoAd` 文案，双端实测 **0 英文缩写残留**。
+
+
 
 
 

@@ -27,7 +27,7 @@ export const TOWER_CATALOG: Record<TowerKind, TowerSpec> = {
     range: 10.5,
     baseDamage: 32,
     colorHex: 0x38bdf8,
-    description: '周期释放极寒冲击波冻结大群小妖，完美克制火焰 Boss',
+    description: '周期释放极寒冲击波冻结大群小妖，完美克制火焰大妖',
   },
   sword_monolith: {
     kind: 'sword_monolith',

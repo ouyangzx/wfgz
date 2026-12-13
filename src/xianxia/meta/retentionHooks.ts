@@ -3,6 +3,7 @@ import { BOSS_CATALOG, STAGE_CATALOG, getStageSpec } from '../content/enemies';
 import { ELEMENT_META, getWeaknessElement } from '../content/elements';
 import { compendium } from '../core/compendium';
 import { SECT_TALENTS, sectMeta } from '../core/sectMeta';
+import { artifactStore } from './artifacts';
 import { runeStore } from './runes';
 import { staminaPatrol } from './staminaPatrol';
 
@@ -157,9 +158,26 @@ export function computeZeigarnikGoals(ctx?: ZeigarnikContext): ZeigarnikGoal[] {
     });
   }
 
-  // E. Unclaimed Compendium Rewards
+  // E. Unclaimed Compendium Rewards (exact sum via getEntryRewardStones)
   const unclaimed = compendium.getUnclaimedCount();
   if (unclaimed > 0) {
+    const cData = compendium.getData();
+    const claimedSet = new Set(cData.claimedIds);
+    let exactStones = 0;
+    const addIfUnclaimed = (id: string) => {
+      if (!claimedSet.has(id)) exactStones += compendium.getEntryRewardStones(id);
+    };
+    for (const k of Object.keys(cData.enemyKills)) if (cData.enemyKills[k] > 0) addIfUnclaimed(`enemy:${k}`);
+    for (const k of Object.keys(cData.bossKills)) if (cData.bossKills[k] > 0) addIfUnclaimed(`boss:${k}`);
+    for (const k of Object.keys(cData.causalCounts)) if (cData.causalCounts[k] > 0) addIfUnclaimed(`causal:${k}`);
+    for (const id of cData.discoveredSpells) addIfUnclaimed(`spell:${id}`);
+    for (const id of cData.discoveredBranches) addIfUnclaimed(`branch:${id}`);
+    for (const id of cData.discoveredOaths) addIfUnclaimed(`oath:${id}`);
+    for (const id of cData.discoveredFusions) addIfUnclaimed(`fusion:${id}`);
+    for (const id of cData.discoveredBossSecrets) addIfUnclaimed(`boss_secret:${id}`);
+    for (const id of cData.discoveredSecretMantras) addIfUnclaimed(`secret_mantra:${id}`);
+    const displayStones = exactStones > 0 ? exactStones : unclaimed * 10;
+
     scored.push({
       priority: 84,
       goal: {
@@ -167,7 +185,7 @@ export function computeZeigarnikGoals(ctx?: ZeigarnikContext): ZeigarnikGoal[] {
         category: 'compendium',
         icon: '📖',
         title: `图鉴尚有 ${unclaimed} 项灵石待领`,
-        detail: `可立即点领约 💎${unclaimed * 10} 灵石，顺手点亮一次宗门或法宝突破！`,
+        detail: `可立即点领 💎${displayStones} 灵石，顺手点亮一次宗门或法宝突破！`,
         progressRatio: 0.9,
         targetTab: 'compendium',
         ctaLabel: '一键领取灵石',
@@ -353,6 +371,8 @@ export function computeDefeatDiagnosis(input: DefeatDiagnosisInput): DefeatDiagn
   const mergeable = runeStore.getMergeableGroups().length > 0;
   const patrol = staminaPatrol.getPatrolSnapshot(Math.max(1, profile.clearedStageIds.length));
   const sectAffordable = canAffordAnySectTalent(input.spiritStones);
+  const artifactSnap = artifactStore.getSnapshot();
+  const canUpgradeArtifact = artifactSnap.slots.some((s) => s.canReinforce || s.canAscend);
 
   const headline = isNearMiss && bossName
     ? `仅差一步！${bossName}只剩 ${Math.max(0.5, (input.bossHpPctLeft ?? 0.05) * 100).toFixed(1)}% 气血！`
@@ -374,13 +394,13 @@ export function computeDefeatDiagnosis(input: DefeatDiagnosisInput): DefeatDiagn
     };
   }
 
-  if (input.spiritStones >= 45) {
-    const goSect = sectAffordable && input.wave <= 3;
+  if (canUpgradeArtifact || sectAffordable) {
+    const goSect = sectAffordable && (!canUpgradeArtifact || input.wave <= 3);
     return {
       headline,
       reason: goSect
         ? `当前手握 💎${input.spiritStones} 灵石，点升宗门心法可立增全法术威力与山门气血！`
-        : `当前手握 💎${input.spiritStones} 灵石，强化本命法宝槽位稳步拔高底盘战力！`,
+        : `当前手握 💎${artifactSnap.availableSpiritStones} 灵石与 📐${artifactSnap.blueprints} 张图纸，强化本命法宝槽位稳步拔高底盘战力！`,
       counterTip,
       targetTab: goSect ? 'sect' : 'artifacts',
       ctaLabel: goSect ? '🏯 点升宗门心法·立刻复仇' : '🗡️ 强化本命法宝·立刻复仇',
@@ -405,8 +425,8 @@ export function computeDefeatDiagnosis(input: DefeatDiagnosisInput): DefeatDiagn
     headline,
     reason: '调整前两波破封顺序，优先凑出冰雷超导或剑火合道即可轻松反杀！',
     counterTip,
-    targetTab: 'artifacts',
-    ctaLabel: '🗡️ 整备法宝·再战山门',
+    targetTab: 'sect',
+    ctaLabel: '🏯 整备宗门·再战山门',
     canAffordUpgrade: false,
     isNearMiss,
   };

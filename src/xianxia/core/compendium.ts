@@ -52,10 +52,10 @@ const MISTY_CLUES: Record<string, string> = {
   'branch:sword_myriad': '「万剑诀踏入三重境，择第三隐脉可唤背后悬剑光轮，剑剑穿敌自寻下一人…」',
   'branch:ice_twin': '「冰龙术踏入三重境，双龙并游可瞬息冰封整片战场…」',
   'branch:ice_meteor': '「冰龙术踏入三重境，凝寒成笋可降下冰陨对冻妖施以绝对零度…」',
-  'branch:thunder_arc': '「九霄雷链踏入三重境，千弧分叉可在一息间贯通漫天妖潮…」',
-  'branch:thunder_tribulation': '「九霄雷链踏入三重境，聚雷为劫可召九天巨雷专破大妖护盾…」',
+  'branch:thunder_pillar': '「九霄雷链踏入三重境，聚雷为劫可连降三道天雷柱专斩大妖与重甲…」',
+  'branch:thunder_grid': '「九霄雷链踏入三重境，裂空分叉可在一息间引爆全图超导电海…」',
   'branch:vortex_furnace': '「八卦火域踏入三重境，稳固炉心可将焚妖之火炼作红莲坍缩大阵…」',
-  'branch:vortex_wildfire': '「八卦火域踏入三重境，放火燎原可令数道炎卷漫游焚尽八方…」',
+  'branch:vortex_twin': '「八卦火域踏入三重境，双旋并出携带连环尸爆，席卷八方点燃剑海…」',
 
   // 4 Cursed Oaths
   'oath:blood_sword': '「以三成气血献祭剑心，可换来摧枯拉朽的极致剑伤…」',

@@ -118,7 +118,7 @@ export const AD_PLACEMENT_SPECS: Record<AdPlacement, AdPlacementSpec> = {
     label: '洞府快速闭关四时辰',
     shortLabel: '快速闭关',
     category: 'meta_idle',
-    dailyCap: 2,
+    dailyCap: 3,
     countsTowardMilestone: true,
   },
   stamina_refill: {
@@ -134,7 +134,7 @@ export const AD_PLACEMENT_SPECS: Record<AdPlacement, AdPlacementSpec> = {
     label: '坊市每日观礼道纹箱',
     shortLabel: '免费道纹箱',
     category: 'meta_gacha',
-    dailyCap: 4,
+    dailyCap: 5,
     countsTowardMilestone: true,
   },
   ad_milestone_bar: {

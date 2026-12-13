@@ -4,6 +4,7 @@ import { analytics } from './platform/analytics';
 import { platform } from './platform/minigame';
 import { isAdFreeCardActive } from './platform/monetizationConfig';
 import { spellCodex } from './xianxia/core/codex';
+import { getStageSpec } from './xianxia/content/enemies';
 import { feelTelemetry } from './xianxia/core/feelTelemetry';
 import { sectMeta } from './xianxia/core/sectMeta';
 import { progression } from './xianxia/meta/progression';
@@ -24,6 +25,7 @@ function bootstrap(): void {
   }
 
   let engine: Xianxia3DEngine | undefined;
+  let commercialUi: CommercialUiController | undefined;
   let speed2xUnlocked =
     isAdFreeCardActive() || platform.getStorage<boolean>(SPEED_2X_STORAGE_KEY, false);
   let speed2xEnabled = false;
@@ -87,9 +89,40 @@ function bootstrap(): void {
     isAutoPilotEnabled: () => engine?.isAutoPilotEnabled() ?? false,
     onRestart: () => {
       if (!engine) return;
-      engine.startStage(engine.getCurrentStageId());
-      if (speed2xEnabled) engine.setSpeed2x(true);
-      ui.showToast('⚔️ 新一轮渡劫守山开始！快斩妖破封新神通！');
+      const mode = engine.getRunMode();
+      if (mode === 'tower') {
+        const floor = engine.getTowerFloor();
+        launchDungeonRun('tower', floor);
+        ui.showToast(`🗼 重新挑战通天剑塔 第 ${floor} 层！`);
+        return;
+      }
+      if (mode === 'mine') {
+        engine.setPaused(true);
+        ui.openStartScreen();
+        ui.showToast('⛏️ 灵脉矿洞不可免费重开，已返回主界面！');
+        return;
+      }
+      const stageId = engine.getCurrentStageId();
+      const curProfile = sectMeta.getProfile();
+      const curSpec = getStageSpec(stageId);
+      const launchStage = () => {
+        ui.hideStartScreen();
+        ui.closeModal(false);
+        engine?.startStage(stageId);
+        if (speed2xEnabled) engine?.setSpeed2x(true);
+        ui.showToast('⚔️ 新一轮渡劫守山开始！快斩妖破封新神通！');
+      };
+      if (commercialUi) {
+        engine.setPaused(true);
+        commercialUi.tryConsumeStaminaForRun(
+          curProfile.runsPlayed,
+          curSpec.index === 0,
+          launchStage,
+          () => ui.closeModal(true)
+        );
+      } else {
+        launchStage();
+      }
     },
     onPauseChange: (paused) => engine?.setPaused(paused),
     onEquipCustomSpell: (spell, preserveLevel = true) =>
@@ -107,6 +140,8 @@ function bootstrap(): void {
     onSetQualityPreset: (preset) => engine?.setQualityPreset(preset),
     getQualityPreset: () => engine?.getQualityPreset() ?? 'high',
     getCurrentStageId: () => engine?.getCurrentStageId() ?? 'stage_qingyun',
+    getRunMode: () => engine?.getRunMode() ?? 'stage',
+    getTowerFloor: () => engine?.getTowerFloor() ?? 1,
     getLevel: () => engine?.getLevel() ?? 1,
     getFreeForgesLeft: () => engine?.getFreeForgesLeft() ?? 0,
     getFreeRerollsLeft: () => engine?.getFreeRerollsLeft() ?? 0,
@@ -153,7 +188,7 @@ function bootstrap(): void {
     false
   );
 
-  const commercialUi = new CommercialUiController({
+  commercialUi = new CommercialUiController({
     modalWrap: ui.getModalWrap(),
     onShowToast: (msg) => ui.showToast(msg),
     onBonusChanged: () => {

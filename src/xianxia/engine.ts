@@ -109,6 +109,7 @@ import {
   SpellTrigger,
   StageForkId,
   StageForkOption,
+  TerrainMechanicId,
   TowerKind,
   TrajectoryBehavior,
   TranscensionAffixId,
@@ -730,6 +731,7 @@ export class Xianxia3DEngine {
   private prevProjCount = -1;
   private readonly hudNormalItems: ProjectedPop[] = [];
   private readonly hudPillItems: ProjectedPop[] = [];
+  private readonly projectedPopPool: ProjectedPop[] = [];
 
   private minions: Minion[] = [];
   private minionGrid = new MinionSpatialGrid(MAX_MINIONS, 3.5, -24, 34, -16, 16);
@@ -781,11 +783,13 @@ export class Xianxia3DEngine {
   private towerBossSpawned = false;
   private terrainTimer = 6.5;
   private terrainAnnounced = false;
+  private activeTerrainMechanic: TerrainMechanicId = 'none';
   private runEncounterQueue: DynamicEncounterId[] = [];
   private stageForkOffered = false;
   private activeForkLabel: string | null = null;
   private forkDensityMult = 1.0;
   private forkStoneMult = 1.0;
+  private forkFusionWeightMult = 1.0;
   private thunderPylonHasteLeft = 0;
   private bossSecretTriggeredThisBoss = false;
   private bossPerfectDashCount = 0;
@@ -793,6 +797,9 @@ export class Xianxia3DEngine {
   private lastBossCtx: { bossId?: string; bossName?: string; bossHpPctLeft?: number } = {};
   private ultKillsAccum = 0;
   private pendingDoubleLevelJackpot = false;
+  private pendingChestJackpotBonusCards: UpgradeSpec[] = [];
+  private pendingChestJackpotExtraRolls = 0;
+  private activeRollForceHighRarity = false;
   private unsubFeelTelemetry: (() => void) | null = null;
   private endlessMode = false;
   private onTitleScreen = false;
@@ -1231,6 +1238,10 @@ export class Xianxia3DEngine {
     return this.runMode;
   }
 
+  public getTowerFloor(): number {
+    return this.towerFloor;
+  }
+
   public getLastBossContext(): { bossId?: string; bossName?: string; bossHpPctLeft?: number } {
     if (this.boss && this.boss.alive) {
       return {
@@ -1278,6 +1289,7 @@ export class Xianxia3DEngine {
     this.activeForkLabel = `${opt.icon} ${opt.name}`;
     this.forkDensityMult = opt.enemyDensityMult;
     this.forkStoneMult = opt.stoneRewardMult;
+    this.forkFusionWeightMult = opt.fusionWeightMult ?? 1.0;
     feelTelemetry.recordForkChoice(Boolean(opt.isMystery));
 
     sfx.playBreakthrough();
@@ -1297,7 +1309,7 @@ export class Xianxia3DEngine {
   }
 
   public continueEndless(): void {
-    if (!this.ended) return;
+    if (!this.ended || this.runMode !== 'stage') return;
     this.endlessMode = true;
     this.ended = false;
     this.paused = false;
@@ -1307,6 +1319,8 @@ export class Xianxia3DEngine {
     this.waveQiNodeSpawned = 0;
     this.heroHp = Math.min(this.heroMaxHp, this.heroHp + Math.round(this.heroMaxHp * 0.35));
     this.gateHp = Math.min(this.gateMaxHp, this.gateHp + Math.round(this.gateMaxHp * 0.35));
+    platform.setKeepScreenOn(true);
+    feelTelemetry.resumeEndless();
     sfx.playBreakthrough();
     this.addPop(this.heroX, 3.6, this.heroZ, '🔥 无尽试炼开启 · 妖潮倍增!', '#fb923c', 1.32, 'synergy');
     this.events.onToast('🔥 无尽试炼已开启！全图大妖轮番登场，挑战极限波次！');
@@ -1319,14 +1333,24 @@ export class Xianxia3DEngine {
     this.clearDynamicMeshes();
     this.minions.forEach((m) => (m.alive = false));
     this.debris.forEach((d) => (d.alive = false));
-    this.xpGems.forEach((g) => (g.alive = false));
+    this.xpGems.forEach((g) => {
+      g.alive = false;
+      g.kind = 'xp';
+      g.magnetized = false;
+    });
     this.projectiles.forEach((p) => {
       p.alive = false;
       p.ribbonId = -1;
+      p.hitIdCount = 0;
+      p.hoverTimer = 0;
+      p.bossOrbitTimer = 0;
     });
     this.corpseBombs = [];
     this.pops = [];
     this.orbitHitCooldown.clear();
+    this.hitStopTimer = 0;
+    this.shakeTimer = 0;
+    this.shakeMag = 0;
 
     const mb = { ...computeAllMetaBonuses() };
     this.appliedMetaBonuses = mb;
@@ -1404,11 +1428,13 @@ export class Xianxia3DEngine {
     const stageSpec = getStageSpec(this.currentStageId);
     this.terrainTimer = 6.5;
     this.terrainAnnounced = false;
+    this.activeTerrainMechanic = this.runMode === 'stage' ? stageSpec.terrainMechanic : 'none';
     this.runEncounterQueue = rollRunEncounterSequence(4, stageSpec.index, 2);
     this.stageForkOffered = false;
     this.activeForkLabel = null;
     this.forkDensityMult = 1.0;
     this.forkStoneMult = 1.0;
+    this.forkFusionWeightMult = 1.0;
     this.thunderPylonHasteLeft = 0;
     this.bossSecretTriggeredThisBoss = false;
     this.bossPerfectDashCount = 0;
@@ -1416,6 +1442,9 @@ export class Xianxia3DEngine {
     this.lastBossCtx = {};
     this.ultKillsAccum = 0;
     this.pendingDoubleLevelJackpot = false;
+    this.pendingChestJackpotBonusCards = [];
+    this.pendingChestJackpotExtraRolls = 0;
+    this.activeRollForceHighRarity = false;
     if (this.runMode === 'mine') {
       this.dungeonTimerLeft = MINE_DURATION_SEC;
       this.towerElitesToSpawn = 0;
@@ -1486,9 +1515,7 @@ export class Xianxia3DEngine {
       this.orbitSwordCount = 4;
       this.syncOrbitSwords();
     }
-    if (!this.customSpell && mb.pinnedSpell) {
-      this.customSpell = this.cloneSpec(mb.pinnedSpell);
-    }
+    this.customSpell = mb.pinnedSpell ? this.cloneSpec(mb.pinnedSpell) : null;
     if (this.customSpell) {
       this.spellSlots.push(this.makeSlot('custom', this.cloneSpec(this.customSpell), 0.4, true));
     }
@@ -2421,12 +2448,18 @@ export class Xianxia3DEngine {
     if (consumeFree && this.freeRerollsLeft > 0) {
       this.freeRerollsLeft -= 1;
     }
-    const choices = rollUpgrades(this.getUpgradeBuildState(), 3, excludeIds);
+    const choices = rollUpgrades(this.getUpgradeBuildState(), 3, excludeIds, {
+      forceHighRarity: this.activeRollForceHighRarity,
+      fusionWeightMult: this.forkFusionWeightMult,
+    });
+    if (this.pendingChestJackpotBonusCards.length > 0) {
+      this.pendingChestJackpotBonusCards = choices.filter((c) => !c.isCursed);
+    }
     this.pushHud();
     return choices;
   }
 
-  public applyUpgrade(up: UpgradeSpec): void {
+  public applyUpgrade(up: UpgradeSpec, isBonusSweep = false): void {
     this.pickedUpgradeIds.push(up.id);
     analytics.track('level_up_pick', {
       stage_id: this.currentStageId,
@@ -2588,22 +2621,58 @@ export class Xianxia3DEngine {
         this.reactionDamageMult *= mult;
       },
     });
-    if (this.pendingDoubleLevelJackpot) {
-      this.pendingDoubleLevelJackpot = false;
-      const unlocked = this.spellSlots.filter((s) => s.unlocked);
-      if (unlocked.length > 0) {
-        const bonusSlot = unlocked[Math.floor(Math.random() * unlocked.length)];
-        bonusSlot.level += 1;
-        bonusSlot.maxCooldown = computeScaledCooldown(
-          bonusSlot.spec,
-          bonusSlot.level,
-          this.inDomainBuff,
-          this.realmCdMult * this.oathCdMult,
-          bonusSlot.branch,
-          bonusSlot.ascendStacks ?? 0
-        );
-        this.enqueuePendingBranchIfReady(bonusSlot);
-        this.addPop(this.heroX, 4.0, this.heroZ, `🌟 顿悟双升：${bonusSlot.spec.name} 额外 +1 阶!`, '#fde047', 1.24, 'synergy');
+    if (!isBonusSweep) {
+      this.activeRollForceHighRarity = false;
+      if (this.pendingDoubleLevelJackpot) {
+        this.pendingDoubleLevelJackpot = false;
+        const unlocked = this.spellSlots.filter((s) => s.unlocked);
+        if (unlocked.length > 0) {
+          const bonusSlot = unlocked[Math.floor(Math.random() * unlocked.length)];
+          bonusSlot.level += 1;
+          bonusSlot.maxCooldown = computeScaledCooldown(
+            bonusSlot.spec,
+            bonusSlot.level,
+            this.inDomainBuff,
+            this.realmCdMult * this.oathCdMult,
+            bonusSlot.branch,
+            bonusSlot.ascendStacks ?? 0
+          );
+          this.enqueuePendingBranchIfReady(bonusSlot);
+          this.addPop(this.heroX, 4.0, this.heroZ, `🌟 顿悟双升：${bonusSlot.spec.name} 额外 +1 重!`, '#fde047', 1.24, 'synergy');
+        }
+      }
+
+      // Honor Chest Roulette Jackpot extraPicks (三花聚顶 3连 / 五气朝元 5连)!
+      if (this.pendingChestJackpotBonusCards.length > 0) {
+        const bonusCards = this.pendingChestJackpotBonusCards.filter((c) => c.id !== up.id && !c.isCursed);
+        const extraRolls = this.pendingChestJackpotExtraRolls;
+        this.pendingChestJackpotBonusCards = [];
+        this.pendingChestJackpotExtraRolls = 0;
+
+        let sweptCount = 0;
+        for (const extraCard of bonusCards) {
+          this.applyUpgrade(extraCard, true);
+          sweptCount += 1;
+        }
+        if (extraRolls > 0) {
+          const bonusWave = rollUpgrades(
+            this.getUpgradeBuildState(),
+            extraRolls,
+            [up.id, ...bonusCards.map((c) => c.id)],
+            { forceHighRarity: true, fusionWeightMult: this.forkFusionWeightMult }
+          );
+          for (const extraCard of bonusWave) {
+            if (!extraCard.isCursed) {
+              this.applyUpgrade(extraCard, true);
+              sweptCount += 1;
+            }
+          }
+        }
+        if (sweptCount > 0) {
+          const label = extraRolls > 0 ? `🌈 五气朝元 · 额外连收 ${sweptCount} 项天胡神通!` : `🌟 三花聚顶 · 同批 ${sweptCount + 1} 项仙法全收!`;
+          this.addPop(this.heroX, 4.2, this.heroZ, label, '#fde047', 1.32, 'boss_counter');
+          this.events.onToast(label);
+        }
       }
     }
     this.pushHud();
@@ -2615,6 +2684,10 @@ export class Xianxia3DEngine {
     this.gateHp = this.gateMaxHp;
     this.heroHp = this.heroMaxHp;
     this.heroInvuln = 2.0;
+    if (this.runMode === 'tower') {
+      this.dungeonTimerLeft = Math.max(this.dungeonTimerLeft, 30);
+      this.waveTimer = 0;
+    }
     feelTelemetry.recordRevive();
 
     sfx.playShieldBreak();
@@ -4938,8 +5011,8 @@ export class Xianxia3DEngine {
       compendium.recordEnemyKill(m.archetypeId);
       this.addUltimateChargeInternal(m.isElite ? 22 : 1.35);
 
-      // Ch.4 「万毒灵森」 Terrain Mechanic: dying minions leave poison mist on 288-cell field (feeds 青木灵丹!)
-      if (this.runMode === 'stage' && getStageSpec(this.currentStageId).terrainMechanic === 'venom_mist') {
+      // Ch.4 「万毒灵森」 Terrain Mechanic: dying minions leave poison mist on 288-cell field (O(1) cached check!)
+      if (this.activeTerrainMechanic === 'venom_mist') {
         this.elementalField.paintCircle('wood', m.x, m.z, 2.2, 0.72);
       }
 
@@ -5158,10 +5231,22 @@ export class Xianxia3DEngine {
       }
     }
 
+    // Apply 本命法宝「太极玉佩」 + Dual-Elemental Resonance Crit Chance / Crit Damage against Bosses!
+    const bossCritChance = this.dualResonanceBonuses.critBonus + this.appliedMetaBonuses.critChanceBonus;
+    let isBossCrit = false;
+    if (bossCritChance > 0 && Math.random() < bossCritChance) {
+      isBossCrit = true;
+      const critMult = 1.5 + this.appliedMetaBonuses.critDamageBonus;
+      finalDmg = Math.round(finalDmg * critMult);
+    }
+
     // Per-hit burst cap (<=4% maxHp) + smooth adaptive tenacity so multi-hit shotguns create a tense 8-15s Boss duel
     finalDmg = Math.min(finalDmg, Math.round(b.maxHp * 0.04));
     if (b.recentHpDmg > b.maxHp * 0.085) {
       finalDmg = Math.max(6, Math.round(finalDmg * 0.14));
+    }
+    if (isBossCrit && Math.random() < 0.4) {
+      this.addPop(b.x + (Math.random() - 0.5) * 2.2, 5.7, b.z, `⚡会心 ${finalDmg}!`, '#fde047', 1.18);
     }
     b.recentHpDmg += finalDmg;
     b.hp -= finalDmg;
@@ -5296,21 +5381,15 @@ export class Xianxia3DEngine {
         artifactStore.grantBlueprints(blueprintsEarned);
         compendium.flush();
         platform.setKeepScreenOn(false);
+        // Single-source stage_end BI emission inside feelTelemetry.finishRun (prevents duplicate stage_end!)
         feelTelemetry.finishRun('win', {
           wave: defeatedWave,
           bossHpPctLeft: 0,
+          avgFps: this.perfStats.fps,
           p99Ms: this.perfStats.p99FrameMs,
           kills: this.kills,
-        });
-        analytics.track('stage_end', {
-          stage_id: stage.id,
-          wave: defeatedWave,
-          result: 'win',
-          duration_sec: Number(Math.max(1, this.elapsed - this.runStartElapsed).toFixed(1)),
-          max_causal_combo: this.maxCausalComboThisRun,
-          avg_fps: this.perfStats.fps,
-          p99_ms: this.perfStats.p99FrameMs,
-          kills: this.kills,
+          maxCausalCombo: this.maxCausalComboThisRun,
+          stageIdOverride: stage.id,
         });
         this.ended = true;
         this.paused = true;
@@ -5416,8 +5495,11 @@ export class Xianxia3DEngine {
       const res = dungeonStore.recordMineCompletion(this.kills);
       feelTelemetry.finishRun('win', {
         wave: this.wave,
+        avgFps: this.perfStats.fps,
         p99Ms: this.perfStats.p99FrameMs,
         kills: this.kills,
+        maxCausalCombo: this.maxCausalComboThisRun,
+        stageIdOverride: 'dungeon_mine',
       });
       this.pushHud();
       this.events.onVictory?.({
@@ -5441,8 +5523,11 @@ export class Xianxia3DEngine {
       feelTelemetry.finishRun('win', {
         wave: this.wave,
         bossHpPctLeft: 0,
+        avgFps: this.perfStats.fps,
         p99Ms: this.perfStats.p99FrameMs,
         kills: this.kills,
+        maxCausalCombo: this.maxCausalComboThisRun,
+        stageIdOverride: `dungeon_tower_${this.towerFloor}`,
       });
       this.pushHud();
       this.events.onVictory?.({
@@ -5542,13 +5627,24 @@ export class Xianxia3DEngine {
     this.paused = true;
     const buildState = this.getUpgradeBuildState();
     const jackpot = rollUpgradeJackpot(this.level, this.wave, isChest);
-    const choices = rollUpgrades(buildState, 3);
+    const forceHighRarity = jackpot.triggered && jackpot.bonusKind === 'rarity_up';
+    this.activeRollForceHighRarity = forceHighRarity;
+    const choices = rollUpgrades(buildState, 3, [], {
+      forceHighRarity,
+      fusionWeightMult: this.forkFusionWeightMult,
+    });
+    this.pendingChestJackpotBonusCards = [];
+    this.pendingChestJackpotExtraRolls = 0;
     if (jackpot.triggered) {
       feelTelemetry.recordJackpotUpgrade();
       if (jackpot.bonusKind === 'ult_surge') {
         this.addUltimateChargeInternal(45);
       } else if (jackpot.bonusKind === 'double_level') {
         this.pendingDoubleLevelJackpot = true;
+      }
+      if (isChest && jackpot.extraPicks >= 3) {
+        this.pendingChestJackpotBonusCards = choices.filter((c) => !c.isCursed);
+        this.pendingChestJackpotExtraRolls = Math.max(0, jackpot.extraPicks - 3);
       }
     }
     this.events.onLevelUpChoices(choices, realmLabel, buildState, jackpot);
@@ -6807,14 +6903,16 @@ export class Xianxia3DEngine {
           projectileMarkHit(p, BOSS_TARGET_IDX);
           this.damageBoss(p.damage, p.element, 0, p.gaugeUnits, false);
 
-          // Solo-Boss Orbit Slash (「游剑绕斩」): seek_chain loops around Boss up to 3 times!
+          // Solo-Boss Orbit Slash (「游剑绕斩」): seek_chain loops around Boss up to 3 times (inward Z bias near walls)!
           if (isSeekChain && p.pierceLeft > 1 && p.bossLoopCount < MYRIAD_SWORD_CONFIG.bossMaxOrbitLoops) {
             p.bossLoopCount += 1;
             p.bossOrbitTimer = 0.22;
             p.targetIdx = BOSS_TARGET_IDX;
             this.slashArcs.spawnCrossSlash(this.boss.x, 2.2, this.boss.z, 3.2, p.color.getHex());
             const toBossAng = Math.atan2(this.boss.z - p.z, this.boss.x - p.x);
-            const tangentAng = toBossAng + (pIdx % 2 === 0 ? Math.PI * 0.56 : -Math.PI * 0.56);
+            const orbitSign =
+              Math.abs(this.boss.z) > 6 ? (this.boss.z > 0 ? -1 : 1) : pIdx % 2 === 0 ? 1 : -1;
+            const tangentAng = toBossAng + orbitSign * Math.PI * 0.56;
             p.speed = Math.min(MYRIAD_SWORD_CONFIG.maxSpeed, p.speed * 1.08);
             p.vx = Math.cos(tangentAng) * p.speed;
             p.vz = Math.sin(tangentAng) * p.speed;
@@ -7422,11 +7520,19 @@ export class Xianxia3DEngine {
       }
 
       if (m.x <= ARENA_BOUNDS.gateX + 0.5) {
-        m.alive = false;
         if (this.runMode === 'mine') {
+          m.alive = false;
           continue;
         }
+        const isTowerElite = this.runMode === 'tower' && m.isElite;
+        if (!isTowerElite) {
+          m.alive = false;
+        }
         if (this.tryAbsorbGateHitWithShield(m.z)) {
+          if (isTowerElite) {
+            m.x = ARENA_BOUNDS.gateX + 4.5;
+            m.vx = 9;
+          }
           continue;
         }
         this.gateHp = Math.max(0, this.gateHp - m.gateDamage);
@@ -7442,6 +7548,12 @@ export class Xianxia3DEngine {
         if (this.gateHp <= 0) {
           this.triggerDefeat();
           return;
+        }
+        if (isTowerElite) {
+          // Bounce Tower Elite back into arena so floor completion can never soft-lock!
+          m.x = ARENA_BOUNDS.gateX + 4.5;
+          m.vx = 9;
+          this.addPop(m.x, 3.0, m.z, '🗼 护山阵震退镇塔精英！', '#fde047', 1.12, 'synergy');
         }
       }
     }
@@ -8015,17 +8127,21 @@ export class Xianxia3DEngine {
     if (this.ended) return;
     this.ended = true;
     this.paused = true;
-    const runRes = sectMeta.recordRun(
-      this.kills,
-      this.wave,
-      this.bossKillsThisRun,
-      this.maxCausalComboThisRun
-    );
-    const bonusStones = Math.round(runRes.earnedStones * this.appliedMetaBonuses.stoneGainBonus);
-    if (bonusStones > 0) {
-      sectMeta.grantStones(bonusStones);
+    // Free-entry Sword Tower defeat does not award main-stage consolation stones or pollute bestWave
+    let totalEarned = 0;
+    if (this.runMode === 'stage') {
+      const runRes = sectMeta.recordRun(
+        this.kills,
+        this.wave,
+        this.bossKillsThisRun,
+        this.maxCausalComboThisRun
+      );
+      const bonusStones = Math.round(runRes.earnedStones * this.appliedMetaBonuses.stoneGainBonus);
+      if (bonusStones > 0) {
+        sectMeta.grantStones(bonusStones);
+      }
+      totalEarned = runRes.earnedStones + bonusStones;
     }
-    const totalEarned = runRes.earnedStones + bonusStones;
     compendium.flush();
     platform.setKeepScreenOn(false);
     const bossPct =
@@ -8034,21 +8150,20 @@ export class Xianxia3DEngine {
         : this.lastBossCtx.bossHpPctLeft !== undefined
           ? Math.round(this.lastBossCtx.bossHpPctLeft * 1000) / 10
           : null;
+    // Single-source stage_end BI emission inside feelTelemetry.finishRun (prevents duplicate stage_end!)
     feelTelemetry.finishRun('lose', {
       wave: this.wave,
       bossHpPctLeft: bossPct,
+      avgFps: this.perfStats.fps,
       p99Ms: this.perfStats.p99FrameMs,
       kills: this.kills,
-    });
-    analytics.track('stage_end', {
-      stage_id: this.currentStageId,
-      wave: this.wave,
-      result: 'lose',
-      duration_sec: Number(Math.max(1, this.elapsed - this.runStartElapsed).toFixed(1)),
-      max_causal_combo: this.maxCausalComboThisRun,
-      avg_fps: this.perfStats.fps,
-      p99_ms: this.perfStats.p99FrameMs,
-      kills: this.kills,
+      maxCausalCombo: this.maxCausalComboThisRun,
+      stageIdOverride:
+        this.runMode === 'tower'
+          ? `dungeon_tower_${this.towerFloor}`
+          : this.runMode === 'mine'
+            ? 'dungeon_mine'
+            : this.currentStageId,
     });
     this.pushHud();
     this.events.onGameOver(
@@ -8284,6 +8399,7 @@ export class Xianxia3DEngine {
 
     const popCap = this.vfxBudget.getState().popPerFrameCap;
     const popCount = this.pops.length;
+    let poolCursor = 0;
     for (let i = 0; i < popCount; i++) {
       const pop = this.pops[i];
       this.projVec.set(pop.worldX, pop.worldY, pop.worldZ).project(this.camera);
@@ -8295,7 +8411,20 @@ export class Xianxia3DEngine {
       const elastic = prog < 0.14 ? 0.6 + (prog / 0.14) * 0.58 : prog < 0.24 ? 1.18 - ((prog - 0.14) / 0.1) * 0.14 : 1.04;
       const fontSize =
         pop.tier === 'boss_counter' ? 19 : pop.tier === 'synergy' ? 17 : pop.tier === 'reaction' ? 17 : 15;
-      const entry: ProjectedPop = { pop, sx, sy, alpha, elastic, fontSize };
+      // 0-GC preallocated ProjectedPop slot pool reuse!
+      let entry = this.projectedPopPool[poolCursor];
+      if (!entry) {
+        entry = { pop, sx, sy, alpha, elastic, fontSize };
+        this.projectedPopPool[poolCursor] = entry;
+      } else {
+        entry.pop = pop;
+        entry.sx = sx;
+        entry.sy = sy;
+        entry.alpha = alpha;
+        entry.elastic = elastic;
+        entry.fontSize = fontSize;
+      }
+      poolCursor++;
       if (pop.tier === 'normal') normalItems.push(entry);
       else pillItems.push(entry);
     }

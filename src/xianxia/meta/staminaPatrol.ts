@@ -161,10 +161,13 @@ class StaminaPatrolStore {
       typeof raw.lastRegenAt === 'number' && Number.isFinite(raw.lastRegenAt) && raw.lastRegenAt <= nowMs
         ? raw.lastRegenAt
         : nowMs;
-    const patrolStartAt =
-      typeof raw.patrolStartAt === 'number' && Number.isFinite(raw.patrolStartAt) && raw.patrolStartAt <= nowMs
-        ? raw.patrolStartAt
-        : nowMs - 15 * 60 * 1000;
+    const hasSavedPatrol = typeof raw.patrolStartAt === 'number' && Number.isFinite(raw.patrolStartAt);
+    // Guard against device clock rollback granting free patrol stones: clamp future timestamps to nowMs
+    const patrolStartAt = hasSavedPatrol
+      ? raw.patrolStartAt! <= nowMs
+        ? raw.patrolStartAt!
+        : nowMs
+      : nowMs - 15 * 60 * 1000;
 
     return {
       stamina: nonNegInt(raw.stamina, MAX_STAMINA),

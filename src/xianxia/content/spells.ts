@@ -160,7 +160,7 @@ export const SKILL_BRANCHES: Record<CoreSlotKey, SkillBranchSpec[]> = {
       accent: '#a5f3fc',
       pros: '冰龙疾驰穿透沿途爆发巨型玄冰笋，对冻结目标触发 2.2× 碎冰处决',
       cons: '冰霜道覆盖宽度与存续减半，全图导电铺场能力降低',
-      summary: '舍弃大面积铺冰，化作极寒破盾长矛专杀火焰 Boss 与精英妖将！',
+      summary: '舍弃大面积铺冰，化作极寒破盾长矛专杀火焰大妖与精英妖将！',
     },
   ],
   lightning: [
@@ -172,7 +172,7 @@ export const SKILL_BRANCHES: Record<CoreSlotKey, SkillBranchSpec[]> = {
       subtitle: '三连天劫 · 锁定大妖',
       icon: '🌩️',
       accent: '#c084fc',
-      pros: '精准锁定 Boss 与精英妖将连降 3 道九霄天雷柱，超高点爆雷火天劫',
+      pros: '精准锁定大妖与精英妖将连降 3 道九霄天雷柱，超高点爆雷火天劫',
       cons: '常规连锁跳跃目标数 -40%，分散清杂范围收缩',
       summary: '天劫狙杀流：将散射雷链聚束为三连毁灭天柱，秒破重甲与二阶段狂暴！',
     },

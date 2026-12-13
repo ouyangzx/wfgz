@@ -166,7 +166,7 @@ export const SECRET_MANTRA_CATALOG: readonly SecretMantraSpec[] = [
     baseCount: 16,
     pierce: 6,
     verdict: '凌霄万剑齐发连追索敌，折返穿刺织成天罗剑海！',
-    partnerHint: '与九霄雷链同场触发双雷剑网，Boss 护盾瞬崩！',
+    partnerHint: '与九霄雷链同场触发双雷剑网，大妖护盾瞬崩！',
   },
   {
     id: 'sm_nine_heavens_thunder',

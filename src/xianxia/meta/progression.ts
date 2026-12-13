@@ -535,18 +535,17 @@ class CommercialProgressionStore {
 
   public getDailyAdCount(nowMs = Date.now()): number {
     this.ensureToday(nowMs);
-    const platformDaily = platform.getTotalDailyAds();
-    return Math.max(platformDaily, this.state.extraLocalDailyAds);
+    return platform.getTotalDailyAds();
   }
 
   /**
-   * Optional explicit sync/fallback when a rewarded ad finishes outside platform.showRewardedAd.
-   * Safe against double-counting because platform.getTotalDailyAds() is authoritative.
+   * Sync helper kept backward compatible; platform.getTotalDailyAds() is authoritative
+   * so resetting telemetry never leaves stale ad counts behind.
    */
   public syncDailyAdProgress(nowMs = Date.now()): number {
     this.ensureToday(nowMs);
-    const current = this.getDailyAdCount(nowMs);
-    if (current > this.state.extraLocalDailyAds) {
+    const current = platform.getTotalDailyAds();
+    if (this.state.extraLocalDailyAds !== current) {
       this.state.extraLocalDailyAds = current;
       this.save();
     }

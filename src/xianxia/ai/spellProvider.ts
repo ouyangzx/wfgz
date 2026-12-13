@@ -77,7 +77,7 @@ export const PRESET_MANTRAS: PresetMantra[] = [
   {
     label: '🐉 冰龙游走 + 冲刺联动',
     mantra: '御剑冲刺时召唤冰龙蜿蜒留冰道破炎魔盾，结束炸出十二冰环',
-    hint: '专克火焰 Boss + 冰面导电',
+    hint: '专克火焰大妖 + 冰面导电',
   },
   {
     label: '🌀 黑洞吞噬 + 终结环爆',
@@ -104,6 +104,8 @@ export interface SpellForgeRequest {
   inputType?: 'preset' | 'free' | 'dice';
   /** Skip advancing 10/50 pity counters (e.g. temporary boss-counter loan). */
   skipPity?: boolean;
+  /** Internal flag to suppress duplicate BI events when RemoteLlm delegates to fallback. */
+  suppressAnalytics?: boolean;
 }
 
 export class SpellUgcBlockedError extends Error {
@@ -432,11 +434,13 @@ export class LocalSemanticSpellProvider implements SpellAiProvider {
     const rawMantra = req.mantra.trim() || DEFAULT_FALLBACK_MANTRA;
     const inputType = req.inputType ?? (isPresetMantraText(rawMantra) ? 'preset' : 'free');
     const guard = sanitizeMantraInput(rawMantra);
-    analytics.track('ai_forge_submit', {
-      input_type: inputType,
-      mantra_len: rawMantra.length,
-      sec_check_pass: guard.ok,
-    });
+    if (!req.suppressAnalytics) {
+      analytics.track('ai_forge_submit', {
+        input_type: inputType,
+        mantra_len: rawMantra.length,
+        sec_check_pass: guard.ok,
+      });
+    }
     if (!guard.ok) {
       throw new SpellUgcBlockedError(
         guard.friendlyMessage ?? UGC_FRIENDLY_BLOCK_MSG,
@@ -455,34 +459,48 @@ export class LocalSemanticSpellProvider implements SpellAiProvider {
       const upgraded = applyRankUpgradeScaling(baseSecret, resolvedRank, req.realmLevel);
       const secretResult = sanitizeSpellOutput(enforceRealmBudget(upgraded, req.realmLevel));
       (secretResult as SpellSpec & { secretMantraId?: string }).secretMantraId = matchedSecret.id;
-      analytics.track('ai_forge_result', {
-        input_type: inputType,
-        cache_layer: 'L1',
-        sec_check_pass: true,
-        spell_rank: secretResult.rank ?? resolvedRank,
-        latency_ms: Math.max(0, Date.now() - startTs),
-      });
+      if (!req.suppressAnalytics) {
+        analytics.track('ai_forge_result', {
+          input_type: inputType,
+          cache_layer: 'L1',
+          sec_check_pass: true,
+          spell_rank: secretResult.rank ?? resolvedRank,
+          latency_ms: Math.max(0, Date.now() - startTs),
+        });
+      }
       return secretResult;
     }
 
     const skeletonKey = computeMantraSkeletonKey(mantra, req.realmLevel, req.forcedPrimary, req.forcedCarrier);
     const cached = mantraSkeletonCache.get(skeletonKey);
     if (cached) {
-      const baseRank: SpellRank = cached.rank ?? '天阶神通';
-      const resolvedRank = req.skipPity ? baseRank : recordForgeAndResolvePity(baseRank).rank;
+      // Roll fresh pre-pity rank on cache hit so pity-boosted spells never poison the cache
+      const freshSeed = hashText(`${mantra}_${Date.now()}_${req.realmLevel}`);
+      const freshRoll = (freshSeed + mantra.length * 13 + cached.triggers.length * 11) % 100;
+      const rolledRank: SpellRank =
+        freshRoll > 78
+          ? '鸿蒙仙法'
+          : freshRoll > 48
+            ? '天阶神通'
+            : freshRoll > 18
+              ? '地阶极品'
+              : '玄阶上品';
+      const resolvedRank = req.skipPity ? rolledRank : recordForgeAndResolvePity(rolledRank).rank;
       const upgraded = applyRankUpgradeScaling(cached, resolvedRank, req.realmLevel);
       const result = sanitizeSpellOutput({
         ...upgraded,
         id: `forged_l2_${Date.now()}_${hashText(mantra) % 999}`,
         mantra,
       });
-      analytics.track('ai_forge_result', {
-        input_type: inputType,
-        cache_layer: inputType === 'preset' ? 'L1' : 'L2',
-        sec_check_pass: true,
-        spell_rank: result.rank ?? resolvedRank,
-        latency_ms: Math.max(0, Date.now() - startTs),
-      });
+      if (!req.suppressAnalytics) {
+        analytics.track('ai_forge_result', {
+          input_type: inputType,
+          cache_layer: inputType === 'preset' ? 'L1' : 'L2',
+          sec_check_pass: true,
+          spell_rank: result.rank ?? resolvedRank,
+          latency_ms: Math.max(0, Date.now() - startTs),
+        });
+      }
       return result;
     }
 
@@ -689,7 +707,7 @@ export class LocalSemanticSpellProvider implements SpellAiProvider {
       verdict,
       logicSummary: {
         stage1: `${pMeta.icon}${pMeta.label}/${sMeta.icon}${sMeta.label} · ${CARRIER_NAMES[carrier]}`,
-        stage2: `轨迹：${TRAJECTORY_LABELS[trajectory]} · 冷却 ${baseCooldown.toFixed(1)}s`,
+        stage2: `轨迹：${TRAJECTORY_LABELS[trajectory]} · 调息 ${baseCooldown.toFixed(1)}秒`,
         stage3: `${trigText} · ${partnerHint}`,
         partnerHint,
       },
@@ -710,14 +728,18 @@ export class LocalSemanticSpellProvider implements SpellAiProvider {
     };
 
     const finalSpell = sanitizeSpellOutput(enforceRealmBudget(compiled, req.realmLevel));
-    mantraSkeletonCache.set(skeletonKey, finalSpell);
-    analytics.track('ai_forge_result', {
-      input_type: inputType,
-      cache_layer: inputType === 'preset' ? 'L1' : 'L2',
-      sec_check_pass: true,
-      spell_rank: finalSpell.rank ?? rank,
-      latency_ms: Math.max(0, Date.now() - startTs),
-    });
+    // Cache pre-pity baseline (capped at 地阶极品) to prevent pity-boosted cache poisoning
+    const cacheBaseRank: SpellRank = rolledRank === '玄阶上品' ? '玄阶上品' : '地阶极品';
+    mantraSkeletonCache.set(skeletonKey, applyRankUpgradeScaling(finalSpell, cacheBaseRank, req.realmLevel));
+    if (!req.suppressAnalytics) {
+      analytics.track('ai_forge_result', {
+        input_type: inputType,
+        cache_layer: inputType === 'preset' ? 'L1' : 'L2',
+        sec_check_pass: true,
+        spell_rank: finalSpell.rank ?? rank,
+        latency_ms: Math.max(0, Date.now() - startTs),
+      });
+    }
     return finalSpell;
   }
 }
@@ -785,8 +807,17 @@ export class RemoteLlmSpellProvider implements SpellAiProvider {
         mantra_len: cleanMantra.length,
         sec_check_pass: true,
       });
-      const baseRank: SpellRank = cached.rank ?? '天阶神通';
-      const resolvedRank = req.skipPity ? baseRank : recordForgeAndResolvePity(baseRank).rank;
+      const freshSeed = hashText(`${cleanMantra}_${Date.now()}_${req.realmLevel}`);
+      const freshRoll = (freshSeed + cleanMantra.length * 13 + cached.triggers.length * 11) % 100;
+      const rolledRank: SpellRank =
+        freshRoll > 78
+          ? '鸿蒙仙法'
+          : freshRoll > 48
+            ? '天阶神通'
+            : freshRoll > 18
+              ? '地阶极品'
+              : '玄阶上品';
+      const resolvedRank = req.skipPity ? rolledRank : recordForgeAndResolvePity(rolledRank).rank;
       const upgraded = applyRankUpgradeScaling(cached, resolvedRank, req.realmLevel);
       const hitSpell = sanitizeSpellOutput({
         ...upgraded,
@@ -818,13 +849,19 @@ export class RemoteLlmSpellProvider implements SpellAiProvider {
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = (await res.json()) as Partial<SpellSpec>;
-      const base = await this.fallback.forgeSpell({ ...req, mantra: cleanMantra, skipPity: true });
+      const base = await this.fallback.forgeSpell({
+        ...req,
+        mantra: cleanMantra,
+        skipPity: true,
+        suppressAnalytics: true,
+      });
       const rolledRank: SpellRank = (json.rank ?? base.rank ?? '天阶神通') as SpellRank;
       const finalRank = req.skipPity ? rolledRank : recordForgeAndResolvePity(rolledRank).rank;
       const merged: SpellSpec = sanitizeSpellOutput(
         enforceRealmBudget({ ...base, ...json, rank: finalRank, mantra: cleanMantra, isCustom: true }, req.realmLevel)
       );
-      mantraSkeletonCache.set(skeletonKey, merged);
+      const cacheBaseRank: SpellRank = rolledRank === '玄阶上品' ? '玄阶上品' : '地阶极品';
+      mantraSkeletonCache.set(skeletonKey, applyRankUpgradeScaling(merged, cacheBaseRank, req.realmLevel));
       analytics.track('ai_forge_result', {
         input_type: inputType,
         cache_layer: 'L3',

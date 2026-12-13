@@ -197,7 +197,7 @@ export const CAUSAL_SYNERGY_CODEX: CausalSynergyCodexEntry[] = [
     archetype: 'ice_thunder',
     color: '#38bdf8',
     effect: '沿全图冰道瞬间拉出高压导电弧，引爆大片极寒超导（4 分叉电弧 + 35% 易伤）！',
-    tip: '沧溟冰龙 Lv2/3 铺宽冰道，配合九霄雷链或寒冰聚灵坛秒铺全图电网！',
+    tip: '沧溟冰龙二至三重铺宽冰道，配合九霄雷链或寒冰聚灵坛秒铺全图电网！',
   },
   {
     id: 'blackhole_fire',
@@ -226,7 +226,7 @@ export const CAUSAL_SYNERGY_CODEX: CausalSynergyCodexEntry[] = [
     formula: '场上 ≥3 座灵塔互相连通成闭环',
     archetype: 'tower_array',
     color: '#eab308',
-    effect: '三塔中心升起紫金三角诛仙阵面，持续高频灼烧阵内妖潮并大幅削弱 Boss 护盾！',
+    effect: '三塔中心升起紫金三角诛仙阵面，持续高频灼烧阵内妖潮并大幅削弱大妖护盾！',
     tip: '围绕中场呈三角形按 E 摆出 3 座灵塔，选「三塔诛仙大阵」升级进一步倍增威力！',
   },
   {

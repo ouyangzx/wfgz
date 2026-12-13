@@ -192,6 +192,7 @@ export class FeelTelemetryTracker {
   private readonly sessionStartAt = Date.now();
   private runsInSession = 0;
   private readonly stagesTried = new Set<string>();
+  private readonly foundSecretMantrasThisRun = new Set<string>();
   private lastRunEndedAt: number | null = null;
   private lastRetryLatencySec: number | null = null;
   private upgradedMetaSinceLastRun = false;
@@ -282,6 +283,7 @@ export class FeelTelemetryTracker {
     this.bossCounterDmg = 0;
     this.bossTotalDmg = 0;
     this.inNearDeathState = false;
+    this.foundSecretMantrasThisRun.clear();
 
     const retryLatencySec =
       this.lastRunEndedAt !== null ? round1(Math.max(0, (nowMs - this.lastRunEndedAt) / 1000)) : null;
@@ -304,7 +306,12 @@ export class FeelTelemetryTracker {
     this.upgradedMetaSinceLastRun = false;
   }
 
-  /** Zero-GC per-frame tick advancing the 3.0s kill-burst ring window */
+  /** Re-opens active telemetry sampling when player continues into Endless waves after Victory */
+  public resumeEndless(): void {
+    if (this.current.result === 'win') {
+      this.current.result = 'in_progress';
+    }
+  }
   public step(dt: number, currentWave = this.currentWave, currentFps = 60): void {
     if (this.current.result !== 'in_progress') return;
     const safeDt = dt > 0 && dt < 0.5 ? dt : 0;
@@ -426,11 +433,17 @@ export class FeelTelemetryTracker {
 
   public recordCodexDiscovery(
     category: 'causal' | 'fusion' | 'secret_mantra' | 'boss_secret' | 'branch' | 'spell',
-    _itemId: string
+    itemId: string
   ): void {
+    if (category === 'secret_mantra') {
+      if (this.foundSecretMantrasThisRun.has(itemId)) return;
+      this.foundSecretMantrasThisRun.add(itemId);
+      this.current.secretMantrasFound += 1;
+      this.current.newDiscoveries += 1;
+      return;
+    }
     this.current.newDiscoveries += 1;
     if (category === 'boss_secret') this.current.bossSecretCounters += 1;
-    if (category === 'secret_mantra') this.current.secretMantrasFound += 1;
   }
 
   public recordBossSecretCounter(_bossId: string, secretId: string): void {
@@ -441,10 +454,9 @@ export class FeelTelemetryTracker {
     this.recordCodexDiscovery('secret_mantra', secretId);
   }
 
-  public recordAiForge(isManualInput: boolean, hitSecretMantra = false): void {
+  public recordAiForge(isManualInput: boolean, _hitSecretMantra = false): void {
     this.current.aiForgeCount += 1;
     if (isManualInput) this.current.aiManualForgeCount += 1;
-    if (hitSecretMantra) this.current.secretMantrasFound += 1;
   }
 
   public recordJackpotUpgrade(): void {
@@ -471,15 +483,24 @@ export class FeelTelemetryTracker {
     opts?: {
       wave?: number;
       bossHpPctLeft?: number | null;
+      avgFps?: number;
       p99Ms?: number;
       kills?: number;
+      maxCausalCombo?: number;
+      stageIdOverride?: string;
     }
   ): RunFeelDigest {
     const nowMs = Date.now();
     this.current.result = result;
     this.current.durationSec = round1(this.elapsedSec);
+    if (opts?.stageIdOverride) {
+      this.current.stageId = opts.stageIdOverride;
+    }
     if (opts?.wave && opts.wave > this.current.waveReached) {
       this.current.waveReached = opts.wave;
+    }
+    if (opts?.maxCausalCombo && opts.maxCausalCombo > this.current.maxCausalCombo) {
+      this.current.maxCausalCombo = opts.maxCausalCombo;
     }
     if (opts?.bossHpPctLeft !== undefined && opts.bossHpPctLeft !== null) {
       this.current.bossHpPctOnDefeat = round1(Math.max(0, Math.min(100, opts.bossHpPctLeft)));
@@ -511,14 +532,14 @@ export class FeelTelemetryTracker {
     }
     this.saveHistory();
 
-    // Bridge concise run feel milestone into platform BI tracker
+    // Single-source BI stage_end emission (avoids duplicate stage_end rows)
     analytics.track('stage_end', {
       stage_id: snapshot.stageId,
       wave: snapshot.waveReached,
       result,
-      duration_sec: Math.round(snapshot.durationSec),
+      duration_sec: Math.max(1, Math.round(snapshot.durationSec)),
       max_causal_combo: snapshot.maxCausalCombo,
-      avg_fps: snapshot.peakFpsDuringBurst,
+      avg_fps: opts?.avgFps !== undefined ? Math.round(opts.avgFps) : snapshot.peakFpsDuringBurst,
       p99_ms: opts?.p99Ms ? round1(opts.p99Ms) : undefined,
       kills: opts?.kills,
       build_snapshot: `peak3s:${snapshot.peakKills3s}|tier:${snapshot.highestCausalTier}|fusions:${snapshot.fusionIds.length}`,

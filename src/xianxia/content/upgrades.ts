@@ -385,7 +385,7 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     element: 'fire',
     targetSlot: 'vortex',
     description: '八卦火域升级并强化终结剑环，同时所有元素反应伤害 +15%！',
-    synergyHint: '火域 Lv3 触发大道分歧（太古炎炉 vs 双旋尸爆），既可燃刃又能喂养黑洞！',
+    synergyHint: '火域三重触发大道分歧（太古炎炉或双旋尸爆），既可燃刃又能喂养黑洞！',
     previewDelta: (s) => formatSlotUpgradeDelta(s, 'vortex', 1, '反应伤害 +15%'),
     apply: (ctx) => {
       ctx.levelUpSlot('vortex', 1);
@@ -431,7 +431,7 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     unique: true,
     targetSlot: 'ice',
     description: '沧溟冰龙升级并注入【终结剑环】：游龙消散时向四周齐发 12 道冰刺，铺满导电冰霜道！',
-    synergyHint: '冰龙 Lv3 触发大道分歧（双龙冰原 vs 玄冰陨笋），喂养【玄冰剑气】与全屏【冰面导电】！',
+    synergyHint: '冰龙三重触发大道分歧（双龙冰原或玄冰陨笋），喂养【玄冰剑气】与全屏【冰面导电】！',
     previewDelta: (s) => formatSlotUpgradeDelta(s, 'ice', 1, '终结 12 冰刺'),
     apply: (ctx) => {
       ctx.addTriggerToSlot('ice', 'on_expire_nova');
@@ -483,8 +483,8 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     archetype: 'ice_thunder',
     element: 'water',
     targetSlot: 'ice',
-    description: '沧溟冰龙升级并注入【命中分裂】，极速推进 Lv2 极寒长河与 Lv3 大道分歧！',
-    synergyHint: '专克火焰 Boss 300% 破盾，搭配青云剑诀与九霄雷链高频触发碎冰与超导！',
+    description: '沧溟冰龙升级并注入【命中分裂】，极速推进二重极寒长河与三重大道分歧！',
+    synergyHint: '专克火焰大妖三倍破盾，搭配青云剑诀与九霄雷链高频触发碎冰与超导！',
     previewDelta: (s) => formatSlotUpgradeDelta(s, 'ice', 1, '命中分裂冰晶'),
     apply: (ctx) => {
       ctx.levelUpSlot('ice', 1);
@@ -650,7 +650,7 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     archetype: 'tower_array',
     element: 'thunder',
     unique: true,
-    description: '强化【三塔诛仙大阵】并获赠 +2 座灵塔：3 座灵塔连通闭环时升起紫金三角阵面，极速灼烧妖潮并重创 Boss 护盾！',
+    description: '强化【三塔诛仙大阵】并获赠 +2 座灵塔：3 座灵塔连通闭环时升起紫金三角阵面，极速灼烧妖潮并重创大妖护盾！',
     synergyHint: '围绕中场呈三角形摆出 3 座灵塔，大阵持续输出 + 光栅导电引印 + 阵塔协击三重爆发！',
     requires: (s) =>
       !s.towerSealed && (s.activeTowerCount >= 1 || s.level >= 3 || s.unlockedTowers.length >= 2),
@@ -690,8 +690,8 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     archetype: 'universal',
     element: 'void',
     targetSlot: 'custom',
-    description: 'AI 悟道自创神通立即进阶 +1 级（推进 Lv2/3/5 多体与回响质变），再赠 +1 次免费创法与反应伤害 +15%！',
-    synergyHint: '自创神通升至 Lv3 解锁大道连发，与全流派因果体系深度共振！',
+    description: 'AI 悟道自创神通立即进阶 +1 重（推进二/三/五重多体与回响质变），再赠 +1 次免费创法与反应伤害 +15%！',
+    synergyHint: '自创神通升至三重解锁大道连发，与全流派因果体系深度共振！',
     requires: (s) => s.hasCustomSpell,
     previewDelta: (s) => formatSlotUpgradeDelta(s, 'custom', 1, '免费创法 +1 · 反应 +15%'),
     apply: (ctx) => {
@@ -709,7 +709,7 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     archetype: 'universal',
     element: 'void',
     description: '所有法术与连环因果伤害 +22%，并赠送 +1 次免费 AI 悟道创法、35% 气血回复与 +20% 剑心蓄能！',
-    synergyHint: '百搭核心卡：用免费创法锻造克制当前 Boss 的神通，瞬间扭转战局！',
+    synergyHint: '百搭核心卡：用免费创法锻造克制当前大妖的神通，瞬间扭转战局！',
     previewDelta: () => '全伤害 +22% · 免费创法 +1 · 回复 35% · 剑心 +20%',
     apply: (ctx) => {
       ctx.boostGlobalDamage(1.22);
@@ -889,12 +889,22 @@ function pickWeighted(candidates: { spec: UpgradeSpec; weight: number }[]): Upgr
  * - Mixes in high-stakes 「⚠️ 禁忌誓约」 double-edged cards from Lv.3+ so players face real tradeoffs!
  * - Zero dead cards, zero duplicates, clean `excludeIds` reroll support.
  */
+export interface RollUpgradesOptions {
+  /** Jackpot `rarity_up`: force all offered cards to be Epic/Mythic whenever pool permits. */
+  forceHighRarity?: boolean;
+  /** Stage Fork `fusionWeightMult`: boosts fusion & core synergy card weights (>1.0). */
+  fusionWeightMult?: number;
+}
+
 export function rollUpgrades(
   state: UpgradeBuildState,
   count = 3,
-  excludeIds: string[] = []
+  excludeIds: string[] = [],
+  opts?: RollUpgradesOptions
 ): UpgradeSpec[] {
   const unlockedSlots = state.unlockedSlots ?? ['sword'];
+  const forceHighRarity = Boolean(opts?.forceHighRarity);
+  const fusionWeightMult = Math.max(1.0, opts?.fusionWeightMult ?? 1.0);
 
   const baseEligible = UPGRADE_POOL.filter((u) => {
     if (u.unique && state.pickedUpgradeIds.includes(u.id)) return false;
@@ -914,7 +924,16 @@ export function rollUpgrades(
 
   const excludeSet = new Set(excludeIds);
   const preferredPool = baseEligible.filter((u) => !excludeSet.has(u.id));
-  const pool = preferredPool.length >= count ? [...preferredPool] : [...baseEligible];
+  let pool = preferredPool.length >= count ? [...preferredPool] : [...baseEligible];
+  if (forceHighRarity) {
+    const highPool = pool.filter((u) => !u.isCursed && (u.rarity === 'mythic' || u.rarity === 'epic'));
+    if (highPool.length >= count) {
+      pool = highPool;
+    } else {
+      const anyHigh = baseEligible.filter((u) => !u.isCursed && (u.rarity === 'mythic' || u.rarity === 'epic'));
+      if (anyHigh.length >= count) pool = anyHigh;
+    }
+  }
 
   const picked: UpgradeSpec[] = [];
   const usedIds = new Set<string>();
@@ -924,11 +943,25 @@ export function rollUpgrades(
     const avail = subset.filter((u) => !usedIds.has(u.id));
     if (avail.length === 0) return false;
     const chosen = pickWeighted(
-      avail.map((spec) => ({
-        spec,
-        weight:
-          computeUpgradeWeight(spec, state) * (usedArchetypes.has(spec.archetype) ? 0.55 : 1.0),
-      }))
+      avail.map((spec) => {
+        const fusionBoost =
+          fusionWeightMult > 1 &&
+          (isFusionCard(spec) ||
+            spec.archetype === 'causal_chain' ||
+            spec.archetype === 'sword_fire' ||
+            spec.archetype === 'ice_thunder')
+            ? fusionWeightMult
+            : 1.0;
+        const rarityBoost = forceHighRarity && spec.rarity === 'mythic' ? 1.65 : 1.0;
+        return {
+          spec,
+          weight:
+            computeUpgradeWeight(spec, state) *
+            fusionBoost *
+            rarityBoost *
+            (usedArchetypes.has(spec.archetype) ? 0.55 : 1.0),
+        };
+      })
     );
     picked.push(chosen);
     usedIds.add(chosen.id);
