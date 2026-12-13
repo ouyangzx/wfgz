@@ -286,6 +286,15 @@ class SectMetaStore {
     return this.profile.spiritStones;
   }
 
+  public spendStones(amount: number): boolean {
+    const cost = Math.max(0, Math.floor(amount));
+    if (cost === 0) return true;
+    if (!Number.isFinite(amount) || this.profile.spiritStones < cost) return false;
+    this.profile.spiritStones -= cost;
+    this.save();
+    return true;
+  }
+
   public getTalentCost(id: SectTalentId): number | null {
     const cur = this.profile.talents[id] ?? 0;
     if (cur >= SECT_TALENT_MAX_LEVEL) return null;

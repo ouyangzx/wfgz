@@ -4,6 +4,7 @@ import { analytics } from './platform/analytics';
 import { platform } from './platform/minigame';
 import { isAdFreeCardActive } from './platform/monetizationConfig';
 import { spellCodex } from './xianxia/core/codex';
+import { feelTelemetry } from './xianxia/core/feelTelemetry';
 import { sectMeta } from './xianxia/core/sectMeta';
 import { progression } from './xianxia/meta/progression';
 import { Xianxia3DEngine } from './xianxia/engine';
@@ -27,6 +28,15 @@ function bootstrap(): void {
     isAdFreeCardActive() || platform.getStorage<boolean>(SPEED_2X_STORAGE_KEY, false);
   let speed2xEnabled = false;
 
+  const launchDungeonRun = (mode: 'mine' | 'tower', floor?: number) => {
+    ui.hideStartScreen();
+    ui.closeModal(false);
+    engine?.startDungeon(mode, floor);
+    if (speed2xEnabled) {
+      engine?.setSpeed2x(true);
+    }
+  };
+
   const ui = new XianxiaUiController(uiLayer, {
     onStartStage: (stageId) => {
       engine?.startStage(stageId);
@@ -34,6 +44,9 @@ function bootstrap(): void {
         engine?.setSpeed2x(true);
       }
     },
+    onStartDungeon: launchDungeonRun,
+    onApplyStageFork: (forkId) => engine?.applyStageFork(forkId),
+    getLastBossContext: () => engine?.getLastBossContext() ?? {},
     onCastSlot: (slotKey) => engine?.triggerManualSpell(slotKey),
     onDash: () => engine?.triggerDash(),
     onDeployTower: () => engine?.triggerDeployTower(),
@@ -87,7 +100,10 @@ function bootstrap(): void {
     onRerollUpgrades: (excludeIds, consumeFree) => engine?.rerollUpgrades(excludeIds, consumeFree) ?? [],
     onConsumeFreeForge: () => engine?.consumeFreeForge(),
     onRevive: () => engine?.reviveWithTribulationClear(),
-    onSectBonusChanged: () => engine?.applyLiveSectBonuses(),
+    onSectBonusChanged: () => {
+      feelTelemetry.recordMetaUpgradeBetweenRuns();
+      engine?.applyLiveSectBonuses();
+    },
     onSetQualityPreset: (preset) => engine?.setQualityPreset(preset),
     getQualityPreset: () => engine?.getQualityPreset() ?? 'high',
     getCurrentStageId: () => engine?.getCurrentStageId() ?? 'stage_qingyun',
@@ -122,9 +138,10 @@ function bootstrap(): void {
     hudCanvas,
     {
       onHudUpdate: (hud) => ui.updateHud(hud),
-      onLevelUpChoices: (choices, realmName, buildState) =>
-        ui.openLevelUpModal(choices, realmName, buildState),
+      onLevelUpChoices: (choices, realmName, buildState, jackpot) =>
+        ui.openLevelUpModal(choices, realmName, buildState, jackpot),
       onBranchEvolution: (slotKey, branches) => ui.openBranchEvolutionModal(slotKey, branches),
+      onStageForkChoices: (choices) => ui.openStageForkModal(choices),
       onBossAppear: () => {
         // Boss arrival is dramatized by #boss-alert-banner triggered in ui.updateHud.
       },
@@ -139,22 +156,26 @@ function bootstrap(): void {
   const commercialUi = new CommercialUiController({
     modalWrap: ui.getModalWrap(),
     onShowToast: (msg) => ui.showToast(msg),
-    onBonusChanged: () => engine.applyLiveSectBonuses(),
+    onBonusChanged: () => {
+      feelTelemetry.recordMetaUpgradeBetweenRuns();
+      engine?.applyLiveSectBonuses();
+    },
     onCloseModal: () => ui.closeModal(true),
-    onPauseChange: (paused) => engine.setPaused(paused),
+    onPauseChange: (paused) => engine?.setPaused(paused),
     onEquipCodexSpell: (spellId) => {
       const found = spellCodex.list().find((s) => s.id === spellId);
       if (found) {
-        engine.equipCustomSpell(found, true);
+        engine?.equipCustomSpell(found, true);
       }
     },
+    onStartDungeon: launchDungeonRun,
     getHighestClearedStage: () => Math.max(1, sectMeta.getProfile().clearedStageIds.length),
   });
   ui.setCommercialUi(commercialUi);
 
   // Lifecycle pause & attribution tracking for mini-game / mobile web
   platform.onLifecycle({
-    onHide: () => engine.setPaused(true),
+    onHide: () => engine?.setPaused(true),
   });
 
   const launchQuery = platform.getLaunchQuery();

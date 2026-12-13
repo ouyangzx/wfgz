@@ -3,6 +3,8 @@ import { getLocalDateKey, platform } from '../../platform/minigame';
 import { AdMilestoneReward, DAILY_AD_MILESTONES } from '../../platform/monetizationConfig';
 import { CodexSpellEntry, spellCodex } from '../core/codex';
 import { sectMeta } from '../core/sectMeta';
+import { artifactStore } from './artifacts';
+import { dungeonStore } from './dungeons';
 import { RuneAffixId, RuneItem, RuneSlotId, RuneTier, runeStore } from './runes';
 import { staminaPatrol } from './staminaPatrol';
 
@@ -83,7 +85,7 @@ export interface AdMilestoneClaimResult {
  * Combines sectMeta (6 talents) + runeStore (7 qualitative affixes) + spellCodex (本命神通 & stars).
  */
 export interface AllMetaBonuses {
-  // Sect + Codex composite core multipliers
+  // Sect + Artifact + Codex composite core multipliers
   damageMult: number;
   bonusMaxHp: number;
   cooldownMult: number;
@@ -92,6 +94,12 @@ export interface AllMetaBonuses {
   towerDurationMult: number;
   bonusFreeForges: number;
   bonusFreeRerolls: number;
+  // From 6-Slot Artifacts (本命法宝)
+  critChanceBonus: number;
+  critDamageBonus: number;
+  towerDamageMult: number;
+  moveSpeedMult: number;
+  artifactPowerScore: number;
   // 7 Rune qualitative combat affixes
   gateShieldBlocks: number;
   causalInstakillChance: number;
@@ -229,6 +237,11 @@ const DEFAULT_META_BONUS_SCRATCH: AllMetaBonuses = {
   towerDurationMult: 1,
   bonusFreeForges: 0,
   bonusFreeRerolls: 0,
+  critChanceBonus: 0,
+  critDamageBonus: 0,
+  towerDamageMult: 1,
+  moveSpeedMult: 1,
+  artifactPowerScore: 0,
   gateShieldBlocks: 0,
   causalInstakillChance: 0,
   runeCooldownReduction: 0,
@@ -260,12 +273,16 @@ function pickSlotForMilestoneTier(tier: RuneTier): RuneSlotId {
  */
 export function computeAllMetaBonuses(out: AllMetaBonuses = DEFAULT_META_BONUS_SCRATCH): AllMetaBonuses {
   const sect = sectMeta.computeBonuses();
+  const artifacts = artifactStore.computeBonuses();
   const runes = runeStore.computeBonuses();
   const codex = spellCodex.getCodexMetaBonuses();
   const profile = sectMeta.getProfile();
 
-  const damageMult = Number((sect.damageMult * (1 + codex.collectionDamageBonus)).toFixed(4));
+  const damageMult = Number(
+    (sect.damageMult * artifacts.damageMult * (1 + codex.collectionDamageBonus)).toFixed(4)
+  );
   const cooldownMult = Math.max(0.55, Number((sect.cooldownMult * (1 - runes.cooldownReduction)).toFixed(4)));
+  const reactionDamageMult = Number((sect.reactionDamageMult * artifacts.reactionDamageMult).toFixed(4));
 
   // Calculate unified combat power index (purely informational for Lobby & BI tracking)
   let totalTalentLevels = 0;
@@ -281,19 +298,26 @@ export function computeAllMetaBonuses(out: AllMetaBonuses = DEFAULT_META_BONUS_S
   const combatPower = Math.round(
     100 +
       totalTalentLevels * 48 +
+      artifacts.powerScore +
       runes.powerScore +
       codex.totalStars * 36 +
       (codex.pinnedSpell ? 65 : 0)
   );
 
   out.damageMult = damageMult;
-  out.bonusMaxHp = sect.bonusMaxHp;
+  out.bonusMaxHp = sect.bonusMaxHp + artifacts.bonusMaxHp;
   out.cooldownMult = cooldownMult;
-  out.reactionDamageMult = sect.reactionDamageMult;
+  out.reactionDamageMult = reactionDamageMult;
   out.bonusTowerCharges = sect.bonusTowerCharges;
   out.towerDurationMult = sect.towerDurationMult;
   out.bonusFreeForges = sect.bonusFreeForges;
   out.bonusFreeRerolls = sect.bonusFreeRerolls;
+
+  out.critChanceBonus = artifacts.critChanceBonus;
+  out.critDamageBonus = artifacts.critDamageBonus;
+  out.towerDamageMult = artifacts.towerDamageMult;
+  out.moveSpeedMult = artifacts.moveSpeedMult;
+  out.artifactPowerScore = artifacts.powerScore;
 
   out.gateShieldBlocks = runes.gateShieldBlocks;
   out.causalInstakillChance = runes.causalInstakillChance;
@@ -632,7 +656,9 @@ class CommercialProgressionStore {
   public getTotalRedDotCount(nowMs = Date.now()): number {
     return (
       staminaPatrol.getRedDotCount(undefined, nowMs) +
+      artifactStore.getRedDotCount() +
       runeStore.getRedDotCount(nowMs) +
+      dungeonStore.getRedDotCount(nowMs) +
       this.getSevenDaySnapshot(nowMs).unclaimedCount +
       this.getAdMilestoneSnapshot(nowMs).unclaimedCount
     );

@@ -14,6 +14,14 @@ import {
   TrajectoryBehavior,
 } from '../core/types';
 import {
+  SECRET_MANTRA_CATALOG,
+  SecretMantraSpec,
+  buildSecretSpellSpec,
+  getSecretMantraClue,
+  getSecretMantraSpec,
+  matchSecretMantra,
+} from './secretMantras';
+import {
   ForgePityState,
   UGC_FRIENDLY_BLOCK_MSG,
   computeMantraSkeletonKey,
@@ -26,14 +34,19 @@ import {
 } from './ugcGuard';
 
 export {
+  SECRET_MANTRA_CATALOG,
   UGC_FRIENDLY_BLOCK_MSG,
+  buildSecretSpellSpec,
   getForgePityState,
+  getSecretMantraClue,
+  getSecretMantraSpec,
   mantraSkeletonCache,
+  matchSecretMantra,
   rollRandomInspirationMantra,
   sanitizeMantraInput,
   sanitizeSpellOutput,
 };
-export type { ForgePityState };
+export type { ForgePityState, SecretMantraSpec };
 
 export const SPELL_RANK_ORDER: readonly SpellRank[] = [
   '玄阶上品',
@@ -112,6 +125,7 @@ export type SpellForgeOutcome =
       cacheLayer: 'L1' | 'L2' | 'L3';
       pityTriggered: 'hongmeng' | 'tianjie' | null;
       pityState: ForgePityState;
+      secretMantraId?: string;
     }
   | {
       ok: false;
@@ -431,6 +445,26 @@ export class LocalSemanticSpellProvider implements SpellAiProvider {
     }
 
     const mantra = guard.cleaned;
+
+    // 0. Check 30 Hidden Xianxia / Viral Secret Mantras AFTER UGC safety guard!
+    const matchedSecret = matchSecretMantra(mantra);
+    if (matchedSecret) {
+      const baseSecret = buildSecretSpellSpec(matchedSecret, req.realmLevel, mantra);
+      const baseRank: SpellRank = baseSecret.rank ?? '天阶神通';
+      const resolvedRank = req.skipPity ? baseRank : recordForgeAndResolvePity(baseRank).rank;
+      const upgraded = applyRankUpgradeScaling(baseSecret, resolvedRank, req.realmLevel);
+      const secretResult = sanitizeSpellOutput(enforceRealmBudget(upgraded, req.realmLevel));
+      (secretResult as SpellSpec & { secretMantraId?: string }).secretMantraId = matchedSecret.id;
+      analytics.track('ai_forge_result', {
+        input_type: inputType,
+        cache_layer: 'L1',
+        sec_check_pass: true,
+        spell_rank: secretResult.rank ?? resolvedRank,
+        latency_ms: Math.max(0, Date.now() - startTs),
+      });
+      return secretResult;
+    }
+
     const skeletonKey = computeMantraSkeletonKey(mantra, req.realmLevel, req.forcedPrimary, req.forcedCarrier);
     const cached = mantraSkeletonCache.get(skeletonKey);
     if (cached) {
@@ -718,6 +752,31 @@ export class RemoteLlmSpellProvider implements SpellAiProvider {
     }
 
     const cleanMantra = guard.cleaned;
+
+    // 0. Check 30 Hidden Secret Mantras first (guaranteed bespoke result, ¥0 LLM cost)
+    const matchedSecret = matchSecretMantra(cleanMantra);
+    if (matchedSecret) {
+      analytics.track('ai_forge_submit', {
+        input_type: inputType,
+        mantra_len: cleanMantra.length,
+        sec_check_pass: true,
+      });
+      const baseSecret = buildSecretSpellSpec(matchedSecret, req.realmLevel, cleanMantra);
+      const baseRank: SpellRank = baseSecret.rank ?? '天阶神通';
+      const resolvedRank = req.skipPity ? baseRank : recordForgeAndResolvePity(baseRank).rank;
+      const upgraded = applyRankUpgradeScaling(baseSecret, resolvedRank, req.realmLevel);
+      const secretResult = sanitizeSpellOutput(enforceRealmBudget(upgraded, req.realmLevel));
+      (secretResult as SpellSpec & { secretMantraId?: string }).secretMantraId = matchedSecret.id;
+      analytics.track('ai_forge_result', {
+        input_type: inputType,
+        cache_layer: 'L1',
+        sec_check_pass: true,
+        spell_rank: secretResult.rank ?? resolvedRank,
+        latency_ms: Math.max(0, Date.now() - startTs),
+      });
+      return secretResult;
+    }
+
     const skeletonKey = computeMantraSkeletonKey(cleanMantra, req.realmLevel, req.forcedPrimary, req.forcedCarrier);
     const cached = mantraSkeletonCache.get(skeletonKey);
     if (cached) {
@@ -806,12 +865,14 @@ export async function forgeSpellSafe(req: SpellForgeRequest): Promise<SpellForge
         : !req.skipPity && beforePity.toNextTianJie === 1 && (spell.rank === '天阶神通' || spell.rank === '鸿蒙仙法')
           ? 'tianjie'
           : null;
+    const secretMantraId = (spell as SpellSpec & { secretMantraId?: string }).secretMantraId;
     return {
       ok: true,
       spell,
-      cacheLayer,
+      cacheLayer: secretMantraId ? 'L1' : cacheLayer,
       pityTriggered,
       pityState: afterPity,
+      ...(secretMantraId ? { secretMantraId } : {}),
     };
   } catch (err) {
     if (err instanceof SpellUgcBlockedError) {

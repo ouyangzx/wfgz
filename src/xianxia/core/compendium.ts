@@ -3,6 +3,88 @@ import { sectMeta } from './sectMeta';
 
 export const COMPENDIUM_STORAGE_KEY = 'wanfa_compendium_v1';
 export const COMPENDIUM_REWARD_STONES = 10;
+export const COMPENDIUM_SECRET_REWARD_STONES = 15;
+
+export type MistyClueCategory =
+  | 'reaction'
+  | 'causal'
+  | 'fusion'
+  | 'branch'
+  | 'oath'
+  | 'boss_secret'
+  | 'secret_mantra';
+
+/**
+ * 「迷雾图鉴 × 诗意半线索」(DOC-06 §4.1):
+ * Evocative half-clues for locked reactions, causal synergies, fusions, branches, oaths & easter eggs.
+ */
+const MISTY_CLUES: Record<string, string> = {
+  // 7 Elemental Reactions
+  'reaction:superconduct_shatter': '「当九霄紫雷劈落宽广冰河，整条寒脉将化作贯穿全屏的导电炼狱…」',
+  'reaction:ice_shatter': '「被坚冰封固之妖最惧厚土与刚金重击，一击之下寒晶必炸碎满地…」',
+  'reaction:vaporize_melt': '「极寒冰霜与焚天烈火正面相撞，骤升的炽热蒸汽将撕裂一切护甲…」',
+  'reaction:thunder_overload': '「狂雷落入熊熊烈火之中，紫赤相激必引动轰鸣全场的过载天爆…」',
+  'reaction:magma_quake': '「灼烧大地再逢坠星重岳砸落，岩浆裂地之威无人可挡…」',
+  'reaction:plague_detonate': '「翠绿毒瘴最怕明火与金刃，一点星火即可引燃全片毒林连环殉爆…」',
+  'reaction:wood_water_bloom': '「极寒寒水浇灌万毒木瘴之时，战场将凝结出可被雷火引爆的青色丹丸…」',
+
+  // 9 Cross-Spell Causal Synergies
+  'causal:sword_fire': '「若使青锋飞剑穿行于炽烈火海，剑身将燃起不灭业火，威力暴涨…」',
+  'causal:sword_frost': '「飞剑掠过玄冰寒脉之时，剑气将裹挟彻骨冰棱并贯穿更远妖潮…」',
+  'causal:orbit_fire': '「身携护体飞剑靠近火焰漩涡，剑光将化作烈焰火环焚尽近身妖魔…」',
+  'causal:frost_conduct': '「冰龙铺出漫长冰道后速召天雷，整条寒河将成为瞬杀导电通路…」',
+  'causal:blackhole_fire': '「若令虚空黑洞吞噬近旁的烈焰龙卷，奇点将坍缩化作星炎超新星…」',
+  'causal:tower_assist': '「灵塔激光烙下导电印记后，修士亲自补刀即可唤动灵塔齐射协击…」',
+  'causal:tri_tower_array': '「三座灵塔在沙场呈三角遥相呼应，紫金光栅闭合之刻即成诛仙大阵…」',
+  'causal:domain_echo': '「立于八卦剑域阵眼之中施展神通，天地灵气将为你的法术唤出回响…」',
+  'causal:domino_corpse': '「赋予神通连环尸爆之威，一只妖魔陨落即可如骨牌般引爆整片妖潮…」',
+
+  // 5 Dual-Spell Fusions
+  'fusion:fusion_sword_fire': '「剑意与八卦火域双双登峰造极，再借剑过火海为引，便可合道焚天剑阵…」',
+  'fusion:fusion_ice_thunder': '「冰龙寒渊与九霄雷链同归圆满，以极寒超导为媒，将降临极导天狱…」',
+  'fusion:fusion_sword_ice': '「满阶飞剑遇满阶冰龙，玄冰剑气交织之际将化作碎星寒河…」',
+  'fusion:fusion_tower_sword': '「三塔大阵与无上剑意齐鸣，奇门灵塔将听从剑仙号令共赴诛仙…」',
+  'fusion:fusion_myriad_thunder': '「当凌霄追踪剑海反复穿梭九霄紫雷，天穹将织出紫金万剑天雷杀阵…」',
+
+  // 9 Irreversible Branches (incl. Sword Branch C!)
+  'branch:sword_giant': '「万剑诀踏入三重境，择刚猛大道可凝百剑为一柄裂空巨剑…」',
+  'branch:sword_tempest': '「万剑诀踏入三重境，择灵动大道可化回旋剑轮往复绞杀妖潮…」',
+  'branch:sword_myriad': '「万剑诀踏入三重境，择第三隐脉可唤背后悬剑光轮，剑剑穿敌自寻下一人…」',
+  'branch:ice_twin': '「冰龙术踏入三重境，双龙并游可瞬息冰封整片战场…」',
+  'branch:ice_meteor': '「冰龙术踏入三重境，凝寒成笋可降下冰陨对冻妖施以绝对零度…」',
+  'branch:thunder_arc': '「九霄雷链踏入三重境，千弧分叉可在一息间贯通漫天妖潮…」',
+  'branch:thunder_tribulation': '「九霄雷链踏入三重境，聚雷为劫可召九天巨雷专破大妖护盾…」',
+  'branch:vortex_furnace': '「八卦火域踏入三重境，稳固炉心可将焚妖之火炼作红莲坍缩大阵…」',
+  'branch:vortex_wildfire': '「八卦火域踏入三重境，放火燎原可令数道炎卷漫游焚尽八方…」',
+
+  // 4 Cursed Oaths
+  'oath:blood_sword': '「以三成气血献祭剑心，可换来摧枯拉朽的极致剑伤…」',
+  'oath:lone_blade': '「立誓此生不借灵塔外力，四柄孤峰护剑与极速剑意便为你所掌…」',
+  'oath:heavy_cast': '「宁缓施法节奏，换取遮天蔽日的法术范围与因果爆伤…」',
+  'oath:last_stand': '「护山大阵越是残破危殆，背水剑意与太极蓄能便越发狂暴…」',
+
+  // 5 Boss Secret Easter-Egg Counters
+  'boss_secret:flame_lord_ice_thunder': '「焚天炎魔二阶段魔焰重燃之际，以极温蒸发或冰雷超导碎其炎甲…」',
+  'boss_secret:ancient_treant_fire_bloom': '「幽冥古树王回春之时最忌业火噬根，灼烧禁疗下引爆火反应或烈绽放…」',
+  'boss_secret:iron_golem_overload_shatter': '「玄铁石傀重甲难破，以雷火超载或岩火震荡可一举轰碎其霸体核…」',
+  'boss_secret:abyss_dragon_superconduct_surge': '「沧溟蛟龙挟寒雾来袭，寒水导电最惧九霄雷链引动极寒超导…」',
+  'boss_secret:sword_fiend_double_perfect_dash': '「直面剑冢魔君威压，连续施展两次极限身法反斩即可以剑破剑…」',
+};
+
+export function getMistyClue(category: MistyClueCategory, id: string): string {
+  const key = `${category}:${id}`;
+  if (MISTY_CLUES[key]) return MISTY_CLUES[key];
+  if (category === 'secret_mantra') {
+    return '「在 AI 悟道台吟诵仙侠古诀或人间奇言，或许会唤醒沉睡的隐世真言…」';
+  }
+  if (category === 'boss_secret') {
+    return '「顺应五行生克与大妖异象破绽，或可触发隐秘破局奇效…」';
+  }
+  if (category === 'fusion') {
+    return '「将两门契合仙法修至五重圆满并引动对应因果，方见合道真容…」';
+  }
+  return '「大道隐于迷雾之中，唯有亲历沙场因果方能一窥玄机…」';
+}
 
 /**
  * Generic umbrella IDs that are NOT individual Compendium entries (prevents phantom unclaimed red dots!).
@@ -17,6 +99,8 @@ export interface CompendiumData {
   discoveredBranches: string[];
   discoveredOaths: string[];
   discoveredFusions: string[];
+  discoveredBossSecrets: string[];
+  discoveredSecretMantras: string[];
   claimedIds: string[];
 }
 
@@ -35,6 +119,8 @@ function defaultCompendium(): CompendiumData {
     discoveredBranches: [],
     discoveredOaths: [],
     discoveredFusions: [],
+    discoveredBossSecrets: [],
+    discoveredSecretMantras: [],
     claimedIds: [],
   };
 }
@@ -104,6 +190,8 @@ class ShanHaiCompendiumStore {
       discoveredBranches: sanitizeStringArray(raw.discoveredBranches),
       discoveredOaths: sanitizeStringArray(raw.discoveredOaths),
       discoveredFusions: sanitizeStringArray(raw.discoveredFusions),
+      discoveredBossSecrets: sanitizeStringArray(raw.discoveredBossSecrets),
+      discoveredSecretMantras: sanitizeStringArray(raw.discoveredSecretMantras),
       claimedIds,
     };
     if (scrubbed) {
@@ -125,6 +213,8 @@ class ShanHaiCompendiumStore {
       discoveredBranches: [...this.data.discoveredBranches],
       discoveredOaths: [...this.data.discoveredOaths],
       discoveredFusions: [...this.data.discoveredFusions],
+      discoveredBossSecrets: [...this.data.discoveredBossSecrets],
+      discoveredSecretMantras: [...this.data.discoveredSecretMantras],
       claimedIds: [...this.data.claimedIds],
     };
   }
@@ -191,6 +281,30 @@ class ShanHaiCompendiumStore {
     }
   }
 
+  /** Records a discovered Boss hidden easter-egg counter (`boss_secret:<id>`). Returns true if newly discovered. */
+  public recordBossSecret(secretId: string): boolean {
+    const raw = stripPrefix(secretId).raw;
+    if (!raw) return false;
+    if (!this.data.discoveredBossSecrets.includes(raw)) {
+      this.data.discoveredBossSecrets.push(raw);
+      this.save();
+      return true;
+    }
+    return false;
+  }
+
+  /** Records a discovered AI hidden easter-egg mantra (`secret_mantra:<id>`). Returns true if newly discovered. */
+  public recordSecretMantra(mantraId: string): boolean {
+    const raw = stripPrefix(mantraId).raw;
+    if (!raw) return false;
+    if (!this.data.discoveredSecretMantras.includes(raw)) {
+      this.data.discoveredSecretMantras.push(raw);
+      this.save();
+      return true;
+    }
+    return false;
+  }
+
   public getDiscoveredCounts(): {
     spells: number;
     branches: number;
@@ -198,6 +312,8 @@ class ShanHaiCompendiumStore {
     fusions: number;
     enemies: number;
     bosses: number;
+    bossSecrets: number;
+    secretMantras: number;
   } {
     return {
       spells: this.data.discoveredSpells.length,
@@ -206,6 +322,8 @@ class ShanHaiCompendiumStore {
       fusions: this.data.discoveredFusions.length,
       enemies: Object.keys(this.data.enemyKills).length,
       bosses: Object.keys(this.data.bossKills).length,
+      bossSecrets: this.data.discoveredBossSecrets.length,
+      secretMantras: this.data.discoveredSecretMantras.length,
     };
   }
 
@@ -229,6 +347,12 @@ class ShanHaiCompendiumStore {
     if (prefix === 'branch') return this.data.discoveredBranches.includes(raw) ? `branch:${raw}` : null;
     if (prefix === 'oath') return this.data.discoveredOaths.includes(raw) ? `oath:${raw}` : null;
     if (prefix === 'fusion') return this.data.discoveredFusions.includes(raw) ? `fusion:${raw}` : null;
+    if (prefix === 'boss_secret') {
+      return this.data.discoveredBossSecrets.includes(raw) ? `boss_secret:${raw}` : null;
+    }
+    if (prefix === 'secret_mantra') {
+      return this.data.discoveredSecretMantras.includes(raw) ? `secret_mantra:${raw}` : null;
+    }
 
     // Bare ID lookup across categories
     if ((this.data.enemyKills[raw] ?? 0) > 0) return `enemy:${raw}`;
@@ -238,6 +362,8 @@ class ShanHaiCompendiumStore {
     if (this.data.discoveredBranches.includes(raw)) return `branch:${raw}`;
     if (this.data.discoveredOaths.includes(raw)) return `oath:${raw}`;
     if (this.data.discoveredFusions.includes(raw)) return `fusion:${raw}`;
+    if (this.data.discoveredBossSecrets.includes(raw)) return `boss_secret:${raw}`;
+    if (this.data.discoveredSecretMantras.includes(raw)) return `secret_mantra:${raw}`;
     return null;
   }
 
@@ -281,7 +407,21 @@ class ShanHaiCompendiumStore {
     for (const k of this.data.discoveredFusions) {
       if (!claimed.has(`fusion:${k}`)) count++;
     }
+    for (const k of this.data.discoveredBossSecrets) {
+      if (!claimed.has(`boss_secret:${k}`)) count++;
+    }
+    for (const k of this.data.discoveredSecretMantras) {
+      if (!claimed.has(`secret_mantra:${k}`)) count++;
+    }
     return count;
+  }
+
+  public getEntryRewardStones(entryId: string): number {
+    const { prefix } = stripPrefix(entryId);
+    if (prefix === 'boss_secret' || prefix === 'secret_mantra') {
+      return COMPENDIUM_SECRET_REWARD_STONES;
+    }
+    return COMPENDIUM_REWARD_STONES;
   }
 
   public claimEntryReward(entryId: string): ClaimRewardResult {
@@ -289,10 +429,11 @@ class ShanHaiCompendiumStore {
     if (!canonical || this.data.claimedIds.includes(canonical)) {
       return { ok: false, stones: 0 };
     }
+    const stones = this.getEntryRewardStones(canonical);
     this.data.claimedIds.push(canonical);
     this.save();
-    sectMeta.grantStones(COMPENDIUM_REWARD_STONES);
-    return { ok: true, stones: COMPENDIUM_REWARD_STONES };
+    sectMeta.grantStones(stones);
+    return { ok: true, stones };
   }
 
   public flush(): void {

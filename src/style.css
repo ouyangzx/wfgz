@@ -5739,3 +5739,247 @@ body {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==================== ROUND 12 WAVE 2B: 6-REALM LOBBY, FORK, JACKPOT, REVENGE & MISTY CODEX ==================== */
+
+.stage-cards-grid {
+  max-height: 46vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.stage-terrain-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  color: #ccfbf1;
+  background: rgba(15, 76, 86, 0.72);
+  border: 1px solid rgba(94, 234, 212, 0.45);
+  margin-top: 4px;
+  width: fit-content;
+}
+
+.zeigarnik-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 12px;
+  border-radius: 12px;
+  background: linear-gradient(95deg, rgba(64, 42, 10, 0.92), rgba(14, 34, 42, 0.94));
+  border: 1px solid rgba(250, 204, 21, 0.56);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.34);
+  text-align: left;
+  margin-bottom: 6px;
+}
+
+.zeigarnik-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.zeigarnik-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: #fef08a;
+}
+
+.zeigarnik-detail {
+  font-size: 10.5px;
+  color: #d6eef0;
+}
+
+.zeigarnik-cta {
+  flex-shrink: 0;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(254, 240, 138, 0.75);
+  background: linear-gradient(145deg, #d97706, #92400e);
+  color: #fffbeb;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.hud-mode-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+  margin-top: 3px;
+}
+
+.hud-terrain-chip,
+.hud-fork-chip {
+  padding: 1.5px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  color: #e0f2fe;
+  background: rgba(8, 30, 40, 0.84);
+  border: 1px solid rgba(94, 234, 212, 0.45);
+}
+
+.hud-fork-chip {
+  color: #fde68a;
+  border-color: rgba(250, 204, 21, 0.55);
+  background: rgba(48, 28, 8, 0.84);
+}
+
+.jackpot-ribbon {
+  margin: 6px 0 10px;
+  padding: 7px 14px;
+  border-radius: 12px;
+  background: linear-gradient(95deg, rgba(180, 83, 9, 0.85), rgba(234, 179, 8, 0.78), rgba(147, 51, 234, 0.75));
+  border: 1.5px solid #fef08a;
+  color: #fffbeb;
+  box-shadow: 0 0 22px rgba(250, 204, 21, 0.45);
+}
+
+.jackpot-ribbon strong {
+  display: block;
+  font-size: 13.5px;
+}
+
+.jackpot-ribbon span {
+  font-size: 11px;
+  opacity: 0.96;
+}
+
+.secret-mantra-ribbon {
+  margin: 6px 0;
+  padding: 5px 10px;
+  border-radius: 9px;
+  font-size: 11px;
+  font-weight: 800;
+  color: #fef08a;
+  background: linear-gradient(90deg, rgba(168, 85, 247, 0.38), rgba(234, 179, 8, 0.34));
+  border: 1px solid rgba(250, 204, 21, 0.72);
+  text-align: center;
+}
+
+.teaser-card {
+  width: 100%;
+  margin: 6px 0;
+  padding: 8px 11px;
+  border-radius: 11px;
+  background: linear-gradient(150deg, rgba(18, 30, 44, 0.92), rgba(8, 16, 24, 0.96));
+  border: 1px solid rgba(94, 234, 212, 0.45);
+  text-align: left;
+}
+
+.teaser-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #7ef9ff;
+}
+
+.teaser-card-body {
+  font-size: 11px;
+  color: #d6eef0;
+  margin-top: 3px;
+}
+
+.revenge-diag-card {
+  width: 100%;
+  margin: 6px 0;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: linear-gradient(155deg, rgba(58, 18, 22, 0.92), rgba(14, 18, 26, 0.96));
+  border: 1px solid rgba(248, 113, 113, 0.62);
+  text-align: left;
+}
+
+.revenge-diag-card.is-near-miss {
+  border-color: #facc15;
+  box-shadow: 0 0 18px rgba(250, 204, 21, 0.25);
+}
+
+.revenge-diag-head {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #fde68a;
+}
+
+.revenge-diag-reason {
+  font-size: 11px;
+  color: #fecaca;
+  margin-top: 3px;
+}
+
+.revenge-diag-tip {
+  font-size: 10.5px;
+  color: #a7f3d0;
+  margin-top: 3px;
+}
+
+.revenge-diag-btn {
+  margin-top: 7px;
+  width: 100%;
+}
+
+.misty-clue-text {
+  font-style: italic;
+  font-size: 11px;
+  color: #cbd5e1;
+  background: rgba(15, 23, 42, 0.68);
+  border-left: 2px solid rgba(246, 211, 121, 0.55);
+  padding: 4px 7px;
+  border-radius: 6px;
+  margin: 4px 0;
+}
+
+.secret-eggs-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.secret-egg-card {
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: linear-gradient(155deg, rgba(24, 20, 42, 0.92), rgba(8, 14, 22, 0.96));
+  border: 1px solid color-mix(in srgb, var(--sc, #c084fc) 50%, rgba(246, 211, 121, 0.28));
+}
+
+.secret-egg-card.is-locked-egg {
+  opacity: 0.9;
+  border-style: dashed;
+}
+
+.fork-card-tag {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  color: #fff8dc;
+  background: color-mix(in srgb, var(--bc, #fbbf24) 30%, rgba(10, 20, 28, 0.9));
+  border: 1px solid color-mix(in srgb, var(--bc, #fbbf24) 72%, #fff);
+}
+
+@media (orientation: portrait) {
+  .stage-cards-grid {
+    max-height: 34vh;
+  }
+
+  .zeigarnik-banner {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .secret-eggs-grid {
+    grid-template-columns: 1fr;
+  }
+}

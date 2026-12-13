@@ -184,6 +184,129 @@ export interface CursedOathSpec {
   summary: string;
 }
 
+export type TerrainMechanicId =
+  | 'none'
+  | 'lava_fissures'
+  | 'glacier_surge'
+  | 'venom_mist'
+  | 'ancient_swords'
+  | 'tribulation_bolts';
+
+export type DynamicEncounterId =
+  | 'qi_node'
+  | 'elite_chest'
+  | 'ancient_sword_stele'
+  | 'demon_altar'
+  | 'spirit_spring'
+  | 'thunder_pylon'
+  | 'golden_bounty_imp'
+  | 'realm_rift';
+
+export interface DynamicEncounterSpec {
+  id: DynamicEncounterId;
+  name: string;
+  icon: string;
+  accent: string;
+  colorHex: number;
+  weight: number;
+  minWave: number;
+  durationSec: number;
+  captureRadius: number;
+  captureSec: number;
+  riskTag: string;
+  rewardTag: string;
+  desc: string;
+  promptText: string;
+}
+
+export type StageForkId =
+  | 'blood_canyon'
+  | 'dao_spring'
+  | 'treasure_abyss'
+  | 'ancient_array'
+  | 'flame_nest'
+  | 'void_mist';
+
+export interface StageForkOption {
+  id: StageForkId;
+  side: 'risk' | 'safe' | 'mystery';
+  name: string;
+  icon: string;
+  accent: string;
+  tag: string;
+  benefit: string;
+  risk: string;
+  enemyDensityMult: number;
+  stoneRewardMult: number;
+  spawnEncounterId?: DynamicEncounterId;
+  grantFreeTowers?: number;
+  fusionWeightMult?: number;
+  isMystery?: boolean;
+}
+
+export type BossSecretCounterId =
+  | 'flame_lord_ice_thunder'
+  | 'ancient_treant_fire_bloom'
+  | 'iron_golem_overload_shatter'
+  | 'abyss_dragon_superconduct_surge'
+  | 'sword_fiend_double_perfect_dash';
+
+export interface BossSecretCounterSpec {
+  id: BossSecretCounterId;
+  bossId: string;
+  title: string;
+  icon: string;
+  accent: string;
+  clue: string;
+  triggerDesc: string;
+  bonusShieldShredPct: number;
+  bonusHpTrueDmgPct: number;
+  rewardStones: number;
+}
+
+export type RunMode = 'stage' | 'mine' | 'tower';
+
+export interface ActiveEncounterHud {
+  id: DynamicEncounterId;
+  name: string;
+  icon: string;
+  label: string;
+  progress: number;
+  timeLeft: number;
+  accent?: string;
+}
+
+export interface StageTeaserInfo {
+  stageId: string;
+  index: number;
+  name: string;
+  subtitle: string;
+  terrainTitle: string;
+  terrainDesc: string;
+  teaserText: string;
+  finalBossName: string;
+  firstClearStones: number;
+  firstClearBlueprints: number;
+}
+
+export interface VictorySummaryInfo {
+  stageId: string;
+  stageName: string;
+  stars: number;
+  kills: number;
+  wave: number;
+  realmName: string;
+  bossKills: number;
+  maxCausalCombo: number;
+  earnedStones: number;
+  firstClearBonus: number;
+  nextStageId: string | null;
+  nextStageTeaser?: StageTeaserInfo | null;
+  runMode?: RunMode;
+  towerFloorCleared?: number;
+  blueprintsEarned?: number;
+}
+
 export interface StageSpec {
   id: string;
   index: number;
@@ -195,9 +318,14 @@ export interface StageSpec {
   enemySpeedMult: number;
   rewardMult: number;
   firstClearStones: number;
+  firstClearBlueprints?: number;
   midBossId: string;
   finalBossId: string;
   envDesc: string;
+  terrainMechanic: TerrainMechanicId;
+  terrainTitle: string;
+  terrainDesc: string;
+  teaserText?: string;
 }
 
 export interface FieldEventHud {
@@ -321,6 +449,7 @@ export interface SpellSpec {
   towerKind?: TowerKind;
   isCustom?: boolean;
   mantra?: string;
+  secretMantraId?: string;
   rank?: SpellRank;
   stars?: number;
   devourCount?: number;
@@ -570,6 +699,12 @@ export interface GameHudSnapshot {
   vfxBudgetLabel?: string;
   vfxBudgetNotice?: string | null;
   dualResonances?: DualResonanceInfo[];
+  runMode?: RunMode;
+  terrainTitle?: string;
+  activeEncounter?: ActiveEncounterHud | null;
+  activeForkLabel?: string | null;
+  dungeonTimerLeft?: number;
+  towerFloor?: number;
   perfStats?: {
     fps: number;
     frameMs: number;

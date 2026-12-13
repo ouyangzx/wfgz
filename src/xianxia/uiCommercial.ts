@@ -17,7 +17,18 @@ import {
   getSpellSalvageFragments,
   spellCodex,
 } from './core/codex';
+import { feelTelemetry } from './core/feelTelemetry';
 import { sectMeta } from './core/sectMeta';
+import {
+  ARTIFACT_MAX_LEVEL,
+  ArtifactSlotId,
+  artifactStore,
+} from './meta/artifacts';
+import {
+  MINE_DURATION_SEC,
+  TOWER_FLOOR_DURATION_SEC,
+  dungeonStore,
+} from './meta/dungeons';
 import { computeAllMetaBonuses, progression } from './meta/progression';
 import {
   MAX_SOCKETS_PER_SLOT,
@@ -43,10 +54,13 @@ import {
 
 export type CommercialHubTab =
   | 'patrol'
+  | 'artifacts'
   | 'runes'
+  | 'dungeons'
   | 'seven_day'
   | 'ad_milestone'
   | 'codex'
+  | 'feel'
   | 'telemetry';
 
 export interface CommercialUiCallbacks {
@@ -56,6 +70,7 @@ export interface CommercialUiCallbacks {
   onCloseModal?: () => void;
   onPauseChange?: (paused: boolean) => void;
   onEquipCodexSpell?: (spellId: string) => void;
+  onStartDungeon?: (mode: 'mine' | 'tower', floor?: number) => void;
   getHighestClearedStage?: () => number;
 }
 
@@ -374,8 +389,16 @@ export class CommercialUiController {
     this.openCommercialHubModal('patrol', onClose);
   }
 
+  public openArtifactsModal(onClose?: () => void): void {
+    this.openCommercialHubModal('artifacts', onClose);
+  }
+
   public openRuneWorkshopModal(onClose?: () => void): void {
     this.openCommercialHubModal('runes', onClose);
+  }
+
+  public openDungeonsModal(onClose?: () => void): void {
+    this.openCommercialHubModal('dungeons', onClose);
   }
 
   public openSevenDayModal(onClose?: () => void): void {
@@ -388,6 +411,10 @@ export class CommercialUiController {
 
   public openCodexArchiveModal(onClose?: () => void): void {
     this.openCommercialHubModal('codex', onClose);
+  }
+
+  public openFeelDiagnosisModal(onClose?: () => void): void {
+    this.openCommercialHubModal('feel', onClose);
   }
 
   public openTelemetryViewerModal(onClose?: () => void): void {
@@ -464,20 +491,26 @@ export class CommercialUiController {
   }
 
   private renderHub(): void {
-    const profile = sectMeta.getProfile();
+    const availStones = artifactStore.getAvailableSpiritStones();
     const runeSnap = runeStore.getSnapshot();
+    const blueprints = artifactStore.getBlueprints();
     const patrolDots = staminaPatrol.getRedDotCount(this.resolveHighestStage());
+    const artifactDots = artifactStore.getRedDotCount();
     const runeDots = runeStore.getRedDotCount();
+    const dungeonDots = dungeonStore.getRedDotCount();
     const sevenDots = progression.getSevenDaySnapshot().unclaimedCount;
     const msDots = progression.getAdMilestoneSnapshot().unclaimedCount;
     const metaBonuses = computeAllMetaBonuses();
 
     const tabs: Array<{ id: CommercialHubTab; icon: string; label: string; dot: number }> = [
       { id: 'patrol', icon: '⛰️', label: '洞府闭关', dot: patrolDots },
+      { id: 'artifacts', icon: '🗡️', label: '本命法宝', dot: artifactDots },
       { id: 'runes', icon: '🔮', label: '灵脉道纹', dot: runeDots },
+      { id: 'dungeons', icon: '🏯', label: '秘境试炼', dot: dungeonDots },
       { id: 'seven_day', icon: '🎁', label: '七日飞升', dot: sevenDots },
       { id: 'ad_milestone', icon: '✨', label: '天道赐福', dot: msDots },
       { id: 'codex', icon: '📜', label: '本命藏经', dot: 0 },
+      { id: 'feel', icon: '🩺', label: '爽点诊断', dot: 0 },
       { id: 'telemetry', icon: '📊', label: '天机数据', dot: 0 },
     ];
 
@@ -497,8 +530,14 @@ export class CommercialUiController {
       case 'patrol':
         bodyHtml = this.buildPatrolTabHtml();
         break;
+      case 'artifacts':
+        bodyHtml = this.buildArtifactsTabHtml();
+        break;
       case 'runes':
         bodyHtml = this.buildRunesTabHtml();
+        break;
+      case 'dungeons':
+        bodyHtml = this.buildDungeonsTabHtml();
         break;
       case 'seven_day':
         bodyHtml = this.buildSevenDayTabHtml();
@@ -508,6 +547,9 @@ export class CommercialUiController {
         break;
       case 'codex':
         bodyHtml = this.buildCodexTabHtml();
+        break;
+      case 'feel':
+        bodyHtml = this.buildFeelDiagnosisTabHtml();
         break;
       case 'telemetry':
         bodyHtml = this.buildTelemetryTabHtml();
@@ -524,7 +566,8 @@ export class CommercialUiController {
             <h2>🏯 宗门仙阁 <span class="comm-power-pill">⚔️ 综合战力 ${metaBonuses.combatPower}</span></h2>
           </div>
           <div class="comm-resource-strip">
-            <span class="comm-res-chip">💎 灵石 <strong>${profile.spiritStones}</strong></span>
+            <span class="comm-res-chip">💎 灵石 <strong>${availStones}</strong></span>
+            <span class="comm-res-chip">📐 图纸 <strong>${blueprints}</strong></span>
             <span class="comm-res-chip">🧩 碎片 <strong>${runeSnap.runeShards}</strong></span>
             <span class="comm-res-chip">💧 洗髓露 <strong>${runeSnap.reforgeDew}</strong></span>
             ${this.renderStaminaPillHtml()}
@@ -1005,7 +1048,10 @@ export class CommercialUiController {
           <div class="comm-card">
             <div class="comm-card-head">
               <h3>📺 十大激励点位日频控表</h3>
-              <button type="button" class="btn-outline comm-tiny-btn" id="btn-comm-reset-telemetry">重置观礼计数</button>
+              <div class="comm-head-actions">
+                <button type="button" class="btn-outline comm-tiny-btn" id="btn-comm-jump-feel">🩺 打开爽点诊断</button>
+                <button type="button" class="btn-outline comm-tiny-btn" id="btn-comm-reset-telemetry">重置观礼计数</button>
+              </div>
             </div>
             <table class="comm-tel-table">
               <thead>
@@ -1023,6 +1069,262 @@ export class CommercialUiController {
             ${recentRows}
           </div>
         </div>
+      </div>
+    `;
+  }
+
+  // -------------------- Tab 7: 🗡️ 本命法宝（6槽无损强化 + 7阶升品） --------------------
+
+  private buildArtifactsTabHtml(): string {
+    const snap = artifactStore.getSnapshot();
+    const b = snap.bonuses;
+
+    const summaryHtml = `
+      <div class="comm-affix-summary">
+        <span class="comm-affix-chip lit">⚔️ 攻伐 +${Math.round((b.damageMult - 1) * 100)}%</span>
+        <span class="comm-affix-chip lit">🛡️ 护山气血 +${b.bonusMaxHp}</span>
+        <span class="comm-affix-chip lit">🎯 会心 +${(b.critChanceBonus * 100).toFixed(1)}% · 暴伤 +${Math.round(b.critDamageBonus * 100)}%</span>
+        <span class="comm-affix-chip lit">🏯 灵塔威能 +${Math.round((b.towerDamageMult - 1) * 100)}%</span>
+        <span class="comm-affix-chip lit">💨 御风移速 +${Math.round((b.moveSpeedMult - 1) * 100)}%</span>
+        <span class="comm-affix-chip lit">☯️ 因果倍率 +${Math.round((b.reactionDamageMult - 1) * 100)}%</span>
+      </div>
+    `;
+
+    const cardsHtml = snap.slots
+      .map((slot) => {
+        const q = slot.qualitySpec;
+        const nextQ = slot.nextQualitySpec;
+        const reinforceTxt = slot.reinforceCost
+          ? `🔨 强化（💎${slot.reinforceCost.spiritStones} · 📐${slot.reinforceCost.blueprints}）`
+          : '✨ 已臻三十重圆满';
+        let ascendTxt = '🌟 已登混沌至宝';
+        if (nextQ && slot.ascendCost) {
+          ascendTxt =
+            slot.state.level >= nextQ.requiredLevel
+              ? `✨ 升品【${nextQ.shortLabel}】（💎${slot.ascendCost.spiritStones} · 📐${slot.ascendCost.blueprints}）`
+              : `🔒 第 ${nextQ.requiredLevel} 重解锁【${nextQ.shortLabel}】`;
+        }
+
+        return `
+          <div class="comm-artifact-card" style="--rune-color:${q.color};--rune-bg:${q.bgTint}">
+            <div class="comm-artifact-top">
+              <div class="comm-artifact-name">
+                <span class="comm-artifact-icon">${slot.spec.icon}</span>
+                <div>
+                  <strong>${slot.spec.name}</strong>
+                  <small>${slot.spec.statName}</small>
+                </div>
+              </div>
+              <span class="comm-quality-badge" style="color:${q.color};border-color:${q.color}">${q.label}</span>
+            </div>
+            <div class="comm-artifact-lv-row">
+              <span>槽位境界 <strong>第 ${slot.state.level} 重</strong> / ${ARTIFACT_MAX_LEVEL}</span>
+              <span class="comm-artifact-mult">品阶倍率 ×${q.multiplier.toFixed(2)}</span>
+            </div>
+            <div class="comm-artifact-bonus">${slot.bonusText}</div>
+            <p class="comm-rune-desc">${slot.spec.desc}</p>
+            <div class="comm-artifact-actions">
+              <button type="button" class="btn-gold comm-tiny-btn" data-comm-art-reinforce="${slot.spec.id}" ${slot.canReinforce ? '' : 'disabled'}>
+                ${reinforceTxt}
+              </button>
+              <button type="button" class="${slot.canAscend ? 'btn-gold' : 'btn-outline'} comm-tiny-btn" data-comm-art-ascend="${slot.spec.id}" ${slot.canAscend ? '' : 'disabled'}>
+                ${ascendTxt}
+              </button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    return `
+      <div class="comm-artifacts-wrap">
+        <div class="comm-seven-banner">
+          <div>
+            <h3>🗡️ 六大本命法宝 · 槽位无损继承</h3>
+            <p class="comm-sub">强化重数永久绑定装备槽位，突破至五/十/十五/二十/二十五/三十重可升品跃阶（凡→灵→玄→地→天→鸿蒙→混沌），跨局稳固战力底盘！</p>
+          </div>
+          <div class="comm-codex-kpis">
+            <span class="comm-res-chip">📐 法宝图纸 <strong>${snap.blueprints}</strong></span>
+            <span class="comm-res-chip">⚔️ 法宝战力 <strong>+${b.powerScore}</strong></span>
+          </div>
+        </div>
+        ${summaryHtml}
+        <div class="comm-artifact-grid">${cardsHtml}</div>
+      </div>
+    `;
+  }
+
+  // -------------------- Tab 8: 🏯 秘境试炼（灵脉矿洞 + 通天剑塔） --------------------
+
+  private buildDungeonsTabHtml(): string {
+    const snap = dungeonStore.getSnapshot();
+    const canAdMine = snap.mineAdLeft > 0 && platform.canShowAd('free_gacha_daily').allowed;
+    const canAdSweep = snap.towerHighestFloor > 0 && snap.towerAdSweepLeft > 0 && platform.canShowAd('patrol_fast_claim').allowed;
+    const nextFloor = snap.towerNextSpec;
+    const hasLauncher = Boolean(this.callbacks.onStartDungeon);
+
+    return `
+      <div class="comm-dungeons-layout">
+        <div class="comm-card comm-dungeon-card">
+          <div class="comm-card-head">
+            <div>
+              <h3>⛏️ 灵脉矿洞 · 限时狂潮挖矿</h3>
+              <p class="comm-sub">${MINE_DURATION_SEC} 秒极速割草解压秘境！矿妖不伤护山大阵，全力清怪狂爆灵石、法宝图纸与道纹碎片。</p>
+            </div>
+            <span class="comm-rate-badge">最高斩妖 ${snap.mineBestKills}</span>
+          </div>
+
+          <div class="comm-dungeon-meta">
+            <span>🕒 限时：<strong>${MINE_DURATION_SEC} 秒</strong></span>
+            <span>💎 产出：<strong>高额灵石 + 法宝图纸 + 碎片</strong></span>
+            <span>📅 今日免费剩余：<strong>${snap.mineFreeLeft}/${snap.mineFreeMax} 次</strong></span>
+          </div>
+
+          <div class="comm-fast-btns">
+            <button type="button" class="btn-gold comm-action-full" id="btn-comm-mine-free" ${snap.mineFreeLeft > 0 ? '' : 'disabled'}>
+              ${
+                snap.mineFreeLeft > 0
+                  ? `⛏️ 免费入矿狂刷灵石（剩余 ${snap.mineFreeLeft}/${snap.mineFreeMax} 次）`
+                  : '今日免费灵脉矿洞次数已用完'
+              }
+            </button>
+            <button type="button" class="btn-outline comm-action-full" id="btn-comm-mine-ad" ${canAdMine ? '' : 'disabled'}>
+              ${
+                canAdMine
+                  ? `📺 观礼额外入矿一次（今日剩余 ${snap.mineAdLeft}/${snap.mineAdMax} 次）`
+                  : '今日观礼加试矿洞已用尽'
+              }
+            </button>
+          </div>
+          ${!hasLauncher ? `<div class="comm-rule-note">提示：主战入口接入后点击即可直飞矿洞战场。</div>` : ''}
+        </div>
+
+        <div class="comm-card comm-dungeon-card">
+          <div class="comm-card-head">
+            <div>
+              <h3>🗼 通天剑塔 · 五十层战力天梯</h3>
+              <p class="comm-sub">每层 ${TOWER_FLOOR_DURATION_SEC} 秒精锐试炼，逢五层镇塔大妖首通必掉地阶/天阶高品道纹与洗髓露！已通层数每日可一键扫荡。</p>
+            </div>
+            <span class="comm-rate-badge">已通第 ${snap.towerHighestFloor}/${snap.towerMaxFloor} 层</span>
+          </div>
+
+          <div class="comm-tower-preview">
+            <div class="comm-tower-floor-title">
+              <strong>${nextFloor.title}</strong>
+              ${
+                nextFloor.isMilestoneFloor
+                  ? `<span class="comm-milestone-tag">🎁 首通必得${nextFloor.milestoneRuneTier === 'orange' ? '天阶橙纹' : '地阶紫纹'} + 洗髓露 ×2</span>`
+                  : `<span class="comm-tower-sub">精锐妖将 ×${nextFloor.eliteCount} · 气血倍率 ×${nextFloor.enemyHpMult}</span>`
+              }
+            </div>
+            <div class="comm-fast-preview">
+              <span>💎 首通灵石 +<strong>${nextFloor.clearStones}</strong></span>
+              <span>📐 法宝图纸 +<strong>${nextFloor.clearBlueprints}</strong></span>
+            </div>
+          </div>
+
+          <div class="comm-fast-btns">
+            <button type="button" class="btn-gold comm-action-full" id="btn-comm-tower-challenge">
+              ⚔️ 登塔挑战 · 第 ${snap.towerNextFloor} 层
+            </button>
+            <div class="comm-sweep-row">
+              <button type="button" class="btn-outline comm-tiny-btn" id="btn-comm-tower-sweep-free" ${snap.towerHighestFloor > 0 && snap.towerFreeSweepLeft > 0 ? '' : 'disabled'}>
+                ${
+                  snap.towerHighestFloor <= 0
+                    ? '通关首层后解锁免费扫荡'
+                    : snap.towerFreeSweepLeft > 0
+                      ? `✨ 免费一键扫荡（💎+${snap.towerSweepPreview.stones} · 📐+${snap.towerSweepPreview.blueprints}）`
+                      : '今日免费扫荡已领取'
+                }
+              </button>
+              <button type="button" class="btn-outline comm-tiny-btn" id="btn-comm-tower-sweep-ad" ${canAdSweep ? '' : 'disabled'}>
+                ${
+                  canAdSweep
+                    ? `📺 观礼再扫一次（剩余 ${snap.towerAdSweepLeft}/${snap.towerAdSweepMax}）`
+                    : '观礼扫荡暂不可用'
+                }
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  // -------------------- Tab 9: 🩺 爽点诊断（18项多巴胺与成瘾健康度） --------------------
+
+  private buildFeelDiagnosisTabHtml(): string {
+    const report = feelTelemetry.computeFeelHealthScore();
+    const groups: Array<'触达节奏' | '割草峰值' | '好奇探索' | '成瘾闭环'> = [
+      '触达节奏',
+      '割草峰值',
+      '好奇探索',
+      '成瘾闭环',
+    ];
+
+    const diagHtml = report.diagnostics
+      .map(
+        (item) => `
+          <div class="comm-diag-item is-${item.severity}">
+            <strong>${item.severity === 'good' ? '✅' : item.severity === 'warn' ? '⚠️' : '🚨'} ${escapeHtml(item.title)}</strong>
+            <p>${escapeHtml(item.suggestion)}</p>
+          </div>
+        `
+      )
+      .join('');
+
+    const groupsHtml = groups
+      .map((grp) => {
+        const items = report.metrics.filter((m) => m.group === grp);
+        const cards = items
+          .map((m) => {
+            const lamp =
+              m.status === 'green'
+                ? '绿线达标'
+                : m.status === 'warn'
+                  ? '关注观察'
+                  : m.status === 'red'
+                    ? '偏离预警'
+                    : '待采样';
+            return `
+              <div class="comm-feel-metric is-${m.status}">
+                <div class="comm-feel-mhead">
+                  <span>${escapeHtml(m.name)}</span>
+                  <span class="comm-feel-lamp">${lamp}</span>
+                </div>
+                <strong class="comm-feel-mval">${escapeHtml(m.valueText)}</strong>
+                <small class="comm-feel-mtarget">${escapeHtml(m.targetText)}</small>
+              </div>
+            `;
+          })
+          .join('');
+        return `
+          <div class="comm-feel-section">
+            <h4 class="comm-feel-group-title">✦ ${grp}</h4>
+            <div class="comm-feel-grid">${cards}</div>
+          </div>
+        `;
+      })
+      .join('');
+
+    return `
+      <div class="comm-feel-wrap">
+        <div class="comm-feel-hero">
+          <div class="comm-feel-score-ring">
+            <div class="comm-feel-score-num">${report.score}</div>
+            <div class="comm-feel-score-grade">综合评级 · ${report.grade}</div>
+          </div>
+          <div class="comm-feel-hero-info">
+            <h3>🩺 心流与爽点量化诊断（十八项核心指标）</h3>
+            <p class="comm-sub">
+              实时监测破封节奏、三秒斩妖峰值、因果多跳、奇遇探索与跨局复仇延迟。
+              当前会话已战 <strong>${report.session.runsInSession}</strong> 局 · 历史存档 <strong>${report.historyCount}</strong> 局。
+            </p>
+            <div class="comm-feel-diag-list">${diagHtml}</div>
+          </div>
+          <button type="button" class="btn-outline comm-tiny-btn" id="btn-comm-feel-clear">清空采样历史</button>
+        </div>
+        ${groupsHtml}
       </div>
     `;
   }
@@ -1338,6 +1640,157 @@ export class CommercialUiController {
         this.callbacks.onShowToast(`🔨 《${res.removedName ?? '神通'}》已化灵，获得悟道残页 +${res.fragmentsGained}`);
         this.renderHub();
       });
+    });
+
+    // Artifacts tab actions
+    this.modalWrap.querySelectorAll('[data-comm-art-reinforce]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const slot = btn.getAttribute('data-comm-art-reinforce') as ArtifactSlotId | null;
+        if (!slot) return;
+        const res = artifactStore.reinforceSlot(slot);
+        if (!res.ok) {
+          const msg =
+            res.reason === 'max_level'
+              ? '✨ 该法宝槽位已达三十重圆满！'
+              : res.reason === 'insufficient_blueprints'
+                ? '📐 法宝图纸不足，可前往灵脉矿洞或通天剑塔获取！'
+                : '💎 宗门灵石不足，可通过闭关或关卡斩妖获取！';
+          this.callbacks.onShowToast(msg);
+          return;
+        }
+        sfx.playBreakthrough();
+        platform.vibrate('medium');
+        feelTelemetry.recordMetaUpgradeBetweenRuns();
+        this.notifyBonusChanged();
+        this.callbacks.onShowToast(`🗡️ 法宝槽位强化至第 ${res.newLevel} 重！战力即时生效`);
+        this.renderHub();
+      });
+    });
+
+    this.modalWrap.querySelectorAll('[data-comm-art-ascend]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const slot = btn.getAttribute('data-comm-art-ascend') as ArtifactSlotId | null;
+        if (!slot) return;
+        const res = artifactStore.ascendSlot(slot);
+        if (!res.ok) {
+          const msg =
+            res.reason === 'level_too_low'
+              ? '请先提升该槽位强化重数以解锁下一品阶'
+              : res.reason === 'insufficient_blueprints'
+                ? '📐 法宝图纸不足，无法完成升品突破'
+                : res.reason === 'insufficient_stones'
+                  ? '💎 宗门灵石不足，无法完成升品突破'
+                  : '✨ 该法宝已登混沌至宝之巅！';
+          this.callbacks.onShowToast(msg);
+          return;
+        }
+        sfx.playBreakthrough();
+        platform.vibrate('heavy');
+        feelTelemetry.recordMetaUpgradeBetweenRuns();
+        this.notifyBonusChanged();
+        this.callbacks.onShowToast('🌟 法宝升品大成！基础倍率大幅跃升！');
+        this.renderHub();
+      });
+    });
+
+    // Dungeons tab actions
+    this.modalWrap.querySelector('#btn-comm-mine-free')?.addEventListener('click', () => {
+      const entry = dungeonStore.consumeMineEntry('free');
+      if (!entry.ok) {
+        this.callbacks.onShowToast('今日免费灵脉矿洞次数已用完');
+        return;
+      }
+      this.notifyBonusChanged();
+      if (this.callbacks.onStartDungeon) {
+        this.closeCurrentModal();
+        this.callbacks.onStartDungeon('mine');
+      } else {
+        this.callbacks.onShowToast('⛏️ 已扣除一次矿洞次数，主战场接入后即可直飞开挖！');
+        this.renderHub();
+      }
+    });
+
+    this.modalWrap.querySelector('#btn-comm-mine-ad')?.addEventListener('click', async () => {
+      const ok = await this.watchCommercialAd('free_gacha_daily', '观礼额外开启灵脉矿洞试炼');
+      if (!ok) {
+        this.callbacks.onShowToast('未完成观礼，暂未开启额外矿洞入场');
+        return;
+      }
+      const entry = dungeonStore.consumeMineEntry('ad');
+      if (!entry.ok) {
+        this.callbacks.onShowToast('今日观礼矿洞入场次数已达上限');
+        this.renderHub();
+        return;
+      }
+      this.notifyBonusChanged();
+      if (this.callbacks.onStartDungeon) {
+        this.closeCurrentModal();
+        this.callbacks.onStartDungeon('mine');
+      } else {
+        this.callbacks.onShowToast('⛏️ 观礼入矿已就绪！');
+        this.renderHub();
+      }
+    });
+
+    this.modalWrap.querySelector('#btn-comm-tower-challenge')?.addEventListener('click', () => {
+      const floor = dungeonStore.getSnapshot().towerNextFloor;
+      if (this.callbacks.onStartDungeon) {
+        this.closeCurrentModal();
+        this.callbacks.onStartDungeon('tower', floor);
+      } else {
+        this.callbacks.onShowToast(`🗼 通天剑塔第 ${floor} 层挑战就绪，主战场接入后即可登塔！`);
+      }
+    });
+
+    this.modalWrap.querySelector('#btn-comm-tower-sweep-free')?.addEventListener('click', () => {
+      const res = dungeonStore.sweepTower('free');
+      if (!res.ok) {
+        this.callbacks.onShowToast(
+          res.reason === 'no_cleared_floor' ? '请先通关通天剑塔第一层后再使用扫荡' : '今日免费扫荡已领取'
+        );
+        return;
+      }
+      sfx.playBreakthrough();
+      platform.vibrate('medium');
+      this.notifyBonusChanged();
+      this.callbacks.onShowToast(
+        `🗼 扫荡第 1–${res.floorsSwept} 层圆满！灵石 +${res.stonesGained} · 图纸 +${res.blueprintsGained} · 碎片 +${res.runeShardsGained}`
+      );
+      this.renderHub();
+    });
+
+    this.modalWrap.querySelector('#btn-comm-tower-sweep-ad')?.addEventListener('click', async () => {
+      const ok = await this.watchCommercialAd('patrol_fast_claim', '观礼扫荡通天剑塔已通层数');
+      if (!ok) {
+        this.callbacks.onShowToast('未完成观礼，暂未扫荡通天剑塔');
+        return;
+      }
+      const res = dungeonStore.sweepTower('ad');
+      if (!res.ok) {
+        this.callbacks.onShowToast('今日观礼扫荡次数已用完');
+        this.renderHub();
+        return;
+      }
+      sfx.playBreakthrough();
+      platform.vibrate('medium');
+      this.notifyBonusChanged();
+      this.callbacks.onShowToast(
+        `🗼 观礼扫荡圆满！灵石 +${res.stonesGained} · 图纸 +${res.blueprintsGained} · 碎片 +${res.runeShardsGained}`
+      );
+      this.renderHub();
+    });
+
+    // Feel diagnosis tab actions
+    this.modalWrap.querySelector('#btn-comm-jump-feel')?.addEventListener('click', () => {
+      this.activeTab = 'feel';
+      this.renderHub();
+      this.restartHubLiveTimer();
+    });
+
+    this.modalWrap.querySelector('#btn-comm-feel-clear')?.addEventListener('click', () => {
+      feelTelemetry.clearHistory();
+      this.callbacks.onShowToast('🩺 爽点采样历史记录已清空');
+      this.renderHub();
     });
 
     // Telemetry tab actions
