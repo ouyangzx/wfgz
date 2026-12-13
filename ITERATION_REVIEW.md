@@ -108,6 +108,40 @@
 - **渲染与埋点读数**：横屏高画质 **`116–130 DrawCalls` · `80–83 Geometries` · `3.7 ms/帧`**（低于 Round 9 的 141 DrawCalls），竖屏 390×844 **`120 DrawCalls` · `84 Geometries` · `scrollWidth === innerWidth (390px)` 零横向溢出**；`window.__XIANXIA_BI__` 实测捕获 `app_launch / stage_start / ai_forge_open / ai_forge_submit / ai_forge_result / ai_forge_equip` 全链路事件。
 - **端到端功能实测通过**：主界面灵气胶囊与 4 商业化入口、洞府闭关/灵脉道纹（免费开匣+护山玄盾免疫×1实机生效）/七日飞升礼、山海妖录 `minions_atlas.png` + 5 大妖实图加载、首战免灵气开局、智能托管切换、AI 悟道台 UGC 拦截不扣次 + 灵感骰子 + 模拟广告日上限 + 三向炼化、主界面藏经阁防软锁。
 
+---
+
+## 六、Round 11 性能优化、原神式因果 2.0 与「万剑归宗」追踪剑阵实测台账
+
+> 核验环境：本地生产包 `dist/`（`npx vite preview --port 4179`）· 无头 Chromium SwiftShader WebGL（`1280×720` 横屏 & `390×844` 竖屏触控）· `npm run build:minigame`
+
+### 1. 构建、包体与渲染性能跃升（100% PASS）
+| 核验项 | Round 10 基线 | Round 11 实测 | 结论 |
+|---|---:|---:|---|
+| TypeScript 编译 (`tsc --noEmit`) | 0 报错（49 modules） | **0 报错**（54 modules，1.98s） | ✅ PASS |
+| Vite CSS / 资源警告 | 0 条 | **0 条** | ✅ PASS |
+| `dist/` 产物大小 | JS 1,142.43 KB / CSS 95.45 KB | **JS 1,197.83 KB**（gzip 332.95 KB）/ **CSS 97.93 KB**（gzip 19.58 KB） | ✅ 轻量增量 |
+| `dist-minigame/` 首包总计 | 1,645.81 KB（40.18%） | **1,702.35 KB（1.66 MB / 占 4 MB 上限 41.56%）** | ✅ 余量 2.34 MB |
+| 横屏高画质实时 DrawCalls (`1280×720`) | 116–130 DC（Round 9 为 141 DC） | **116–118 DC · 均帧 3.8 ms · 15.4k 三角面** | ✅ 稳定低耗 |
+| 竖屏高画质实时 DrawCalls (`390×844`) | 120 DC（21 FPS） | **105 DC（-12.5%）· 14.7k 三角面 · 44 FPS** | ✅ 显著提速 |
+| 控制台 / 未捕获异常 / HTTP 404 | 0 / 0 / 0 | **横竖屏全程 0 / 0 / 0** | ✅ 清零 |
+
+### 2. 三大核心升级落地清单
+- **Track P1–P3 · 极致性能合批与四档 P99 稳帧导演 (`instancedPools.ts` + `vfxBudgetDirector.ts` + `engine.ts`)**：
+  - 4 大高频 VFX 替换为单 DrawCall 紧凑实例化池（**66 DC → 4 DC**）：`InstancedSlashArcPool(28)`、`InstancedFlipbookExplosionPool(26)`、`InstancedCastSealPool(12)`（支持地面法印与直立青金八卦悬剑光轮）、`DashGhostInstancedPool(16)`；小妖冰牢升级 8 面低多边形 `OctahedronGeometry(0.86, 0)` + 轻量 Fresnel（顶点数 **-90%**）。
+  - CPU 热路径零 GC：`syncInstancedVisuals()` 紧凑打包 + 内联 16-float 矩阵直写 + 空闲零 GPU 上传；`renderHudOverlay()` 预缓存 `pop.cachedWidth` 消除每帧 `measureText`；`Projectile.hitIds` 以 12 槽 `Int16Array` 替代 JS `Set`。
+  - 落地 4 档滞回防抖 `VfxBudgetDirector`（`L0–L3`，14/18/23ms 升档、3s 降档防抖），实机验证在高压软件光栅下自动切入 **「🛡️ 特效稳帧 · 稳帧护航（三档）」** 并在 `📊` 面板与右上角非阻塞胶囊同步呈现。
+- **Track P4 · 原神式灵脉因果 2.0 (`elementalGauge.ts` + `causalScheduler.ts` + `reactions.ts` + `elementalField.ts`)**：
+  - 落地两梯队扁平 TypedArray ICD（`standard_3hit` vs `zero_icd`）、强弱元素量（`1.0U / 0.35U`）与不对称场域消耗（`0.40U / 0.85U`）、确定性飞剑附魔优先级（`火 > 冰 > 雷 > 毒`）。
+  - 落地 **三轨反应分流**（增幅 / 剧变 / **第 7 反应「🌱 青木灵丹」种子实体**，复用 `xpMesh` 零 DC，雷引超绽放 3 紫雷弹 / 火引烈绽放 6.2m 莲华爆）、**双权重 Boss 破盾**（70% 机制元素量 + 30% 伤害）、**天道灵珠**（零 DC 充能减调息）、**四大数据同源双元素共鸣**（双金/双火/双冰/双雷）与 64 槽 `CausalScheduler`（288 格空间聚变合并 + 2–4 跳能量衰减 `γ=0.68` + `visitedRuleMask` 防环）。
+- **Track S · 招牌流派「万剑归宗 · 凌霄追踪剑阵」(`swordArchetype.ts` + `spells.ts` + `fusions.ts` + `upgrades.ts` + `spellRegistry.ts` + `ui.ts`)**：
+  - 剑系 Lv.3 升级为 **三向大道分歧（甲 破空巨剑 / 乙 旋风剑轮 / 丙 ✨ 万剑归宗 · 凌霄悬剑）**，同步改名乙路 Lv.5 为 `天罗剑狱`，新增丙路 Lv.5 `万剑归宗 · 诛仙剑海`（每 3 轮 18 柄双环青金剑雨 + 穿火/冰分影）。
+  - 实现 0-GC `seek_chain` 三段运动学（莲弧悬停 + 直立八卦光轮 + 反过杀分摊锁敌 + `11.5 rad/s` 连跳加速增伤 + 单 Boss 3 圈「游剑绕斩」），新增神话卡 `万剑归心 · 折返增殖` 与 **第 5 双法合体超武「⚡⚔️ 九霄御剑天雷阵」**（连跳紫雷导电弧），全量接入图鉴与定位标签（`驻场主C / 脱手后台 / 先手挂元素 / 高频引爆`）。
+
+### 3. 竖屏 390×844 与 UI 细节核验
+- 图鉴核验：仙法演化 3 列剑道分支（甲/乙/丙 + 定位标签）、灵脉因果 **7 大元素反应（含青木灵丹）** + **5 大双法合体超武（含九霄御剑天雷阵）** 全部就绪。
+- 竖屏间距打磨（修复 Round 10 微瑕）：`toast`（`top: 132px`）与右上工具栏（`bottom: 119px`）留白 **13px**，`guidePill`（`bottom: 680px`）与底部技能/拇指区（`top: 766px`）彻底分离，全程 `scrollWidth === innerWidth (390px)` 零横向溢出。
+
+
 
 
 

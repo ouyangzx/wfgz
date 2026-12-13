@@ -1,5 +1,10 @@
 import { ELEMENT_META } from '../content/elements';
 import { computeTranscensionStats } from '../content/spells';
+import {
+  MYRIAD_SWORD_CONFIG,
+  computeHoverSlot,
+  computeMyriadVolleyLayout,
+} from '../content/swordArchetype';
 import { sfx } from '../audio';
 import {
   CombatContext,
@@ -124,11 +129,115 @@ registerSpellCarrier('sword_fan', (spec, level, ctx) => {
   const branch = ctx.branch;
   const isGiantBranch = branch === 'sword_giant';
   const isTempestBranch = branch === 'sword_tempest';
+  const isMyriadBranch = branch === 'sword_myriad';
   const alreadyBoomerang = spec.trajectory === 'boomerang';
   const transcend = computeTranscensionStats(level, ctx.ascendStacks ?? 0);
   const fusionFire = hasFusion(ctx, 'fusion_sword_fire');
   const fusionIce = hasFusion(ctx, 'fusion_sword_ice');
   const fusionTower = hasFusion(ctx, 'fusion_tower_sword');
+  const fusionMyriadThunder = hasFusion(ctx, 'fusion_myriad_thunder');
+
+  // ==================== BRANCH C 「万剑归宗 · 凌霄追踪剑阵」 ====================
+  if (isMyriadBranch) {
+    const baseDmg = scaledDamage(spec, level, ctx);
+    const volleyIdx = ctx.myriadVolleyIndex ?? 1;
+    const extraCount = transcend.extraCount + (spec.modifiers.includes('split') ? 2 : 0);
+    const { count: myriadCount, isGrandBurst } = computeMyriadVolleyLayout(level, volleyIdx, extraCount);
+    const secEl = resolveSecondaryElement(
+      spec,
+      ctx,
+      fusionMyriadThunder ? 'thunder' : fusionFire ? 'fire' : fusionIce ? 'water' : undefined
+    );
+    const sMeta = ELEMENT_META[secEl];
+    const effTriggers = resolveTriggers(spec, ctx);
+    const myriadPierce =
+      Math.max(4, spec.pierce + Math.floor(level / 2) + 2 + (level >= 4 ? 1 : 0) + (isGrandBurst ? 2 : 0)) +
+      (fusionIce ? 2 : 0) +
+      (spec.modifiers.includes('pierce') ? 2 : 0);
+    const dmgPerSword = Math.round(baseDmg * (isGrandBurst ? 0.96 : 0.88));
+
+    // Upright 4.8m / 5.8m cyan-gold Bagua Sword Halo behind hero (0 extra DrawCall via InstancedCastSealPool!)
+    ctx.onMyriadVolleyHalo?.({
+      radius: isGrandBurst
+        ? MYRIAD_SWORD_CONFIG.grandBurstHaloRadius
+        : MYRIAD_SWORD_CONFIG.haloRadius,
+      colorHex: isGrandBurst ? 0xfde047 : 0x67e8f9,
+      isGrandBurst,
+      swordCount: myriadCount,
+    });
+    ctx.spawnCastSlash?.(ctx.heroX + 0.4, ctx.heroZ, 0, isGrandBurst ? 0xfde047 : 0x67e8f9, isGrandBurst ? 4.4 : 3.4);
+    if (isGrandBurst) {
+      ctx.triggerShake(0.18, 0.34);
+    }
+
+    if (fusionFire && ctx.paintField) {
+      ctx.paintField('fire', ctx.heroX + 4.4, ctx.heroZ, 3.0, 0.82);
+    }
+
+    for (let i = 0; i < myriadCount; i++) {
+      const slot = computeHoverSlot(i, myriadCount, isGrandBurst);
+      const useSec = i % 2 === 1;
+      const el = useSec ? secEl : spec.primary;
+      const swordHex =
+        ctx.infusedCore && useSec
+          ? sMeta.colorHex
+          : isGrandBurst
+            ? i < Math.floor(myriadCount * 0.45)
+              ? 0xfde047
+              : 0x67e8f9
+            : useSec
+              ? fusionMyriadThunder
+                ? 0xc084fc
+                : 0x67e8f9
+              : 0xfde047;
+
+      if (ctx.spawnMyriadHoverSword) {
+        ctx.spawnMyriadHoverSword({
+          hoverAngle: slot.hoverAngle,
+          hoverRadius: slot.hoverRadius,
+          hoverDelay: slot.hoverDelay,
+          hoverHeight: slot.hoverHeight,
+          damage: dmgPerSword,
+          element: el,
+          pierce: myriadPierce,
+          scale: (isGrandBurst ? 1.18 : 1.04) + Math.min(0.24, level * 0.04),
+          colorHex: swordHex,
+          triggers: effTriggers,
+          isRingBurst: isGrandBurst,
+          icdGroup: isGrandBurst ? 'zero_icd' : 'standard_3hit',
+          gaugeUnits: isGrandBurst ? 0.6 : 0.35,
+        });
+      } else {
+        const sx = ctx.heroX - Math.cos(slot.hoverAngle) * slot.hoverRadius;
+        const sz = ctx.heroZ + Math.sin(slot.hoverAngle) * slot.hoverRadius;
+        ctx.spawnProjectile({
+          x: sx,
+          z: sz,
+          vx: Math.cos(slot.hoverAngle * 0.4) * MYRIAD_SWORD_CONFIG.baseSpeed,
+          vz: Math.sin(slot.hoverAngle * 0.4) * MYRIAD_SWORD_CONFIG.baseSpeed,
+          damage: dmgPerSword,
+          element: el,
+          pierce: myriadPierce,
+          scale: isGrandBurst ? 1.18 : 1.04,
+          colorHex: swordHex,
+          trajectory: 'seek_chain',
+          triggers: effTriggers,
+          hoverTimer: slot.hoverDelay,
+          hoverAngle: slot.hoverAngle,
+          hoverRadius: slot.hoverRadius,
+          icdGroup: isGrandBurst ? 'zero_icd' : 'standard_3hit',
+          gaugeUnits: isGrandBurst ? 0.6 : 0.35,
+        });
+      }
+    }
+
+    if (fusionTower && ctx.onTowerVolleyCommand) {
+      const target = ctx.getBossPosition() ?? ctx.findNearestEnemy(ctx.heroX, ctx.heroZ, 36);
+      ctx.onTowerVolleyCommand(target?.x ?? ctx.heroX + 14, target?.z ?? ctx.heroZ, 'metal');
+    }
+    sfx.playSliceHit(isGrandBurst);
+    return;
+  }
 
   // Humble Lv1 mortal opening (2 straight blades) -> Lv2 (4 homing) -> Lv3 A/B Branch -> Lv5 Branch Capstone!
   const lv2Bonus = level >= 2 ? 2 : 0;
@@ -223,6 +332,8 @@ registerSpellCarrier('sword_fan', (spec, level, ctx) => {
               : sMeta.colorHex,
       trajectory: effTrajectory,
       triggers: effTriggers,
+      icdGroup: spec.icdGroup ?? 'standard_3hit',
+      gaugeUnits: spec.gaugeUnits ?? 0.35,
     });
   }
 
@@ -294,6 +405,8 @@ registerSpellCarrier('sword_fan', (spec, level, ctx) => {
         trajectory: 'straight',
         triggers: effTriggers,
         isMega: true,
+        icdGroup: 'zero_icd',
+        gaugeUnits: 1.0,
       });
     }
     if (isGiantBranch && level >= 5 && ctx.spawnSkySwordRain) {

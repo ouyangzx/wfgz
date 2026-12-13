@@ -1,11 +1,19 @@
 import {
   CursedOathSpec,
+  SKILL_ROLE_LABELS,
   UpgradeArchetype,
   UpgradeBuildState,
   UpgradeSpec,
 } from '../core/types';
 import { FUSION_RECIPES, isFusionEligible } from './fusions';
-import { SPELL_MILESTONES, getBranchLv5Capstone, getNextSpellMilestone } from './spells';
+import { BUILTIN_SPELLS, SPELL_MILESTONES, getBranchLv5Capstone, getNextSpellMilestone } from './spells';
+
+function roleBadgeForSlot(slotKey: string): string {
+  const role = BUILTIN_SPELLS[slotKey]?.roleTag;
+  if (!role) return '';
+  const meta = SKILL_ROLE_LABELS[role];
+  return `${meta.icon}${meta.label}`;
+}
 
 const SLOT_DISPLAY_NAMES: Record<string, string> = {
   sword: '青云剑诀',
@@ -125,7 +133,7 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
   {
     id: 'unlock_ice_dragon',
     title: '习得：沧溟冰龙',
-    tag: '破封神通',
+    tag: `破封神通 · ${roleBadgeForSlot('ice')}`,
     icon: '🐉',
     rarity: 'mythic',
     archetype: 'ice_thunder',
@@ -133,10 +141,10 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     unique: true,
     targetSlot: 'ice',
     unlocksSlot: 'ice',
-    description: '破封解禁【沧溟冰龙】！召唤蛇行玄冰游龙在 288 格灵脉场铺出冰霜长河，专克火焰 Boss ×300%！',
-    synergyHint: '飞剑穿过冰霜道立触发【玄冰剑气】，雷链劈中冰道引爆全图【极寒超导】！',
+    description: '破封解禁【沧溟冰龙】！先手强挂水冰铺满 288 格灵脉冰霜长河，专克火焰大妖护盾 ×300%！',
+    synergyHint: '定位【先手挂元素 · 必触核爆】：飞剑穿冰触发【玄冰剑气】，雷链劈冰引爆全图【极寒超导】！',
     requires: (s) => !s.unlockedSlots.includes('ice'),
-    previewDelta: () => '🔓 解锁 2 号槽【沧溟冰龙 Lv1】· 剑心蓄能 +15%',
+    previewDelta: () => '🔓 解锁 2 号槽【沧溟冰龙 1阶】· 剑心蓄能 +15%',
     apply: (ctx) => {
       ctx.unlockSlot('ice');
       ctx.addUltimateCharge(15);
@@ -145,7 +153,7 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
   {
     id: 'unlock_thunder_chain',
     title: '习得：九霄雷链',
-    tag: '破封神通',
+    tag: `破封神通 · ${roleBadgeForSlot('lightning')}`,
     icon: '⚡',
     rarity: 'mythic',
     archetype: 'ice_thunder',
@@ -153,10 +161,10 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     unique: true,
     targetSlot: 'lightning',
     unlocksSlot: 'lightning',
-    description: '破封解禁【九霄雷链】！唤下高压紫电在妖潮间高速连锁跳跃，引爆全场冰雷超导与雷火天劫！',
-    synergyHint: '搭配【沧溟冰龙】铺冰触发全图导电，搭配【八卦火域】引爆雷火天劫！',
+    description: '破封解禁【九霄雷链】！唤下高压紫电高速跳跃引爆冰雷超导、雷火天劫与青木灵丹！',
+    synergyHint: '定位【高频引爆 · 必触核爆】：配合【沧溟冰龙】全图导电，配【万剑归宗】更可合道剑雷天网！',
     requires: (s) => !s.unlockedSlots.includes('lightning'),
-    previewDelta: () => '🔓 解锁 3 号槽【九霄雷链 Lv1】· 剑心蓄能 +15%',
+    previewDelta: () => '🔓 解锁 3 号槽【九霄雷链 1阶】· 剑心蓄能 +15%',
     apply: (ctx) => {
       ctx.unlockSlot('lightning');
       ctx.addUltimateCharge(15);
@@ -165,7 +173,7 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
   {
     id: 'unlock_flame_vortex',
     title: '习得：八卦火域',
-    tag: '破封神通',
+    tag: `破封神通 · ${roleBadgeForSlot('vortex')}`,
     icon: '🔥',
     rarity: 'mythic',
     archetype: 'sword_fire',
@@ -173,10 +181,10 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     unique: true,
     targetSlot: 'vortex',
     unlocksSlot: 'vortex',
-    description: '破封解禁【八卦火域】！召唤焚天火龙卷卷怪浮空并点燃地面火海，禁疗古树王并赋能飞剑！',
-    synergyHint: '青云剑诀飞剑穿过火域即刻触发【剑过火海】燃刃，靠近火域点燃【护体炎剑】！',
+    description: '破封解禁【八卦火域】！脱手召唤焚天火龙卷卷怪浮空并点燃地面火海，禁疗古树王并赋能飞剑！',
+    synergyHint: '定位【脱手后台 · 强挂烈焰】：飞剑穿火触发【剑过火海】燃刃，靠近火域点燃【护体炎剑】！',
     requires: (s) => !s.unlockedSlots.includes('vortex'),
-    previewDelta: () => '🔓 解锁 4 号槽【八卦火域 Lv1】· 剑心蓄能 +15%',
+    previewDelta: () => '🔓 解锁 4 号槽【八卦火域 1阶】· 剑心蓄能 +15%',
     apply: (ctx) => {
       ctx.unlockSlot('vortex');
       ctx.addUltimateCharge(15);
@@ -289,9 +297,30 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
 
   // ==================== 1. 剑火焚天 (sword_fire) ====================
   {
+    id: 'sword_myriad_echo',
+    title: '万剑归心 · 折返增殖',
+    tag: '万剑归宗专属',
+    icon: '✨',
+    rarity: 'mythic',
+    archetype: 'sword_fire',
+    element: 'metal',
+    unique: true,
+    targetSlot: 'sword',
+    description:
+      '【万剑归宗】专属绝学：追踪仙剑完成第 2 次穿敌折返时，原地分裂 1 柄同元素追踪剑影并延长飞剑寿命 +0.5 秒！',
+    synergyHint: '配合【九霄御剑天雷阵】合道超武，折返分裂出的追踪剑影同样拉出导电紫霄雷弧！',
+    requires: (s) => s.branches?.sword === 'sword_myriad',
+    previewDelta: (s) => formatSlotUpgradeDelta(s, 'sword', 1, '折返分裂剑影 · 剑心 +18%'),
+    apply: (ctx) => {
+      ctx.enableMyriadEcho?.();
+      ctx.levelUpSlot('sword', 1);
+      ctx.addUltimateCharge(18);
+    },
+  },
+  {
     id: 'sword_boomerang_evo',
     title: '御剑回旋 · 二段收割',
-    tag: '弹道质变',
+    tag: `弹道质变 · ${roleBadgeForSlot('sword')}`,
     icon: '🪃',
     rarity: 'mythic',
     archetype: 'sword_fire',
@@ -299,8 +328,8 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     unique: true,
     targetSlot: 'sword',
     description: '青云剑诀进化为回旋飞剑：穿怪后自动倒飞回身二次切割，并附加【命中分裂】！',
-    synergyHint: '飞剑往返两次穿过火域燃刃、穿过冰霜道淬炼【玄冰剑气】，双段反复触发碎冰斩！',
-    requires: (s) => s.slotTrajectories.sword !== 'boomerang',
+    synergyHint: '飞剑往返两次穿过火域燃刃、穿过冰霜道淬炼【玄冰剑气】；择【万剑归宗】时保留分裂词条！',
+    requires: (s) => s.slotTrajectories.sword !== 'boomerang' && s.branches?.sword !== 'sword_myriad',
     previewDelta: (s) => formatSlotUpgradeDelta(s, 'sword', 1, '回旋弹道 + 分裂'),
     apply: (ctx) => {
       ctx.setSlotTrajectory('sword', 'boomerang');
@@ -637,14 +666,14 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
   {
     id: 'sword_qi_sharpen',
     title: '青云剑意 · 飞剑进阶',
-    tag: '核心主剑',
+    tag: `核心主剑 · ${roleBadgeForSlot('sword')}`,
     icon: '⚔️',
     rarity: 'rare',
     archetype: 'sword_fire',
     element: 'metal',
     targetSlot: 'sword',
     description: '打磨本命【青云剑诀】升级进阶，立刻追加 +2 把护体飞剑并充能 +15% 太极剑心！',
-    synergyHint: '极速冲向 Lv2【御剑追踪】与 Lv3【大道分歧】（破空巨剑 / 旋风剑轮）质变！',
+    synergyHint: '极速冲向 2阶【御剑追踪】与 3阶【大道分歧】（破空巨剑 / 旋风剑轮 / 万剑归宗）质变！',
     previewDelta: (s) => formatSlotUpgradeDelta(s, 'sword', 1, '护体剑 +2 · 剑心 +15%'),
     apply: (ctx) => {
       ctx.levelUpSlot('sword', 1);

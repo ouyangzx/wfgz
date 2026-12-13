@@ -30,6 +30,9 @@ export const BUILTIN_SPELLS: Record<string, SpellSpec> = {
     baseRadius: 1.2,
     baseCount: 2,
     pierce: 1,
+    icdGroup: 'standard_3hit',
+    gaugeUnits: 0.35,
+    roleTag: 'on_field',
   },
   ice: {
     id: 'builtin_ice_dragon',
@@ -46,6 +49,9 @@ export const BUILTIN_SPELLS: Record<string, SpellSpec> = {
     baseRadius: 4.2,
     baseCount: 1,
     pierce: 99,
+    icdGroup: 'zero_icd',
+    gaugeUnits: 1.0,
+    roleTag: 'primer',
   },
   lightning: {
     id: 'builtin_thunder_chain',
@@ -62,6 +68,9 @@ export const BUILTIN_SPELLS: Record<string, SpellSpec> = {
     baseRadius: 15.0,
     baseCount: 12,
     pierce: 1,
+    icdGroup: 'zero_icd',
+    gaugeUnits: 1.0,
+    roleTag: 'detonator',
   },
   vortex: {
     id: 'builtin_flame_vortex',
@@ -78,13 +87,18 @@ export const BUILTIN_SPELLS: Record<string, SpellSpec> = {
     baseRadius: 5.0,
     baseCount: 1,
     pierce: 99,
+    icdGroup: 'standard_3hit',
+    gaugeUnits: 1.0,
+    roleTag: 'off_field',
   },
 };
 
 /**
- * 8 Irreversible Lv.3 Skill Evolution Branches (2 mutually-exclusive A/B masteries per core spell).
+ * Irreversible Lv.3 Skill Evolution Branches:
+ * - `sword` offers 3-way A/B/C sword cultivation paths (破空巨剑 / 旋风剑轮 / 万剑归宗)!
+ * - `ice`, `lightning`, `vortex` offer 2-way A/B paths.
  */
-export const SKILL_BRANCHES: Record<CoreSlotKey, [SkillBranchSpec, SkillBranchSpec]> = {
+export const SKILL_BRANCHES: Record<CoreSlotKey, SkillBranchSpec[]> = {
   sword: [
     {
       id: 'sword_giant',
@@ -109,6 +123,18 @@ export const SKILL_BRANCHES: Record<CoreSlotKey, [SkillBranchSpec, SkillBranchSp
       pros: '飞剑进化为高速回旋剑轮，命中分裂 3 枚追踪子刃且高频穿火/穿冰',
       cons: '单柄飞剑基础伤害 -18%，单体硬破盾略逊于巨剑',
       summary: '以极速回旋剑雨织成天罗地网，极速触发剑过火海与玄冰剑气！',
+    },
+    {
+      id: 'sword_myriad',
+      slotKey: 'sword',
+      side: 'C',
+      name: '万剑归宗',
+      subtitle: '凌霄悬剑 · 追踪连杀',
+      icon: '✨',
+      accent: '#67e8f9',
+      pros: '背后凌霄剑环悬空齐发 7–12 柄强追踪仙剑，防溢伤智能分摊锁敌，穿敌急转折返连追并绕斩大妖',
+      cons: '单剑击退力 -40%，不附带巨剑霸体震击',
+      summary: '浮空成阵、弧线强追踪、穿敌折返连杀！满阶每三轮更唤 18 柄双环诛仙剑海！',
     },
   ],
   ice: [
@@ -192,9 +218,10 @@ export const SKILL_BRANCHES: Record<CoreSlotKey, [SkillBranchSpec, SkillBranchSp
 };
 
 const BRANCH_LOOKUP = new Map<SkillBranchId, SkillBranchSpec>();
-for (const pair of Object.values(SKILL_BRANCHES)) {
-  BRANCH_LOOKUP.set(pair[0].id, pair[0]);
-  BRANCH_LOOKUP.set(pair[1].id, pair[1]);
+for (const list of Object.values(SKILL_BRANCHES)) {
+  for (const b of list) {
+    BRANCH_LOOKUP.set(b.id, b);
+  }
 }
 
 export function getBranchSpec(id: SkillBranchId | undefined): SkillBranchSpec | null {
@@ -255,9 +282,15 @@ export const BRANCH_LV5_CAPSTONES: Record<SkillBranchId, BranchCapstoneSpec> = {
   },
   sword_tempest: {
     branchId: 'sword_tempest',
-    title: '万剑归宗',
+    title: '天罗剑狱',
     icon: '🪃',
     desc: '旋风剑轮圆满触发 360° 环形剑幕齐发，与护体飞剑同步共振清屏',
+  },
+  sword_myriad: {
+    branchId: 'sword_myriad',
+    title: '万剑归宗 · 诛仙剑海',
+    icon: '✨',
+    desc: '每第 3 轮背后升起 18 柄金青双环仙剑蓄势齐射，追踪穿火或穿冰额外化出 1 道追踪剑影分身',
   },
   ice_twin: {
     branchId: 'ice_twin',
@@ -347,9 +380,9 @@ export function isTranscendedLevel(level: number, ascendStacks = 0): boolean {
 export const SPELL_MILESTONES: Record<string, SpellMilestoneSpec[]> = {
   sword: [
     { level: 2, title: '御剑追踪', desc: '飞剑增至 4 柄、解锁自动锁敌追踪与穿透强化' },
-    { level: 3, title: '大道分歧', desc: '互斥二选一：【破空巨剑】贯场破盾 vs【旋风剑轮】回旋分裂' },
+    { level: 3, title: '大道分歧', desc: '三选一：【破空巨剑】贯场破盾 / 【旋风剑轮】回旋分裂 / 【万剑归宗】悬剑强追踪连杀' },
     { level: 4, title: '因果铸印·剑意回流', desc: SPELL_LV4_IMPRINTS.sword.desc },
-    { level: 5, title: '天剑 / 万剑归宗', desc: '按分支圆满：【天剑斩仙】巨剑震地 vs【万剑归宗】360° 剑幕' },
+    { level: 5, title: '天剑 / 天罗 / 诛仙剑海', desc: '按分支圆满：【天剑斩仙】/【天罗剑狱】/【万剑归宗 · 诛仙剑海】' },
   ],
   ice: [
     { level: 2, title: '极寒长河', desc: '冰霜道更宽更持久，轻松覆盖 288 格灵脉场域' },

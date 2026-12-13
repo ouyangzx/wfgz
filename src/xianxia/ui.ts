@@ -34,6 +34,7 @@ import {
   ElementType,
   GameHudSnapshot,
   QualityPreset,
+  SKILL_ROLE_LABELS,
   SkillBranchId,
   SkillBranchSpec,
   SoulCoreInfusion,
@@ -275,6 +276,7 @@ export class XianxiaUiController {
   private lastCausalCombo = 0;
   private lastCausalFeedSig = '';
   private lastBondsSig = '';
+  private lastResonanceSig = '';
   private lastOathSig = '';
   private guideStep = 0;
   private guideDismissed = false;
@@ -405,6 +407,7 @@ export class XianxiaUiController {
               <span class="causal-pips" id="hud-causal-pips" title="每累计 5/15/30/50 次因果连锁激发四档天道异象"></span>
             </div>
             <div class="causal-feed-row hidden" id="hud-causal-feed"></div>
+            <div class="causal-resonance-row hidden" id="hud-dual-resonances"></div>
             <div class="causal-bonds-row hidden" id="hud-causal-bonds"></div>
             <div class="causal-oaths-row hidden" id="hud-oath-tags"></div>
           </div>
@@ -446,16 +449,19 @@ export class XianxiaUiController {
           </div>
         </div>
 
-        <div class="hud-right-tools">
-          <button class="tool-btn autopilot-tool-btn" id="btn-autopilot" title="切换自动走位托管（任意手动操作立即接管）">🖐️手动</button>
-          <button class="tool-btn sect-tool-btn" id="btn-sect" title="宗门道场（💎灵石常驻心法养成）">🏯</button>
-          <button class="tool-btn codex-tool-btn" id="btn-codex" title="山海万法图鉴（仙法·妖录·因果·超武·誓约·藏经阁）">
-            📖<span class="codex-red-dot hidden" id="codex-red-dot">1</span>
-          </button>
-          <button class="tool-btn" id="btn-mute" title="开关音效">🔊</button>
-          <button class="tool-btn" id="btn-speed" title="二倍割草加速">1x</button>
-          <button class="tool-btn" id="btn-tel" title="性能画质与运营数据面板">📊</button>
-          <button class="tool-btn" id="btn-restart" title="重新开始">↻</button>
+        <div class="hud-right-col">
+          <div class="hud-right-tools">
+            <button class="tool-btn autopilot-tool-btn" id="btn-autopilot" title="切换自动走位托管（任意手动操作立即接管）">🖐️手动</button>
+            <button class="tool-btn sect-tool-btn" id="btn-sect" title="宗门道场（💎灵石常驻心法养成）">🏯</button>
+            <button class="tool-btn codex-tool-btn" id="btn-codex" title="山海万法图鉴（仙法·妖录·因果·超武·誓约·藏经阁）">
+              📖<span class="codex-red-dot hidden" id="codex-red-dot">1</span>
+            </button>
+            <button class="tool-btn" id="btn-mute" title="开关音效">🔊</button>
+            <button class="tool-btn" id="btn-speed" title="二倍割草加速">1x</button>
+            <button class="tool-btn" id="btn-tel" title="性能画质与运营数据面板">📊</button>
+            <button class="tool-btn" id="btn-restart" title="重新开始">↻</button>
+          </div>
+          <button type="button" class="vfx-guard-pill hidden" id="hud-vfx-guard" title="点击打开画质与稳帧面板">🛡️ 流畅护航已开启</button>
         </div>
       </div>
 
@@ -547,6 +553,11 @@ export class XianxiaUiController {
       this.openTelemetryModal();
     });
 
+    this.hudWrap.querySelector('#hud-vfx-guard')?.addEventListener('click', () => {
+      this.handlers.onPauseChange(true);
+      this.openTelemetryModal();
+    });
+
     this.hudWrap.querySelector('#btn-restart')?.addEventListener('click', () => {
       this.resetRunUiCaches();
       this.closeModal(false);
@@ -589,6 +600,7 @@ export class XianxiaUiController {
     this.lastCausalCombo = 0;
     this.lastCausalFeedSig = '';
     this.lastBondsSig = '';
+    this.lastResonanceSig = '';
     this.lastOathSig = '';
     this.guideStep = 0;
     this.guideStartedAt = performance.now();
@@ -922,6 +934,17 @@ export class XianxiaUiController {
       this.syncAutoPilotButton(this.handlers.isAutoPilotEnabled());
     }
 
+    const vfxGuardEl = q('#hud-vfx-guard');
+    if (vfxGuardEl) {
+      const notice = hud.vfxBudgetNotice?.trim() || '';
+      const tier = hud.vfxBudgetTier ?? 0;
+      vfxGuardEl.classList.toggle('hidden', !notice);
+      if (notice) {
+        vfxGuardEl.textContent = notice;
+        vfxGuardEl.classList.toggle('is-tier-3', tier >= 3);
+      }
+    }
+
     const speedBtn = q('#btn-speed')!;
     speedBtn.textContent = hud.speed2x ? '2x' : '1x';
     speedBtn.classList.toggle('active-tool', hud.speed2x);
@@ -1128,6 +1151,8 @@ export class XianxiaUiController {
       if (trajEl) {
         const trajGlyph = isSealed
           ? ''
+          : s.trajectory === 'seek_chain'
+          ? '🎯'
           : s.trajectory === 'boomerang'
           ? '🪃'
           : s.trajectory === 'slither'
@@ -1146,6 +1171,9 @@ export class XianxiaUiController {
       }
 
       const trajLabel = TRAJECTORY_LABELS[s.trajectory] ?? s.trajectory;
+      const builtinRole = BUILTIN_SPELLS[s.slotKey]?.roleTag;
+      const roleSpec = builtinRole ? SKILL_ROLE_LABELS[builtinRole] : null;
+      const roleLine = roleSpec ? ` · ${roleSpec.icon}${roleSpec.label}` : '';
       const branchLine = s.branchName ? ` · 分支【${s.branchName}】` : '';
       const coreLine = s.infusedCoreName ? `\n💎 魂核灌注：${s.infusedCoreName}` : '';
       const imprintLine = s.lv4ImprintTitle ? `\n✦ 四重铸印：${s.lv4ImprintTitle}` : '';
@@ -1156,7 +1184,7 @@ export class XianxiaUiController {
         : s.active
         ? '★ 已达圆满化境'
         : '点击打开悟道台自创神通';
-      const fullTitle = `${s.name}${isSealed ? '（未习得）' : `（${s.level}重${branchLine} · ${trajLabel}）`}${imprintLine}${coreLine}\n${nextTip}`;
+      const fullTitle = `${s.name}${isSealed ? '（未习得）' : `（${s.level}重${roleLine}${branchLine} · ${trajLabel}）`}${imprintLine}${coreLine}\n${nextTip}`;
       if (el.title !== fullTitle) el.title = fullTitle;
 
       const cdRatio = isSealed ? 0 : Math.min(1, Math.max(0, s.cooldownRatio));
@@ -1234,6 +1262,7 @@ export class XianxiaUiController {
     const feed = (hud.causalFeed ?? []).slice(-2);
     const oaths = hud.oathTags ?? [];
     const fusions = hud.activeFusions ?? [];
+    const resonances = hud.dualResonances ?? [];
     const omniLeft = hud.omniscientElementLeft ?? 0;
 
     const bonds: ActiveBondInfo[] = [...(hud.activeBonds ?? [])];
@@ -1257,7 +1286,13 @@ export class XianxiaUiController {
     }
 
     const hasAnything =
-      combo > 0 || feed.length > 0 || bonds.length > 0 || oaths.length > 0 || fusions.length > 0 || omniLeft > 0;
+      combo > 0 ||
+      feed.length > 0 ||
+      bonds.length > 0 ||
+      oaths.length > 0 ||
+      fusions.length > 0 ||
+      resonances.length > 0 ||
+      omniLeft > 0;
     bar.classList.toggle('hidden', !hasAnything);
     if (!hasAnything) return;
 
@@ -1319,6 +1354,21 @@ export class XianxiaUiController {
             `<span class="causal-chip" style="--cc:${escapeAttr(f.color)}">${f.icon}${f.label}</span>`
         )
         .join('<span class="causal-arrow">→</span>');
+    }
+
+    const resRow = q('#hud-dual-resonances');
+    if (resRow) {
+      resRow.classList.toggle('hidden', resonances.length === 0);
+      const resSig = resonances.map((r) => r.id).join('|');
+      if (resSig !== this.lastResonanceSig) {
+        this.lastResonanceSig = resSig;
+        resRow.innerHTML = resonances
+          .map((r) => {
+            const c = ELEMENT_META[r.element]?.cssColor ?? '#fde047';
+            return `<span class="resonance-badge" style="--res-c:${c}" title="${escapeAttr(r.desc)}">${r.icon}${r.name}</span>`;
+          })
+          .join('');
+      }
     }
 
     const bondsRow = q('#hud-causal-bonds')!;
@@ -1384,14 +1434,17 @@ export class XianxiaUiController {
       });
       return `
         <div class="codex-sec-head">
-          <span class="codex-sec-title">⚔️ 四大核心仙法 · Lv1→5 质变与 Lv.3 互斥分支</span>
-          <span class="codex-sec-sub">首次习得仙法或解锁 Lv.3 互斥分支，均可点领 💎+${COMPENDIUM_REWARD_STONES} 灵石！</span>
+          <span class="codex-sec-title">⚔️ 四大核心仙法 · 一至五重质变与三重互斥分支</span>
+          <span class="codex-sec-sub">首次习得仙法或解锁三重互斥分支，均可点领 💎+${COMPENDIUM_REWARD_STONES} 灵石！</span>
         </div>
         <div class="comp-spells-list">
           ${CORE_SLOT_META.map((slot) => {
             const curLv = slotLevelMap[slot.key] ?? 0;
             const milestones = SPELL_MILESTONES[slot.key] ?? [];
-            const pair = SKILL_BRANCHES[slot.key];
+            const pair = SKILL_BRANCHES[slot.key] ?? [];
+            const roleKey = BUILTIN_SPELLS[slot.key]?.roleTag;
+            const roleMeta = roleKey ? SKILL_ROLE_LABELS[roleKey] : null;
+            const sideZh = (s: 'A' | 'B' | 'C') => (s === 'C' ? '丙' : s === 'B' ? '乙' : '甲');
             return `
               <div class="comp-spell-block" style="--mc:${slot.color}">
                 <div class="comp-spell-header">
@@ -1400,8 +1453,8 @@ export class XianxiaUiController {
                       ${renderBespokeImg(slot.icon, slot.fallback, 'milestone-thumb-img', slot.name)}
                     </span>
                     <div class="milestone-skill-meta">
-                      <strong>${slot.name}</strong>
-                      <span class="milestone-cur-lv">${curLv > 0 ? `本局 Lv.${curLv}` : '局内破封习得'}</span>
+                      <strong>${slot.name}${roleMeta ? ` <span class="role-tag-chip" style="--rc:${roleMeta.color}">${roleMeta.icon}${roleMeta.label}</span>` : ''}</strong>
+                      <span class="milestone-cur-lv">${curLv > 0 ? `本局第 ${curLv} 重` : '局内破封习得'}</span>
                     </div>
                   </div>
                   <div class="comp-spell-head-right">
@@ -1414,7 +1467,7 @@ export class XianxiaUiController {
                       (m) => `
                         <div class="milestone-chip ${curLv >= m.level ? 'reached' : ''}">
                           <div class="milestone-chip-top">
-                            <span>${curLv >= m.level ? '✓ ' : ''}Lv.${m.level}</span>
+                            <span>${curLv >= m.level ? '✓ ' : ''}第${toZhNum(m.level)}重</span>
                             <strong>${m.title}</strong>
                           </div>
                           <p>${m.desc}</p>
@@ -1423,15 +1476,15 @@ export class XianxiaUiController {
                     )
                     .join('')}
                 </div>
-                <div class="comp-branch-pair">
+                <div class="comp-branch-pair ${pair.length >= 3 ? 'cols-3' : ''}">
                   ${pair
                     .map((b) => {
                       const bId = `branch:${b.id}`;
                       const bDisc = compendium.isDiscovered(bId);
                       return `
-                        <div class="comp-branch-mini ${bDisc ? 'is-discovered' : ''}" style="--bc:${b.accent}">
+                        <div class="comp-branch-mini ${bDisc ? 'is-discovered' : ''} ${b.side === 'C' ? 'is-side-c' : ''}" style="--bc:${b.accent}">
                           <div class="comp-branch-top">
-                            <span><strong>分支${b.side} · ${b.icon}${b.name}</strong> <small>${b.subtitle}</small></span>
+                            <span><strong>分支${sideZh(b.side)} · ${b.icon}${b.name}</strong> <small>${b.subtitle}</small></span>
                             ${renderClaimButton(bId)}
                           </div>
                           <div class="comp-branch-pros">✦ ${b.pros}</div>
@@ -1568,8 +1621,8 @@ export class XianxiaUiController {
           }).join('')}
         </div>
         <div class="codex-sec-head" style="margin-top:6px">
-          <span class="codex-sec-title">🌟 四大双法合体 · 超武飞升</span>
-          <span class="codex-sec-sub">双核心仙法达三阶并触发指定实战因果即可在突破中觉醒超武，首次解锁领 💎+${COMPENDIUM_REWARD_STONES} 灵石！</span>
+          <span class="codex-sec-title">🌟 ${toZhNum(FUSION_RECIPES.length)}大双法合体 · 超武飞升</span>
+          <span class="codex-sec-sub">双核心仙法达三重并触发指定实战因果即可在突破中觉醒超武，首次解锁领 💎+${COMPENDIUM_REWARD_STONES} 灵石！</span>
         </div>
         <div class="fusion-codex-grid">
           ${FUSION_RECIPES.map((f) => {
@@ -2296,6 +2349,9 @@ export class XianxiaUiController {
             ? 'mythic-shimmer'
             : '';
 
+          const slotRef = c.unlocksSlot ?? c.targetSlot;
+          const roleKey = slotRef ? BUILTIN_SPELLS[slotRef]?.roleTag : undefined;
+          const roleChip = roleKey ? SKILL_ROLE_LABELS[roleKey] : null;
           return `
           <button class="upgrade-card rarity-${c.rarity} ${extraCardCls}" data-choice="${i}" style="--up-accent:${elMeta.cssColor};--arch-c:${arch.color}">
             <div class="up-top-row">
@@ -2306,7 +2362,10 @@ export class XianxiaUiController {
               ${renderBespokeImg(art, c.icon, 'up-art-img', c.title)}
             </div>
             <div class="up-title">${c.title}</div>
-            <div class="up-tag-inline">${c.tag}</div>
+            <div class="up-tag-row">
+              <span class="up-tag-inline">${c.tag}</span>
+              ${roleChip ? `<span class="role-tag-chip" style="--rc:${roleChip.color}">${roleChip.icon}${roleChip.label}</span>` : ''}
+            </div>
             ${
               deltaText
                 ? `<div class="up-delta ${isBreakthrough ? 'is-breakthrough' : ''}">${deltaText}</div>`
@@ -2394,36 +2453,41 @@ export class XianxiaUiController {
     renderLevelUp();
   }
 
-  // ==================== MODAL 2B: ☯ 大道分歧 · Lv.3 互斥二选一 ====================
+  // ==================== MODAL 2B: ☯ 大道分歧 · 三重互斥二选一 / 三选一 ====================
 
   public openBranchEvolutionModal(
     slotKey: CoreSlotKey,
-    branches: [SkillBranchSpec, SkillBranchSpec]
+    branches: SkillBranchSpec[]
   ): void {
     const slotMeta = CORE_SLOT_META.find((m) => m.key === slotKey) ?? CORE_SLOT_META[0];
+    const isTriple = branches.length >= 3;
+    const choiceLabel = isTriple ? '互斥进化三选一' : '互斥进化二选一';
+    const sideLabel = (side: 'A' | 'B' | 'C') =>
+      side === 'C' ? '大道分歧 · 丙' : side === 'B' ? '大道分歧 · 乙' : '大道分歧 · 甲';
+
     this.modalWrap.classList.add('active');
     this.modalWrap.classList.remove('is-start-backdrop');
     this.modalWrap.innerHTML = `
-      <div class="branch-modal guochao-modal" id="branch-evolution-modal">
+      <div class="branch-modal guochao-modal ${isTriple ? 'is-wide-3' : ''}" id="branch-evolution-modal">
         <div class="branch-header">
           <span class="branch-spell-medallion">
             ${renderBespokeImg(slotMeta.icon, slotMeta.fallback, 'branch-spell-img', slotMeta.name)}
           </span>
           <div>
-            <div class="levelup-kicker">✦ 神通突破 Lv.3 · 大道分歧 ✦</div>
-            <h2>☯ 【${slotMeta.name}】互斥进化二选一</h2>
+            <div class="levelup-kicker">✦ 神通三重突破 · 大道分歧 ✦</div>
+            <h2>☯ 【${slotMeta.name}】${choiceLabel}</h2>
           </div>
         </div>
         <div class="branch-lock-warning">
           ⚠️ 不可逆互斥抉择：一旦择定本局永久锁定流派形态，绝无「我全都要」！
         </div>
-        <div class="branch-grid">
+        <div class="branch-grid ${isTriple ? 'cols-3' : ''}">
           ${branches
             .map(
               (b) => `
-              <button class="branch-card mythic-shimmer" data-branch-id="${b.id}" style="--bc:${b.accent}">
+              <button class="branch-card mythic-shimmer ${b.side === 'C' ? 'is-side-c' : ''}" data-branch-id="${b.id}" style="--bc:${b.accent}">
                 <div class="branch-card-top">
-                  <span class="branch-side-pill">路线 ${b.side}</span>
+                  <span class="branch-side-pill ${b.side === 'C' ? 'is-side-c' : ''}">${sideLabel(b.side)}</span>
                   <span class="branch-sub-pill">${b.subtitle}</span>
                 </div>
                 <div class="branch-icon-big">${b.icon}</div>
@@ -3242,6 +3306,10 @@ export class XianxiaUiController {
       : '--';
     const fieldCellsTxt =
       perf?.activeFieldCells !== undefined ? ` · 活跃 ${perf.activeFieldCells}/288` : '';
+    const vfxTier = this.lastHud?.vfxBudgetTier ?? 0;
+    const vfxLabel =
+      this.lastHud?.vfxBudgetLabel ||
+      (vfxTier === 0 ? '充裕全开' : vfxTier === 1 ? '轻压减载' : vfxTier === 2 ? '高压稳帧' : '流畅护航');
     const activeQuality = this.handlers.getQualityPreset();
 
     const qualityBtnsHtml = QUALITY_LABELS.map(
@@ -3254,18 +3322,19 @@ export class XianxiaUiController {
     this.modalWrap.innerHTML = `
       <div class="compact-modal guochao-modal">
         <div class="modal-header">
-          <h3>📊 性能画质与 IAA 面板</h3>
+          <h3>📊 性能画质与运营面板</h3>
           <button class="close-btn" id="tel-close">✕</button>
         </div>
         <div class="perf-strip" id="hud-perf-strip">
           <div class="perf-strip-title" style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap">
-            <span>⚙️ WebGL 实时性能</span>
-            <span style="font-size:9.5px;padding:1px 7px;border-radius:999px;background:rgba(66,227,206,0.16);border:1px solid rgba(66,227,206,0.45);color:#9efcf0;font-weight:800">灵脉场域: 零GC池化${fieldCellsTxt}</span>
+            <span>⚙️ 实时渲染稳帧</span>
+            <span class="vfx-tier-chip is-tier-${vfxTier}">🛡️ 特效稳帧 · ${vfxLabel}（${toZhNum(vfxTier + 1)}档）</span>
+            <span style="font-size:9.5px;padding:1px 7px;border-radius:999px;background:rgba(66,227,206,0.16);border:1px solid rgba(66,227,206,0.45);color:#9efcf0;font-weight:800">灵脉场域: 零分配池化${fieldCellsTxt}</span>
           </div>
           <div class="perf-grid">
-            <div><small>FPS</small><strong>${perf ? Math.round(perf.fps) : '--'}</strong></div>
-            <div><small>均 / P99</small><strong style="font-size:11px">${frameStr}</strong></div>
-            <div><small>DrawCalls</small><strong>${perf ? perf.drawCalls : '--'}</strong></div>
+            <div><small>帧率</small><strong>${perf ? Math.round(perf.fps) : '--'}</strong></div>
+            <div><small>均 / 尾帧</small><strong style="font-size:11px">${frameStr}</strong></div>
+            <div><small>绘制批次</small><strong>${perf ? perf.drawCalls : '--'}</strong></div>
             <div><small>三角面</small><strong>${fmtTris(perf?.triangles)}</strong></div>
           </div>
         </div>

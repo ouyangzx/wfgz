@@ -191,9 +191,28 @@ class ShanHaiCompendiumStore {
     }
   }
 
+  public getDiscoveredCounts(): {
+    spells: number;
+    branches: number;
+    oaths: number;
+    fusions: number;
+    enemies: number;
+    bosses: number;
+  } {
+    return {
+      spells: this.data.discoveredSpells.length,
+      branches: this.data.discoveredBranches.length,
+      oaths: this.data.discoveredOaths.length,
+      fusions: this.data.discoveredFusions.length,
+      enemies: Object.keys(this.data.enemyKills).length,
+      bosses: Object.keys(this.data.bossKills).length,
+    };
+  }
+
   /**
    * Resolves either canonical prefixed IDs (`enemy:crimson_imp`, `boss:flame_lord`, `causal:sword_fire`,
-   * `spell:sword`, `branch:sword_giant`, `oath:blood_sword`, `fusion:fusion_sword_fire`) OR bare raw IDs
+   * `spell:sword`, `branch:sword_giant`, `branch:sword_myriad`, `oath:blood_sword`,
+   * `fusion:fusion_sword_fire`, `fusion:fusion_myriad_thunder`) OR bare raw IDs
    * into canonical key if discovered.
    */
   private resolveCanonicalDiscoveredId(entryId: string): string | null {

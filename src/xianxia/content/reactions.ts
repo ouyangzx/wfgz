@@ -6,7 +6,7 @@ import {
 } from '../core/types';
 
 /**
- * Data-driven 6 Elemental Chemistry Reactions!
+ * Data-driven 7 Elemental Chemistry Reactions (3-Track: Amplifying / Transformative / Seed Bloom)!
  * Ordered by matching priority: superconduct_shatter matches (frozen + thunder) BEFORE ice_shatter.
  */
 export const ELEMENTAL_REACTIONS: ElementalReactionSpec[] = [
@@ -28,6 +28,9 @@ export const ELEMENTAL_REACTIONS: ElementalReactionSpec[] = [
     consumeStatus: true,
     applyStatus: 'fragile',
     chainTargets: 4,
+    track: 'transformative',
+    fieldConsumeUnits: 0.4,
+    bossShieldGaugeShred: 0.14,
   },
   {
     id: 'ice_shatter',
@@ -45,6 +48,9 @@ export const ELEMENTAL_REACTIONS: ElementalReactionSpec[] = [
     colorHex: 0x7ef9ff,
     cssColor: '#7ef9ff',
     consumeStatus: true,
+    track: 'amplifying',
+    fieldConsumeUnits: 0.4,
+    bossShieldGaugeShred: 0.12,
   },
   {
     id: 'vaporize_melt',
@@ -63,6 +69,9 @@ export const ELEMENTAL_REACTIONS: ElementalReactionSpec[] = [
     cssColor: '#ffd166',
     consumeStatus: true,
     applyStatus: 'fragile',
+    track: 'amplifying',
+    fieldConsumeUnits: 0.85,
+    bossShieldGaugeShred: 0.18,
   },
   {
     id: 'thunder_overload',
@@ -80,6 +89,9 @@ export const ELEMENTAL_REACTIONS: ElementalReactionSpec[] = [
     colorHex: 0xf472b6,
     cssColor: '#f472b6',
     consumeStatus: true,
+    track: 'transformative',
+    fieldConsumeUnits: 0.4,
+    bossShieldGaugeShred: 0.15,
   },
   {
     id: 'magma_quake',
@@ -97,6 +109,9 @@ export const ELEMENTAL_REACTIONS: ElementalReactionSpec[] = [
     colorHex: 0xf97316,
     cssColor: '#f97316',
     consumeStatus: true,
+    track: 'amplifying',
+    fieldConsumeUnits: 0.85,
+    bossShieldGaugeShred: 0.16,
   },
   {
     id: 'plague_detonate',
@@ -114,6 +129,29 @@ export const ELEMENTAL_REACTIONS: ElementalReactionSpec[] = [
     colorHex: 0x4ade80,
     cssColor: '#4ade80',
     consumeStatus: true,
+    track: 'transformative',
+    fieldConsumeUnits: 0.85,
+    bossShieldGaugeShred: 0.15,
+  },
+  {
+    id: 'wood_water_bloom',
+    name: '青木灵丹',
+    icon: '🌱',
+    formula: '🌿剧毒 + 💧水（冰）',
+    desc: '水生木凝结发光「青木灵丹」（场上上限 6 颗）：遇⚡雷链化作 3 枚追踪紫雷爆弹，遇🔥火域炸出业火莲华核爆！',
+    existingStatus: 'poisoned',
+    triggerElements: ['water'],
+    damageMultiplier: 1.65,
+    aoeRadius: 4.0,
+    aoeDamageRatio: 0.72,
+    knockback: 4.2,
+    launchY: 2.4,
+    colorHex: 0x34d399,
+    cssColor: '#34d399',
+    consumeStatus: false,
+    track: 'seed_bloom',
+    fieldConsumeUnits: 0.4,
+    bossShieldGaugeShred: 0.12,
   },
 ];
 

@@ -76,8 +76,25 @@ export const FUSION_RECIPES: FusionRecipeSpec[] = [
     requiresTriTower: true,
     description:
       '奇门阵法与本命剑意合道！每次施放青云剑诀，场上全部灵塔同步向妖群齐射 1 轮破甲剑气镜像，三塔光栅附加庚金破甲！',
-    synergyHint: '配合【剑冢残碑】与【三塔诛仙大阵】闭环阵面，阵塔齐鸣打出铺天盖地剑雨弹幕！',
+    synergyHint: '配合【剑冢残碑】与【三塔诛仙大阵】闭环阵面，若已择【万剑归宗】则塔剑齐继承强追踪连追！',
     upgradeId: 'fusion_card_tower_sword',
+  },
+  {
+    id: 'fusion_myriad_thunder',
+    name: '九霄御剑天雷阵',
+    subtitle: '剑雷合道 · 折返织网',
+    icon: '⚡⚔️',
+    accent: '#a78bfa',
+    element: 'thunder',
+    archetype: 'ice_thunder',
+    formula: '青云剑诀三阶（万剑归宗）+ 九霄雷链三阶 + 累计 5 次因果触发',
+    requiredSlots: ['sword', 'lightning'],
+    minSlotLevel: 3,
+    requiredBranch: 'sword_myriad',
+    description:
+      '万剑归宗与九霄神雷共鸣飞升！凌霄追踪仙剑每次穿敌折返索敌时，在旧目标与新目标之间拉出高压导电紫雷弧，空中织成剑雷天网！',
+    synergyHint: '追踪剑折返越频繁、空中紫霄雷网越密，穿过冰域或火域瞬间引爆全屏极寒超导与雷火天劫！',
+    upgradeId: 'fusion_card_myriad_thunder',
   },
 ];
 
@@ -86,6 +103,7 @@ export const FUSION_BY_ID: Record<FusionRecipeId, FusionRecipeSpec> = {
   fusion_ice_thunder: FUSION_RECIPES[1],
   fusion_sword_ice: FUSION_RECIPES[2],
   fusion_tower_sword: FUSION_RECIPES[3],
+  fusion_myriad_thunder: FUSION_RECIPES[4],
 };
 
 export function getFusionSpec(id: FusionRecipeId | string | undefined): FusionRecipeSpec | null {
@@ -117,6 +135,15 @@ export function isFusionEligible(recipe: FusionRecipeSpec, state: UpgradeBuildSt
   for (const slotKey of recipe.requiredSlots) {
     if (!unlocked.includes(slotKey)) return false;
     if ((state.slotLevels[slotKey] ?? 0) < recipe.minSlotLevel) return false;
+  }
+
+  if (recipe.requiredBranch) {
+    const hasBranch = Object.values(state.branches ?? {}).includes(recipe.requiredBranch);
+    if (!hasBranch) return false;
+  }
+
+  if (recipe.id === 'fusion_myriad_thunder' && state.causalCount < 5) {
+    return false;
   }
 
   if (recipe.requiresTriTower) {
@@ -159,9 +186,15 @@ export function formatFusionProgress(recipe: FusionRecipeSpec, state: UpgradeBui
     const lv = state.slotLevels[s] ?? 0;
     parts.push(`${s === 'sword' ? '剑' : s === 'ice' ? '冰' : s === 'lightning' ? '雷' : '火'} ${lv}/${recipe.minSlotLevel}阶`);
   }
+  if (recipe.requiredBranch) {
+    const hasBranch = Object.values(state.branches ?? {}).includes(recipe.requiredBranch);
+    parts.push(hasBranch ? '万剑归宗✓' : '需万剑归宗');
+  }
   if (recipe.requiredSynergy) {
     const got = state.synergyCounts?.[recipe.requiredSynergy.id] ?? 0;
     parts.push(`因果 ${Math.min(got, recipe.requiredSynergy.minCount)}/${recipe.requiredSynergy.minCount}`);
+  } else if (recipe.id === 'fusion_myriad_thunder') {
+    parts.push(`因果 ${Math.min(state.causalCount, 5)}/5`);
   }
   if (recipe.requiresTriTower) {
     parts.push(state.triTowerActivated || state.activeTowerCount >= 3 ? '三塔已成' : '需三塔大阵');

@@ -31,9 +31,16 @@ import {
   getLv4Imprint,
   getSpellEvolvedTier,
 } from './content/spells';
+import {
+  BOSS_TARGET_IDX,
+  MYRIAD_SWORD_CONFIG,
+  NO_TARGET_IDX,
+  assignMyriadTargets,
+} from './content/swordArchetype';
 import { TOWER_CATALOG } from './content/towers';
 import { rollUpgrades } from './content/upgrades';
 import { AutoMoveOutput, autoPilot } from './core/autoPilot';
+import { CAUSAL_RULE_BITS, CausalEventSlot, CausalScheduler } from './core/causalScheduler';
 import { compendium } from './core/compendium';
 import {
   ElementalFieldEngine,
@@ -43,6 +50,19 @@ import {
   FIELD_WIDTH,
   FieldReactionId,
 } from './core/elementalField';
+import {
+  DualResonanceBonuses,
+  ElementalIcdTracker,
+  SEED_BLOOM_CONFIG,
+  STRONG_GAUGE_UNITS,
+  WEAK_GAUGE_UNITS,
+  computeBossShieldDamage,
+  computeDualResonanceBonuses,
+  computeTrackReactionDamage,
+  detectDualElementResonances,
+  resolveEnchantPriority,
+  slotKeyToIcdIndex,
+} from './core/elementalGauge';
 import { GameEventBus } from './core/eventBus';
 import { sectMeta } from './core/sectMeta';
 import { MinionSpatialGrid } from './core/spatialGrid';
@@ -57,12 +77,14 @@ import {
   CombatContext,
   CoreSlotKey,
   CursedOathId,
+  DualResonanceInfo,
   ElementType,
   ElementalReactionSpec,
   EquippedSpellSlot,
   FieldEventHud,
   FusionRecipeId,
   GameHudSnapshot,
+  IcdGroup,
   QualityPreset,
   REALM_NAMES,
   SkillBranchId,
@@ -77,6 +99,7 @@ import {
   UpgradeBuildState,
   UpgradeSpec,
 } from './core/types';
+import { VfxBudgetDirector } from './core/vfxBudgetDirector';
 import { AllMetaBonuses, computeAllMetaBonuses } from './meta/progression';
 import {
   ARENA_BOUNDS,
@@ -90,13 +113,10 @@ import {
   createTowerVisual,
 } from './scene';
 import {
-  CastSealSystem,
   DragonRibbonTrail,
   DynamicBeamPool,
-  FlipbookExplosionSystem,
   GlowBurstSystem,
   InstancedShockwavePool,
-  SlashArcSystem,
   SwordRibbonSystem,
   TowerLaserVisual,
   TriTowerArrayVisual,
@@ -134,6 +154,14 @@ import {
   updateTriTowerArrayMesh,
 } from './render/vfx';
 import {
+  DashGhostInstancedPool,
+  InstancedCastSealPool,
+  InstancedFlipbookExplosionPool,
+  InstancedSlashArcPool,
+  createFastMinionIceGeometry,
+  createFastMinionIceMaterial,
+} from './render/instancedPools';
+import {
   createElementalFieldGroundShaderMaterial,
   createFresnelShieldShaderMaterial,
   createMinionSpriteInstancedMaterial,
@@ -159,7 +187,7 @@ export interface VictorySummaryInfo {
 export interface EngineEvents {
   onHudUpdate: (hud: GameHudSnapshot) => void;
   onLevelUpChoices: (choices: UpgradeSpec[], realmName: string, buildState: UpgradeBuildState) => void;
-  onBranchEvolution?: (slotKey: CoreSlotKey, branches: [SkillBranchSpec, SkillBranchSpec]) => void;
+  onBranchEvolution?: (slotKey: CoreSlotKey, branches: SkillBranchSpec[]) => void;
   onVictory?: (info: VictorySummaryInfo) => void;
   onBossAppear: (bossName: string, bossElement: ElementType, weakness: ElementType, traitHint: string) => void;
   onGameOver: (
@@ -266,6 +294,8 @@ interface TriTowerArrayInstance {
   sparkTimer: number;
 }
 
+const MAX_PROJ_HITS = 12;
+
 interface Projectile {
   alive: boolean;
   x: number;
@@ -281,7 +311,9 @@ interface Projectile {
   age: number;
   scale: number;
   color: THREE.Color;
-  hitSet: Set<number>;
+  /** Zero-GC fixed ring buffer replacing JS Set<number> */
+  hitIds: Int16Array;
+  hitIdCount: number;
   trajectory: TrajectoryBehavior;
   returning: boolean;
   triggers: SpellTrigger[];
@@ -291,6 +323,18 @@ interface Projectile {
   frostInfused: boolean;
   steamBurstDone: boolean;
   ribbonId: number;
+  /** Track S: 0-GC seek_chain 3-stage kinematics & ICD/gauge metadata */
+  hoverTimer: number;
+  hoverAngle: number;
+  hoverRadius: number;
+  hoverHeight: number;
+  targetIdx: number;
+  reseekCount: number;
+  bossLoopCount: number;
+  bossOrbitTimer: number;
+  icdGroup: IcdGroup;
+  gaugeUnits: number;
+  isRingBurst: boolean;
 }
 
 interface DebrisShard {
@@ -313,6 +357,7 @@ interface DebrisShard {
 
 interface XpGem {
   alive: boolean;
+  kind: 'xp' | 'orb' | 'seed';
   x: number;
   y: number;
   z: number;
@@ -375,19 +420,6 @@ interface CorpseBomb {
   depth: number;
 }
 
-interface DeferredCausalEvent {
-  reactionId: FieldReactionId;
-  cx: number;
-  cz: number;
-  radius: number;
-  affectedCells: number;
-  damage: number;
-  element: ElementType;
-  arcPointCount: number;
-  arcPoints: { x: number; z: number }[];
-}
-
-const MAX_DEFERRED_CAUSAL = 24;
 const REACTION_BY_ID = new Map<string, ElementalReactionSpec>(
   ELEMENTAL_REACTIONS.map((spec) => [spec.id, spec])
 );
@@ -414,9 +446,19 @@ interface FloatingPop {
   vy: number;
   tier: 'normal' | 'reaction' | 'synergy' | 'boss_counter';
   createdAt: number;
+  cachedWidth: number;
   numValue?: number;
   reactionKey?: string;
   reactionCount?: number;
+}
+
+interface ProjectedPop {
+  pop: FloatingPop;
+  sx: number;
+  sy: number;
+  alpha: number;
+  elastic: number;
+  fontSize: number;
 }
 
 const MAX_MINIONS = 600;
@@ -432,6 +474,185 @@ function distPointToSegment(px: number, pz: number, ax: number, az: number, bx: 
   if (lenSq < 0.001) return Math.hypot(px - ax, pz - az);
   const t = Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / lenSq));
   return Math.hypot(px - (ax + t * abx), pz - (az + t * abz));
+}
+
+function projectileHasHit(p: Projectile, id: number): boolean {
+  const n = p.hitIdCount;
+  const arr = p.hitIds;
+  for (let i = 0; i < n; i++) {
+    if (arr[i] === id) return true;
+  }
+  return false;
+}
+
+function projectileMarkHit(p: Projectile, id: number): void {
+  if (p.hitIdCount < MAX_PROJ_HITS) {
+    p.hitIds[p.hitIdCount++] = id;
+  } else {
+    p.hitIds[p.hitIdCount - 1] = id;
+  }
+}
+
+function projectileRemoveHit(p: Projectile, id: number): void {
+  for (let i = p.hitIdCount - 1; i >= 0; i--) {
+    if (p.hitIds[i] === id) {
+      p.hitIdCount--;
+      p.hitIds[i] = p.hitIds[p.hitIdCount];
+    }
+  }
+}
+
+function reactionIdToRuleBit(reactionId: string): number {
+  switch (reactionId) {
+    case 'superconduct_shatter':
+      return CAUSAL_RULE_BITS.SUPERCONDUCT;
+    case 'ice_shatter':
+      return CAUSAL_RULE_BITS.ICE_SHATTER;
+    case 'vaporize_melt':
+      return CAUSAL_RULE_BITS.VAPORIZE;
+    case 'thunder_overload':
+      return CAUSAL_RULE_BITS.OVERLOAD;
+    case 'magma_quake':
+      return CAUSAL_RULE_BITS.MAGMA_QUAKE;
+    case 'plague_detonate':
+      return CAUSAL_RULE_BITS.PLAGUE_DETONATE;
+    case 'wood_water_bloom':
+      return CAUSAL_RULE_BITS.WOOD_WATER_BLOOM;
+    default:
+      return 0;
+  }
+}
+
+const XP_COLOR_NORMAL = new THREE.Color(0x5ce1e6);
+const XP_COLOR_ORB = new THREE.Color(0xfde047);
+const XP_COLOR_SEED = new THREE.Color(0x4ade80);
+
+function writeMatrixY(
+  arr: Float32Array | ArrayLike<number>,
+  slot: number,
+  x: number,
+  y: number,
+  z: number,
+  rotY: number,
+  sx: number,
+  sy: number,
+  sz: number
+): void {
+  const out = arr as Float32Array;
+  const o = slot << 4;
+  const c = Math.cos(rotY);
+  const s = Math.sin(rotY);
+  out[o] = c * sx;
+  out[o + 1] = 0;
+  out[o + 2] = -s * sx;
+  out[o + 3] = 0;
+  out[o + 4] = 0;
+  out[o + 5] = sy;
+  out[o + 6] = 0;
+  out[o + 7] = 0;
+  out[o + 8] = s * sz;
+  out[o + 9] = 0;
+  out[o + 10] = c * sz;
+  out[o + 11] = 0;
+  out[o + 12] = x;
+  out[o + 13] = y;
+  out[o + 14] = z;
+  out[o + 15] = 1;
+}
+
+function writeMatrixZ(
+  arr: Float32Array | ArrayLike<number>,
+  slot: number,
+  x: number,
+  y: number,
+  z: number,
+  rotZ: number,
+  sx: number,
+  sy: number,
+  sz: number
+): void {
+  const out = arr as Float32Array;
+  const o = slot << 4;
+  const c = Math.cos(rotZ);
+  const s = Math.sin(rotZ);
+  out[o] = c * sx;
+  out[o + 1] = s * sx;
+  out[o + 2] = 0;
+  out[o + 3] = 0;
+  out[o + 4] = -s * sy;
+  out[o + 5] = c * sy;
+  out[o + 6] = 0;
+  out[o + 7] = 0;
+  out[o + 8] = 0;
+  out[o + 9] = 0;
+  out[o + 10] = sz;
+  out[o + 11] = 0;
+  out[o + 12] = x;
+  out[o + 13] = y;
+  out[o + 14] = z;
+  out[o + 15] = 1;
+}
+
+function writeMatrixScaleOnly(
+  arr: Float32Array | ArrayLike<number>,
+  slot: number,
+  x: number,
+  y: number,
+  z: number,
+  s: number
+): void {
+  const out = arr as Float32Array;
+  const o = slot << 4;
+  out[o] = s;
+  out[o + 1] = 0;
+  out[o + 2] = 0;
+  out[o + 3] = 0;
+  out[o + 4] = 0;
+  out[o + 5] = s;
+  out[o + 6] = 0;
+  out[o + 7] = 0;
+  out[o + 8] = 0;
+  out[o + 9] = 0;
+  out[o + 10] = s;
+  out[o + 11] = 0;
+  out[o + 12] = x;
+  out[o + 13] = y;
+  out[o + 14] = z;
+  out[o + 15] = 1;
+}
+
+function writeMatrixXY(
+  arr: Float32Array | ArrayLike<number>,
+  slot: number,
+  x: number,
+  y: number,
+  z: number,
+  rx: number,
+  ry: number,
+  s: number
+): void {
+  const out = arr as Float32Array;
+  const o = slot << 4;
+  const cx = Math.cos(rx);
+  const sx = Math.sin(rx);
+  const cy = Math.cos(ry);
+  const sy = Math.sin(ry);
+  out[o] = cy * s;
+  out[o + 1] = sx * sy * s;
+  out[o + 2] = -cx * sy * s;
+  out[o + 3] = 0;
+  out[o + 4] = 0;
+  out[o + 5] = cx * s;
+  out[o + 6] = sx * s;
+  out[o + 7] = 0;
+  out[o + 8] = sy * s;
+  out[o + 9] = -sx * cy * s;
+  out[o + 10] = cx * cy * s;
+  out[o + 11] = 0;
+  out[o + 12] = x;
+  out[o + 13] = y;
+  out[o + 14] = z;
+  out[o + 15] = 1;
 }
 
 export class Xianxia3DEngine {
@@ -467,16 +688,29 @@ export class Xianxia3DEngine {
   private xpMesh: THREE.InstancedMesh;
   private projMesh: THREE.InstancedMesh;
   private glowBursts: GlowBurstSystem;
-  private slashArcs: SlashArcSystem;
-  private flipbookExplosions: FlipbookExplosionSystem;
+  private slashArcs: InstancedSlashArcPool;
+  private flipbookExplosions: InstancedFlipbookExplosionPool;
   private swordRibbons: SwordRibbonSystem;
-  private castSeals: CastSealSystem;
+  private castSeals: InstancedCastSealPool;
+  private dashGhosts: DashGhostInstancedPool;
   private beamPool: DynamicBeamPool;
   private shockwavePool: InstancedShockwavePool;
   private elementalField = new ElementalFieldEngine();
+  private vfxBudget = new VfxBudgetDirector();
+  private icdTracker = new ElementalIcdTracker();
+  private causalScheduler = new CausalScheduler();
   private fieldGroundMesh: THREE.Mesh;
   private fieldGroundMat: THREE.ShaderMaterial;
   private heroDomainSparkTimer = 0;
+
+  // Compact packing previous active counts (skip GPU buffer upload when idle!)
+  private prevMinionCount = -1;
+  private prevIceCount = -1;
+  private prevDebrisCount = -1;
+  private prevXpCount = -1;
+  private prevProjCount = -1;
+  private readonly hudNormalItems: ProjectedPop[] = [];
+  private readonly hudPillItems: ProjectedPop[] = [];
 
   private minions: Minion[] = [];
   private minionGrid = new MinionSpatialGrid(MAX_MINIONS, 3.5, -24, 34, -16, 16);
@@ -485,28 +719,13 @@ export class Xianxia3DEngine {
   private projectiles: Projectile[] = [];
   private areaEffects: ActiveAreaEffect[] = [];
   private corpseBombs: CorpseBomb[] = [];
-  private deferredCausalPool: DeferredCausalEvent[] = Array.from({ length: MAX_DEFERRED_CAUSAL }, () => ({
-    reactionId: 'superconduct_shatter',
-    cx: 0,
-    cz: 0,
-    radius: 4,
-    affectedCells: 0,
-    damage: 0,
-    element: 'thunder',
-    arcPointCount: 0,
-    arcPoints: Array.from({ length: 6 }, () => ({ x: 0, z: 0 })),
-  }));
-  private deferredCausalHead = 0;
-  private deferredCausalCount = 0;
   private telegraphs: BossTelegraph[] = [];
   private fieldEvents: ActiveFieldEvent[] = [];
   private towers: ActiveTower[] = [];
   private towerLinks: TowerLaserLink[] = [];
   private triTowerArrays: TriTowerArrayInstance[] = [];
   private pops: FloatingPop[] = [];
-  private dashGhosts: { mesh: THREE.Mesh; life: number }[] = [];
 
-  private dummy = new THREE.Object3D();
   private projVec = new THREE.Vector3();
 
   // Hero & Sanctuary State
@@ -574,6 +793,24 @@ export class Xianxia3DEngine {
   private omniscientElement: ElementType | null = null;
   private fusionSuperconductTimer = 0;
   private bossGateShieldGrace = 0;
+  // Track S 「万剑归宗」 & Track P Dual-Elemental Resonance state
+  private myriadEchoEnabled = false;
+  private myriadVolleyIndex = 0;
+  private readonly myriadTargetScratch = new Int16Array(32);
+  private myriadAssignedCursor = 0;
+  private myriadAssignedTotal = 0;
+  private dualResonances: DualResonanceInfo[] = [];
+  private readonly dualResonanceBonuses: DualResonanceBonuses = {
+    critBonus: 0,
+    armorPenBonus: 0,
+    damageMult: 1,
+    burnDurationBonus: 0,
+    frozenCritDmgBonus: 0,
+    iceSlowBonus: 0,
+    reactionExtraOrbs: 0,
+    reactionCdRefundSec: 0,
+    ultChargeMult: 1,
+  };
 
   // Equipped Spells & Towers
   private spellSlots: EquippedSpellSlot[] = [];
@@ -746,42 +983,45 @@ export class Xianxia3DEngine {
     this.minionShadowMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.scene.add(this.minionShadowMesh);
 
-    // Crystalline Hexagonal Fresnel Ice Cages for Frozen Minions
-    const iceBoxGeo = new THREE.OctahedronGeometry(0.86, 1);
-    this.minionIceMat = createFresnelShieldShaderMaterial(0x7ef9ff);
+    // Lightweight 8-face Minion Ice Cages (-90% vertices, 0 heavy SDF loops -> 60 FPS on mobile!)
+    const iceBoxGeo = createFastMinionIceGeometry();
+    this.minionIceMat = createFastMinionIceMaterial(0x7ef9ff);
     this.minionIceMat.uniforms.uOpacity.value = 0.78;
     this.minionIceMesh = new THREE.InstancedMesh(iceBoxGeo, this.minionIceMat, MAX_MINIONS);
     this.minionIceMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.minionIceMesh.count = 0;
     this.scene.add(this.minionIceMesh);
 
     const debrisGeo = new THREE.TetrahedronGeometry(0.24, 0);
     const debrisMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     this.debrisMesh = new THREE.InstancedMesh(debrisGeo, debrisMat, MAX_DEBRIS);
     this.debrisMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.debrisMesh.count = 0;
     this.scene.add(this.debrisMesh);
 
-    const xpGeo = new THREE.OctahedronGeometry(0.24, 0);
-    const xpMat = new THREE.MeshBasicMaterial({ color: 0x5ce1e6 });
+    const xpGeo = new THREE.OctahedronGeometry(0.26, 0);
+    const xpMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     this.xpMesh = new THREE.InstancedMesh(xpGeo, xpMat, MAX_XP);
     this.xpMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.xpMesh.count = 0;
     this.scene.add(this.xpMesh);
 
     const projGeo = createFlyingSwordGeometry();
     const projMat = new THREE.MeshBasicMaterial({ color: 0xffffff, vertexColors: true });
     this.projMesh = new THREE.InstancedMesh(projGeo, projMat, MAX_PROJECTILES);
     this.projMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.projMesh.count = 0;
     this.scene.add(this.projMesh);
 
     this.glowBursts = new GlowBurstSystem(this.dpr);
     this.scene.add(this.glowBursts.points);
-    this.slashArcs = new SlashArcSystem();
-    this.scene.add(this.slashArcs.group);
-    this.flipbookExplosions = new FlipbookExplosionSystem();
-    this.scene.add(this.flipbookExplosions.group);
+    // Single-DC Instanced VFX Pools (66 DC -> 4 DC!)
+    this.slashArcs = new InstancedSlashArcPool(this.scene, 28);
+    this.flipbookExplosions = new InstancedFlipbookExplosionPool(this.scene, 26);
     this.swordRibbons = new SwordRibbonSystem();
     this.scene.add(this.swordRibbons.mesh);
-    this.castSeals = new CastSealSystem(12);
-    this.scene.add(this.castSeals.group);
+    this.castSeals = new InstancedCastSealPool(this.scene, 12);
+    this.dashGhosts = new DashGhostInstancedPool(this.scene, 16);
     this.beamPool = new DynamicBeamPool();
     this.scene.add(this.beamPool.mesh);
     this.shockwavePool = new InstancedShockwavePool();
@@ -890,6 +1130,7 @@ export class Xianxia3DEngine {
 
     this.xpGems = Array.from({ length: MAX_XP }, () => ({
       alive: false,
+      kind: 'xp' as const,
       x: 0,
       y: 0,
       z: 0,
@@ -916,7 +1157,8 @@ export class Xianxia3DEngine {
       age: 0,
       scale: 1,
       color: new THREE.Color(0xffdf6b),
-      hitSet: new Set<number>(),
+      hitIds: new Int16Array(MAX_PROJ_HITS),
+      hitIdCount: 0,
       trajectory: 'straight',
       returning: false,
       triggers: [],
@@ -926,6 +1168,17 @@ export class Xianxia3DEngine {
       frostInfused: false,
       steamBurstDone: false,
       ribbonId: -1,
+      hoverTimer: 0,
+      hoverAngle: 0,
+      hoverRadius: 2.5,
+      hoverHeight: 2.0,
+      targetIdx: NO_TARGET_IDX,
+      reseekCount: 0,
+      bossLoopCount: 0,
+      bossOrbitTimer: 0,
+      icdGroup: 'standard_3hit',
+      gaugeUnits: WEAK_GAUGE_UNITS,
+      isRingBurst: false,
     }));
   }
 
@@ -1027,6 +1280,18 @@ export class Xianxia3DEngine {
     this.omniscientElementLeft = 0;
     this.omniscientElement = null;
     this.fusionSuperconductTimer = 0;
+    this.myriadEchoEnabled = false;
+    this.myriadVolleyIndex = 0;
+    this.myriadAssignedCursor = 0;
+    this.myriadAssignedTotal = 0;
+    this.vfxBudget.reset(this.qualityPreset);
+    this.icdTracker.reset();
+    this.causalScheduler.clear();
+    this.prevMinionCount = -1;
+    this.prevIceCount = -1;
+    this.prevDebrisCount = -1;
+    this.prevXpCount = -1;
+    this.prevProjCount = -1;
     this.towerSealed = false;
     this.activeOaths = [];
     this.oathTags = [];
@@ -1065,8 +1330,6 @@ export class Xianxia3DEngine {
     this.reactionDamageMult = mb.reactionDamageMult;
     this.realmCdMult = mb.cooldownMult;
     this.towerAssistCooldown = 0;
-    this.deferredCausalHead = 0;
-    this.deferredCausalCount = 0;
     this.elementalField.clear();
 
     compendium.recordSpellUnlock('sword');
@@ -1087,6 +1350,7 @@ export class Xianxia3DEngine {
     if (this.customSpell) {
       this.spellSlots.push(this.makeSlot('custom', this.cloneSpec(this.customSpell), 0.4, true));
     }
+    this.recomputeDualResonances();
 
     this.paused = false;
     this.ended = false;
@@ -1146,8 +1410,6 @@ export class Xianxia3DEngine {
       }
     }
     this.areaEffects = [];
-    this.deferredCausalHead = 0;
-    this.deferredCausalCount = 0;
     for (const tg of this.telegraphs) {
       this.scene.remove(tg.outerRing);
       this.scene.remove(tg.fillDisc);
@@ -1163,11 +1425,7 @@ export class Xianxia3DEngine {
     for (const tw of this.towers) this.scene.remove(tw.visual.root);
     this.towers = [];
     this.clearTowerLinks();
-    for (const dg of this.dashGhosts) {
-      this.scene.remove(dg.mesh);
-      disposeVfxObject(dg.mesh);
-    }
-    this.dashGhosts = [];
+    this.dashGhosts.clear();
     this.glowBursts.clear();
     this.slashArcs.clear();
     this.flipbookExplosions.clear();
@@ -1176,6 +1434,7 @@ export class Xianxia3DEngine {
     this.beamPool.clear();
     this.shockwavePool.clear();
     this.elementalField.clear();
+    this.causalScheduler.clear();
   }
 
   private clearTowerLinks(): void {
@@ -1282,6 +1541,8 @@ export class Xianxia3DEngine {
     if (this.qualityPreset === preset) return;
     this.qualityPreset = preset;
     platform.setStorage('wanfa_quality_preset', preset);
+    this.vfxBudget.relaxEmergencyGuard();
+    this.vfxBudget.sample(0, 0.016, preset);
     this.applyQualitySettings(true);
     this.resize();
     this.pushHud();
@@ -1420,6 +1681,7 @@ export class Xianxia3DEngine {
     if (!this.ended && !this.onTitleScreen) {
       this.castSlot(newSlot);
     }
+    this.recomputeDualResonances();
     this.pushHud();
   }
 
@@ -1462,6 +1724,7 @@ export class Xianxia3DEngine {
       spell_rank: evolved.rank ?? '创世大道',
       action: 'devour',
     });
+    this.recomputeDualResonances();
     this.pushHud();
     return evolved;
   }
@@ -1497,6 +1760,7 @@ export class Xianxia3DEngine {
       spell_rank: core.rank,
       action: 'soul_core',
     });
+    this.recomputeDualResonances();
     this.pushHud();
     return core;
   }
@@ -1541,6 +1805,9 @@ export class Xianxia3DEngine {
       return;
     }
     slot.branch = branchId;
+    if (branchId === 'sword_myriad') {
+      slot.spec.trajectory = 'seek_chain';
+    }
     slot.maxCooldown = computeScaledCooldown(
       slot.spec,
       slot.level,
@@ -1574,7 +1841,7 @@ export class Xianxia3DEngine {
 
   private addUltimateChargeInternal(delta: number): void {
     if (this.ultimateActiveLeft > 0) return;
-    const mult = this.oathLastStand ? 1.6 : 1.0;
+    const mult = (this.oathLastStand ? 1.6 : 1.0) * this.dualResonanceBonuses.ultChargeMult;
     const prev = this.ultimateCharge;
     this.ultimateCharge = Math.min(100, this.ultimateCharge + delta * mult);
     if (prev < 100 && this.ultimateCharge >= 100) {
@@ -2015,6 +2282,9 @@ export class Xianxia3DEngine {
       grantTranscensionAffix: (affix) => {
         this.applyTranscensionAffixInternal(affix);
       },
+      enableMyriadEcho: () => {
+        this.myriadEchoEnabled = true;
+      },
       unlockSlot: (slotKey) => {
         const slot = this.spellSlots.find((s) => s.slotKey === slotKey);
         if (slot && !slot.unlocked) {
@@ -2029,6 +2299,7 @@ export class Xianxia3DEngine {
             slot.ascendStacks ?? 0
           );
           compendium.recordSpellUnlock(slotKey);
+          this.recomputeDualResonances();
           this.addPop(
             this.heroX,
             3.5,
@@ -2068,6 +2339,7 @@ export class Xianxia3DEngine {
         this.selectedTowerKind = kind;
         if (!this.unlockedTowers.includes(kind)) {
           this.unlockedTowers.push(kind);
+          this.recomputeDualResonances();
         }
       },
       healSanctuaryAndHero: (amount) => {
@@ -2235,12 +2507,48 @@ export class Xianxia3DEngine {
     this.recomputeAllSlotCooldowns();
   }
 
+  private recomputeDualResonances(): void {
+    const unlockedEls: ElementType[] = [];
+    const customEls: ElementType[] = [];
+    for (const slot of this.spellSlots) {
+      if (!slot.unlocked) continue;
+      if (slot.slotKey === 'custom') {
+        customEls.push(slot.spec.primary);
+        if (slot.spec.secondary !== slot.spec.primary) {
+          customEls.push(slot.spec.secondary);
+        }
+      } else {
+        unlockedEls.push(slot.spec.primary);
+      }
+      if (slot.infusedCore) {
+        customEls.push(slot.infusedCore.element);
+      }
+    }
+    for (const twKind of this.unlockedTowers) {
+      unlockedEls.push(TOWER_CATALOG[twKind].element);
+    }
+    const prevCount = this.dualResonances.length;
+    this.dualResonances = detectDualElementResonances(unlockedEls, customEls);
+    computeDualResonanceBonuses(this.dualResonances, this.dualResonanceBonuses);
+    if (this.dualResonances.length > prevCount && !this.onTitleScreen && !this.ended) {
+      const newest = this.dualResonances[this.dualResonances.length - 1];
+      this.addPop(this.heroX, 3.8, this.heroZ, `${newest.icon} ${newest.name}激活!`, '#fde047', 1.24, 'synergy');
+    }
+  }
+
   private getEffectiveDamageMult(): number {
     const dashMult = this.perfectDashBuffLeft > 0 ? 1.3 : 1.0;
     const ultMult = this.ultimateActiveLeft > 0 ? 1.4 : 1.0;
     const gateRatio = Math.max(0, Math.min(1, this.gateHp / Math.max(1, this.gateMaxHp)));
     const lastStandMult = this.oathLastStand ? 1 + (1 - gateRatio) * 1.2 : 1.0;
-    return this.globalDamageMult * this.getCausalDamageMult() * dashMult * ultMult * lastStandMult;
+    return (
+      this.globalDamageMult *
+      this.getCausalDamageMult() *
+      dashMult *
+      ultMult *
+      lastStandMult *
+      this.dualResonanceBonuses.damageMult
+    );
   }
 
   private syncOrbitSwords(): void {
@@ -2569,6 +2877,9 @@ export class Xianxia3DEngine {
     const dmg = Math.round((spec.baseDamage + this.level * 7) * this.getEffectiveDamageMult());
     const el: ElementType = bonusElement ?? spec.element;
     const baseAng = Math.atan2(targetZ - tw.z, targetX - tw.x);
+    const swordSlot = this.spellSlots.find((s) => s.slotKey === 'sword');
+    const inheritSeekChain =
+      bonusElement === 'metal' && swordSlot?.branch === 'sword_myriad' && this.activeFusions.has('fusion_tower_sword');
     this.spawnCausalTether(tw.x, 2.7, tw.z, targetX, 1.0, targetZ, ELEMENT_META[el].colorHex, 1.3, 0.26);
     for (let k = -1; k <= 1; k++) {
       const ang = baseAng + k * 0.16;
@@ -2579,11 +2890,13 @@ export class Xianxia3DEngine {
         vz: Math.sin(ang) * 33,
         damage: dmg,
         element: el,
-        pierce: 4,
+        pierce: inheritSeekChain ? 5 : 4,
         scale: 1.08,
-        colorHex: ELEMENT_META[el].colorHex,
-        trajectory: 'homing',
+        colorHex: inheritSeekChain ? 0x67e8f9 : ELEMENT_META[el].colorHex,
+        trajectory: inheritSeekChain ? 'seek_chain' : 'homing',
         isChild: true,
+        icdGroup: 'standard_3hit',
+        gaugeUnits: WEAK_GAUGE_UNITS,
       });
     }
   }
@@ -2604,10 +2917,82 @@ export class Xianxia3DEngine {
       ascendStacks: slot?.ascendStacks ?? 0,
       activeFusions: [...this.activeFusions],
       omniscientElement: this.omniscientElementLeft > 0 ? this.omniscientElement : null,
+      myriadVolleyIndex: this.myriadVolleyIndex,
       findNearestEnemy: (x, z, range) => this.findNearestEnemy(x, z, range),
       findDensestCluster: () => this.findDensestCluster(),
       getBossPosition: () => (this.boss && this.boss.alive ? { x: this.boss.x, z: this.boss.z } : null),
       spawnProjectile: (opts) => this.spawnProjectile(opts),
+      onMyriadVolleyHalo: (opts) => {
+        // Upright 4.8m/5.8m cyan-gold Bagua Sword Halo behind hero (0 extra DC via InstancedCastSealPool!)
+        this.castSeals.spawnVerticalHalo(
+          this.heroX - 0.85,
+          2.2,
+          this.heroZ,
+          Math.PI * 0.5,
+          opts.radius,
+          opts.colorHex,
+          opts.isGrandBurst ? 0.56 : 0.45
+        );
+        if (opts.isGrandBurst) {
+          this.addPop(this.heroX, 3.8, this.heroZ, '✨ 万剑归宗 · 诛仙剑海!', '#fde047', 1.32, 'synergy');
+        }
+        // Pre-assign anti-overkill targets into zero-GC scratch buffer for all swords in this volley
+        assignMyriadTargets(
+          this.heroX,
+          this.heroZ,
+          opts.swordCount,
+          this.minions,
+          this.boss,
+          this.myriadTargetScratch
+        );
+        this.myriadAssignedCursor = 0;
+        this.myriadAssignedTotal = Math.min(opts.swordCount, this.myriadTargetScratch.length);
+      },
+      spawnMyriadHoverSword: (opts) => {
+        const assignedTarget =
+          opts.targetIdx !== undefined
+            ? opts.targetIdx
+            : this.myriadAssignedCursor < this.myriadAssignedTotal
+              ? this.myriadTargetScratch[this.myriadAssignedCursor++]
+              : NO_TARGET_IDX;
+
+        const sx = this.heroX - Math.cos(opts.hoverAngle) * opts.hoverRadius;
+        const sz = this.heroZ + Math.sin(opts.hoverAngle) * opts.hoverRadius;
+
+        // Subtle pre-aim cyan-gold lock-on thread for Boss & Elites (0 extra DC via DynamicBeamPool!)
+        if (assignedTarget === BOSS_TARGET_IDX && this.boss && this.boss.alive && this.myriadAssignedCursor <= 3) {
+          this.beamPool.spawnTether(sx, opts.hoverHeight ?? 2.2, sz, this.boss.x, 1.8, this.boss.z, opts.colorHex, 1.1, 0.18, 0.18);
+          this.shockwavePool.spawn(this.boss.x, this.boss.z, 2.8, opts.colorHex, 0.24);
+        } else if (assignedTarget >= 0 && assignedTarget < MAX_MINIONS) {
+          const tm = this.minions[assignedTarget];
+          if (tm.alive && !tm.dying && tm.isElite && this.myriadAssignedCursor <= 4) {
+            this.beamPool.spawnTether(sx, opts.hoverHeight ?? 2.2, sz, tm.x, 1.2, tm.z, opts.colorHex, 0.9, 0.16, 0.16);
+          }
+        }
+
+        const outAng = opts.hoverAngle * 0.45;
+        this.spawnProjectile({
+          x: sx,
+          z: sz,
+          vx: Math.cos(outAng) * MYRIAD_SWORD_CONFIG.baseSpeed,
+          vz: Math.sin(outAng) * MYRIAD_SWORD_CONFIG.baseSpeed,
+          damage: opts.damage,
+          element: opts.element,
+          pierce: opts.pierce,
+          scale: opts.scale,
+          colorHex: opts.colorHex,
+          trajectory: 'seek_chain',
+          triggers: opts.triggers,
+          hoverTimer: opts.hoverDelay,
+          hoverAngle: opts.hoverAngle,
+          hoverRadius: opts.hoverRadius,
+          hoverHeight: opts.hoverHeight,
+          targetIdx: assignedTarget,
+          icdGroup: opts.icdGroup ?? 'standard_3hit',
+          gaugeUnits: opts.gaugeUnits ?? WEAK_GAUGE_UNITS,
+          isRingBurst: opts.isRingBurst,
+        });
+      },
       spawnFrostWave: (opts) => this.spawnFrostWaveEffect(opts),
       spawnIceDragon: (opts) => this.spawnIceDragonEffect(opts),
       spawnSwordDomain: (opts) => this.spawnSwordDomainEffect(opts),
@@ -2656,6 +3041,9 @@ export class Xianxia3DEngine {
 
   private castSlot(slot: EquippedSpellSlot, isEcho = false): void {
     if (!slot.unlocked) return;
+    if (slot.slotKey === 'sword' && !isEcho && slot.branch === 'sword_myriad') {
+      this.myriadVolleyIndex += 1;
+    }
     const ctx = this.buildCombatContext(slot);
     if (slot.spec.isCustom && !isEcho) {
       this.addPop(
@@ -2844,6 +3232,7 @@ export class Xianxia3DEngine {
     this.flipbookExplosions.dispose();
     this.swordRibbons.dispose();
     this.castSeals.dispose();
+    this.dashGhosts.dispose();
     this.beamPool.dispose();
     this.shockwavePool.dispose();
     this.elementalField.dispose();
@@ -2924,8 +3313,10 @@ export class Xianxia3DEngine {
   // ==================== SPAWNING ====================
 
   private spawnMinion(x?: number, z?: number, elite = false): void {
-    const slot = this.minions.find((m) => !m.alive);
-    if (!slot) return;
+    const slotIdx = this.minions.findIndex((m) => !m.alive);
+    if (slotIdx < 0) return;
+    const slot = this.minions[slotIdx];
+    this.icdTracker.clearEntity(slotIdx);
 
     const arch = pickWeightedArchetype();
     const stage = getStageSpec(this.currentStageId);
@@ -3053,12 +3444,21 @@ export class Xianxia3DEngine {
     triggers?: SpellTrigger[];
     isChild?: boolean;
     isMega?: boolean;
+    icdGroup?: IcdGroup;
+    gaugeUnits?: number;
+    hoverTimer?: number;
+    hoverAngle?: number;
+    hoverRadius?: number;
+    hoverHeight?: number;
+    targetIdx?: number;
+    isRingBurst?: boolean;
   }): void {
     const slot = this.projectiles.find((p) => !p.alive);
     if (!slot) return;
+    const traj = opts.trajectory ?? 'straight';
     slot.alive = true;
     slot.x = opts.x;
-    slot.y = opts.isMega ? 1.15 : 0.95;
+    slot.y = opts.hoverHeight ?? (opts.isMega ? 1.15 : 0.95);
     slot.z = opts.z;
     slot.vx = opts.vx;
     slot.vz = opts.vz;
@@ -3066,12 +3466,19 @@ export class Xianxia3DEngine {
     slot.damage = opts.damage;
     slot.element = opts.element;
     slot.pierceLeft = opts.pierce;
-    slot.life = opts.trajectory === 'boomerang' ? 2.1 : opts.isMega ? 1.95 : 1.7;
+    slot.life =
+      traj === 'seek_chain'
+        ? 2.6 + (opts.hoverTimer ?? 0)
+        : traj === 'boomerang'
+          ? 2.1
+          : opts.isMega
+            ? 1.95
+            : 1.7;
     slot.age = 0;
     slot.scale = opts.scale;
     slot.color.setHex(opts.colorHex);
-    slot.hitSet.clear();
-    slot.trajectory = opts.trajectory ?? 'straight';
+    slot.hitIdCount = 0;
+    slot.trajectory = traj;
     slot.returning = false;
     slot.triggers = opts.triggers ? [...opts.triggers] : [];
     slot.isChild = Boolean(opts.isChild);
@@ -3079,8 +3486,29 @@ export class Xianxia3DEngine {
     slot.fireInfused = false;
     slot.frostInfused = false;
     slot.steamBurstDone = false;
-    const ribbonW = opts.isMega ? 0.68 : (opts.isChild ? 0.16 : 0.24) * opts.scale;
-    slot.ribbonId = this.swordRibbons.startRibbon(opts.x, slot.y, opts.z, opts.colorHex, ribbonW);
+    slot.hoverTimer = opts.hoverTimer ?? 0;
+    slot.hoverAngle = opts.hoverAngle ?? 0;
+    slot.hoverRadius = opts.hoverRadius ?? MYRIAD_SWORD_CONFIG.hoverBaseRadius;
+    slot.hoverHeight = opts.hoverHeight ?? 2.0;
+    slot.targetIdx = opts.targetIdx ?? NO_TARGET_IDX;
+    slot.reseekCount = 0;
+    slot.bossLoopCount = 0;
+    slot.bossOrbitTimer = 0;
+    slot.icdGroup = opts.icdGroup ?? (opts.isMega ? 'zero_icd' : 'standard_3hit');
+    slot.gaugeUnits = opts.gaugeUnits ?? (opts.isMega ? STRONG_GAUGE_UNITS : WEAK_GAUGE_UNITS);
+    slot.isRingBurst = Boolean(opts.isRingBurst);
+
+    const allowRibbon = !slot.isChild || this.vfxBudget.getState().allowChildRibbons;
+    if (allowRibbon) {
+      const ribbonW = opts.isMega
+        ? 0.68
+        : traj === 'seek_chain'
+          ? 0.29 * opts.scale
+          : (opts.isChild ? 0.16 : 0.24) * opts.scale;
+      slot.ribbonId = this.swordRibbons.startRibbon(opts.x, slot.y, opts.z, opts.colorHex, ribbonW);
+    } else {
+      slot.ribbonId = -1;
+    }
   }
 
   /** 8-Segment Slithering 3D Ice Dragon that leaves a glowing conductive Frost Road! */
@@ -3695,146 +4123,234 @@ export class Xianxia3DEngine {
     damage: number,
     element: ElementType
   ): void {
-    if (this.deferredCausalCount >= MAX_DEFERRED_CAUSAL) return;
-    const slotIdx = (this.deferredCausalHead + this.deferredCausalCount) % MAX_DEFERRED_CAUSAL;
-    const ev = this.deferredCausalPool[slotIdx];
-    ev.reactionId = fieldRx.reactionId;
-    ev.cx = fieldRx.cx;
-    ev.cz = fieldRx.cz;
-    ev.radius = fieldRx.affectedRadius;
-    ev.affectedCells = fieldRx.affectedCells;
-    ev.damage = damage;
-    ev.element = element;
-    ev.arcPointCount = fieldRx.arcPointCount;
-    for (let k = 0; k < fieldRx.arcPointCount; k++) {
-      ev.arcPoints[k].x = fieldRx.arcPoints[k].x;
-      ev.arcPoints[k].z = fieldRx.arcPoints[k].z;
+    // Emit immediate visual conduction arc if BFS produced multi-point arc path
+    if (fieldRx.arcPointCount >= 2) {
+      const spec = REACTION_BY_ID.get(fieldRx.reactionId);
+      if (spec) {
+        this.beamPool.spawnFlatArcChain(
+          fieldRx.arcPoints,
+          1.05,
+          spec.colorHex,
+          0.56,
+          0.34,
+          fieldRx.arcPointCount
+        );
+      }
     }
-    this.deferredCausalCount++;
+    // Route into 64-slot zero-GC CausalScheduler (288-cell Spatial Bucket Coalescing + 2-4 hop chain!)
+    this.causalScheduler.enqueue({
+      phase: fieldRx.reactionId === 'wood_water_bloom' ? 1 : 2,
+      ruleBit: reactionIdToRuleBit(fieldRx.reactionId),
+      ruleId: fieldRx.reactionId,
+      element,
+      x: fieldRx.cx,
+      z: fieldRx.cz,
+      baseDamage: damage,
+      radius: fieldRx.affectedRadius,
+      extraParam: fieldRx.affectedCells,
+    });
   }
 
-  /** Settles at most 6 spatially-aggregated elemental field reactions per frame (smooth P99 frame pacing!). */
+  /** Settles queued CausalScheduler events within VfxBudgetDirector's per-frame cap (multi-hop + coalesced!). */
   private flushDeferredCausalQueue(): void {
-    let processed = 0;
-    while (this.deferredCausalCount > 0 && processed < 6) {
-      const ev = this.deferredCausalPool[this.deferredCausalHead];
-      this.deferredCausalHead = (this.deferredCausalHead + 1) % MAX_DEFERRED_CAUSAL;
-      this.deferredCausalCount--;
-      processed++;
-
-      const spec = REACTION_BY_ID.get(ev.reactionId);
-      if (!spec) continue;
-
-      const rxDmg = Math.round(
-        ev.damage * spec.damageMultiplier * this.reactionDamageMult * this.getCausalDamageMult()
-      );
-      const splashDmg = Math.round(rxDmg * spec.aoeDamageRatio);
-
-      // ONE aggregated high-impact VFX for the entire field region (zero per-minion VFX storms!)
-      this.shockwavePool.spawn(ev.cx, ev.cz, Math.min(9.5, ev.radius * 0.92), spec.colorHex, 0.42);
-      this.flipbookExplosions.spawnExplosion(
-        ev.cx,
-        1.15,
-        ev.cz,
-        Math.min(6.4, ev.radius * 0.85),
-        spec.colorHex,
-        0.4
-      );
-      this.glowBursts.emitBurst(ev.cx, 0.95, ev.cz, spec.colorHex, 9, {
-        speedMin: 4,
-        speedMax: 12,
-        sizeMin: 0.7,
-        sizeMax: 1.35,
-      });
-
-      if (ev.arcPointCount >= 2) {
-        this.beamPool.spawnFlatArcChain(ev.arcPoints, 1.05, spec.colorHex, 0.56, 0.34, ev.arcPointCount);
-      }
-
-      if (ev.reactionId === 'thunder_overload') {
-        this.beamPool.spawnSkyBolt(ev.cx, ev.cz, 0xe879f9, 0.34);
-      } else if (ev.reactionId === 'magma_quake') {
-        this.spawnImpactDecal(ev.cx, ev.cz, Math.min(5.6, ev.radius * 0.85), 0xf97316);
-        this.triggerShake(0.18, 0.4);
-      }
-
-      let hitCount = 0;
-      const instakillChance = this.appliedMetaBonuses.causalInstakillChance;
-      let instakillPopped = false;
-      this.minionGrid.queryRadius(ev.cx, ev.cz, ev.radius, (j) => {
-        const other = this.minions[j];
-        if (!other.alive || other.dying) return;
-        if (Math.hypot(other.x - ev.cx, other.z - ev.cz) <= ev.radius) {
-          if (spec.applyStatus === 'fragile') other.fragileTimer = Math.max(other.fragileTimer, 5.2);
-          else if (spec.applyStatus === 'conductive') other.conductiveTimer = Math.max(other.conductiveTimer, 4.5);
-          // Rune Affix 「天道斩杀」: causal reaction has a chance to instantly obliterate non-elite minions!
-          const doInstakill = !other.isElite && instakillChance > 0 && Math.random() < instakillChance;
-          const appliedDmg = doInstakill ? Math.max(splashDmg, other.hp + 999) : splashDmg;
-          if (doInstakill && !instakillPopped) {
-            instakillPopped = true;
-            this.addPop(other.x, 2.6, other.z, '☠️ 天道斩杀!', '#f472b6', 1.15, 'reaction');
-          }
-          this.damageMinion(
-            j,
-            appliedDmg,
-            ev.element,
-            spec.knockback * 0.65,
-            spec.launchY * 0.65,
-            [],
-            false,
-            0,
-            false
-          );
-          hitCount++;
+    const budget = this.vfxBudget.getState();
+    const pScale = budget.particleScale;
+    this.causalScheduler.settleFrame(
+      {
+        phase1Cap: 4,
+        phase2Cap: budget.causalPerFrameCap,
+        phase3Cap: 5,
+      },
+      (ev: Readonly<CausalEventSlot>, coalescedDmg: number, coalescedRadius: number) => {
+        if (ev.ruleId === 'wood_water_bloom') {
+          this.spawnBloomSeed(ev.x, ev.z);
+          compendium.recordCausal('wood_water_bloom');
+          this.recordCausalTrigger('elemental_reaction', '青木灵丹', '🌱', '#4ade80', ev.x, ev.z, true);
+          return;
         }
-      });
 
-      if (this.boss && this.boss.alive && Math.hypot(this.boss.x - ev.cx, this.boss.z - ev.cz) <= ev.radius + 2.6) {
-        this.damageBoss(Math.round(splashDmg * 1.2), ev.element);
-      }
+        const spec = REACTION_BY_ID.get(ev.ruleId);
+        if (!spec) return;
 
-      // Lv.4 Lightning Imprint 「引雷共鸣」: elemental reactions trigger nearest Spirit Tower instant volley!
-      if (this.getSlotLevel('lightning') >= 4 && this.towers.length > 0 && this.lv4LightningVolleyCd <= 0) {
-        this.lv4LightningVolleyCd = 0.8;
-        let nearestTw = this.towers[0];
-        let bestD = Infinity;
-        for (const tw of this.towers) {
-          const d = Math.hypot(tw.x - ev.cx, tw.z - ev.cz);
-          if (d < bestD) {
-            bestD = d;
-            nearestTw = tw;
-          }
-        }
-        this.fireTowerInstantVolley(nearestTw, ev.cx, ev.cz);
-      }
+        // 3-Track Reaction Damage (Amplifying vs Transformative vs Seed Bloom)
+        const track = spec.track ?? 'amplifying';
+        const rxDmg = computeTrackReactionDamage({
+          track,
+          rawHitDamage: coalescedDmg,
+          reactionMult: spec.damageMultiplier,
+          realmLevel: this.level,
+          causalCombo: this.causalCombo,
+          sectReactionMult: this.reactionDamageMult,
+        });
+        const splashDmg = Math.round(rxDmg * spec.aoeDamageRatio);
 
-      if (ev.reactionId === 'ice_shatter') sfx.playIceShatter(false);
-      else if (ev.reactionId === 'magma_quake') sfx.playHeavySlam();
-      else sfx.playThunder();
-
-      compendium.recordCausal(ev.reactionId);
-      if (ev.reactionId === 'superconduct_shatter' && ev.affectedCells >= 4) {
-        this.recordCausalTrigger(
-          'frost_conduct',
-          `冰面导电 ×${Math.max(hitCount, ev.affectedCells)}`,
-          '❄️⚡',
-          '#38bdf8',
-          ev.cx,
-          ev.cz,
-          true
+        // ONE coalesced high-impact VFX for the entire region (0 per-minion VFX storms!)
+        this.shockwavePool.spawn(ev.x, ev.z, Math.min(9.8, coalescedRadius * 0.92), spec.colorHex, 0.42);
+        this.flipbookExplosions.spawnExplosion(
+          ev.x,
+          1.15,
+          ev.z,
+          Math.min(6.6, coalescedRadius * 0.85),
+          spec.colorHex,
+          0.4
         );
-      } else {
-        this.recordCausalTrigger('elemental_reaction', spec.name, spec.icon, spec.cssColor, ev.cx, ev.cz, true);
-      }
+        const burstCount = Math.max(2, Math.round(9 * pScale));
+        this.glowBursts.emitBurst(ev.x, 0.95, ev.z, spec.colorHex, burstCount, {
+          speedMin: 4,
+          speedMax: 12,
+          sizeMin: 0.7,
+          sizeMax: 1.35,
+        });
 
-      this.bus.emit('reaction:triggered', {
-        reactionId: spec.id,
-        name: spec.name,
-        x: ev.cx,
-        z: ev.cz,
-        damage: rxDmg,
-      });
-    }
+        if (ev.ruleId === 'thunder_overload') {
+          this.beamPool.spawnSkyBolt(ev.x, ev.z, 0xe879f9, 0.34);
+        } else if (ev.ruleId === 'magma_quake') {
+          this.spawnImpactDecal(ev.x, ev.z, Math.min(5.6, coalescedRadius * 0.85), 0xf97316);
+          this.triggerShake(0.18, 0.4);
+        }
+
+        let hitCount = 0;
+        const instakillChance = this.appliedMetaBonuses.causalInstakillChance;
+        let instakillPopped = false;
+        const radSq = coalescedRadius * coalescedRadius;
+        this.minionGrid.queryRadius(ev.x, ev.z, coalescedRadius, (j) => {
+          const other = this.minions[j];
+          if (!other.alive || other.dying) return;
+          const dx = other.x - ev.x;
+          const dz = other.z - ev.z;
+          if (dx * dx + dz * dz <= radSq) {
+            if (spec.applyStatus === 'fragile') other.fragileTimer = Math.max(other.fragileTimer, 5.2);
+            else if (spec.applyStatus === 'conductive') other.conductiveTimer = Math.max(other.conductiveTimer, 4.5);
+            const doInstakill = !other.isElite && instakillChance > 0 && Math.random() < instakillChance;
+            const appliedDmg = doInstakill ? Math.max(splashDmg, other.hp + 999) : splashDmg;
+            if (doInstakill && !instakillPopped) {
+              instakillPopped = true;
+              this.addPop(other.x, 2.6, other.z, '☠️ 天道斩杀!', '#f472b6', 1.15, 'reaction');
+            }
+            this.damageMinion(
+              j,
+              appliedDmg,
+              ev.element,
+              spec.knockback * 0.65,
+              spec.launchY * 0.65,
+              [],
+              false,
+              0,
+              false
+            );
+            hitCount++;
+          }
+        });
+
+        if (this.boss && this.boss.alive) {
+          const bdx = this.boss.x - ev.x;
+          const bdz = this.boss.z - ev.z;
+          const br = coalescedRadius + 2.6;
+          if (bdx * bdx + bdz * bdz <= br * br) {
+            this.damageBoss(
+              Math.round(splashDmg * 1.2),
+              ev.element,
+              0,
+              Math.max(STRONG_GAUGE_UNITS, (spec.bossShieldGaugeShred ?? 0.14) * 8),
+              true
+            );
+          }
+        }
+
+        // Reaction Energy Funneling: eject golden 「天道灵珠」 homing orbs (+双雷共鸣 bonus orbs & CD trim!)
+        const orbCount =
+          (ev.hop === 0 ? SEED_BLOOM_CONFIG.reactionOrbCount : 1) +
+          this.dualResonanceBonuses.reactionExtraOrbs;
+        this.spawnReactionOrbs(ev.x, ev.z, orbCount);
+        if (this.dualResonanceBonuses.reactionCdRefundSec > 0) {
+          for (const sl of this.spellSlots) {
+            if (sl.unlocked && sl.cooldownLeft > 0.25) {
+              sl.cooldownLeft = Math.max(0.25, sl.cooldownLeft - this.dualResonanceBonuses.reactionCdRefundSec);
+            }
+          }
+        }
+
+        // Multi-Hop Child Chain (2-4 hops with gamma=0.68 decay & visitedRuleMask cycle guard!)
+        if (ev.hop < 3) {
+          const hopEl: ElementType =
+            ev.ruleId === 'superconduct_shatter'
+              ? 'thunder'
+              : ev.ruleId === 'thunder_overload'
+                ? 'fire'
+                : ev.element;
+          const nextRx = this.elementalField.tryTriggerFieldReaction(ev.x, ev.z, hopEl, coalescedRadius * 0.9);
+          if (nextRx) {
+            this.causalScheduler.enqueueChildHop(ev, {
+              phase: nextRx.reactionId === 'wood_water_bloom' ? 1 : 2,
+              ruleBit: reactionIdToRuleBit(nextRx.reactionId),
+              ruleId: nextRx.reactionId,
+              element: hopEl,
+              x: nextRx.cx,
+              z: nextRx.cz,
+              baseDamage: Math.round(rxDmg * 0.72),
+              radius: nextRx.affectedRadius,
+              extraParam: nextRx.affectedCells,
+            });
+          }
+        }
+
+        // Detonate nearby 青木灵丹 Seeds if Thunder or Fire reaction erupts!
+        if (ev.element === 'thunder' || ev.element === 'fire') {
+          this.detonateBloomSeedsNear(ev.x, ev.z, ev.element, rxDmg);
+        }
+
+        // Lv.4 Lightning Imprint 「引雷共鸣」: elemental reactions trigger nearest Spirit Tower instant volley!
+        if (this.getSlotLevel('lightning') >= 4 && this.towers.length > 0 && this.lv4LightningVolleyCd <= 0) {
+          this.lv4LightningVolleyCd = 0.8;
+          let nearestTw = this.towers[0];
+          let bestDSq = Infinity;
+          for (const tw of this.towers) {
+            const dSq = (tw.x - ev.x) * (tw.x - ev.x) + (tw.z - ev.z) * (tw.z - ev.z);
+            if (dSq < bestDSq) {
+              bestDSq = dSq;
+              nearestTw = tw;
+            }
+          }
+          this.fireTowerInstantVolley(nearestTw, ev.x, ev.z);
+        }
+
+        if (ev.ruleId === 'ice_shatter') sfx.playIceShatter(false);
+        else if (ev.ruleId === 'magma_quake') sfx.playHeavySlam();
+        else sfx.playThunder();
+
+        compendium.recordCausal(ev.ruleId);
+        const coalescedTag = ev.hitCount > 1 ? ` 聚变×${ev.hitCount}` : ev.hop > 0 ? ` 连跳${ev.hop + 1}` : '';
+        if (ev.ruleId === 'superconduct_shatter' && ev.extraParam >= 4) {
+          this.recordCausalTrigger(
+            'frost_conduct',
+            `冰面导电 ×${Math.max(hitCount, ev.extraParam)}${coalescedTag}`,
+            '❄️⚡',
+            '#38bdf8',
+            ev.x,
+            ev.z,
+            true
+          );
+        } else {
+          this.recordCausalTrigger(
+            'elemental_reaction',
+            `${spec.name}${coalescedTag}`,
+            spec.icon,
+            spec.cssColor,
+            ev.x,
+            ev.z,
+            true
+          );
+        }
+
+        this.bus.emit('reaction:triggered', {
+          reactionId: spec.id,
+          name: spec.name,
+          x: ev.x,
+          z: ev.z,
+          damage: rxDmg,
+        });
+      }
+    );
   }
 
   private spawnDebrisBurst(x: number, y: number, z: number, colorHex: number, count: number): void {
@@ -3867,6 +4383,7 @@ export class Xianxia3DEngine {
     const g = this.xpGems.find((item) => !item.alive);
     if (!g) return;
     g.alive = true;
+    g.kind = 'xp';
     g.x = x;
     g.y = 0.45;
     g.z = z;
@@ -3877,6 +4394,138 @@ export class Xianxia3DEngine {
     g.value = value;
     g.life = 0;
     g.magnetized = false;
+  }
+
+  /** Reaction Energy Funneling (DOC-05 §6.5): golden homing 「天道灵珠」 reusing xpMesh (0 new DC!). */
+  private spawnReactionOrbs(x: number, z: number, count: number): void {
+    const capped = Math.min(4, Math.max(1, count));
+    let spawned = 0;
+    for (let i = 0; i < MAX_XP && spawned < capped; i++) {
+      const g = this.xpGems[i];
+      if (g.alive) continue;
+      g.alive = true;
+      g.kind = 'orb';
+      g.x = x + (Math.random() - 0.5) * 1.4;
+      g.y = 0.9;
+      g.z = z + (Math.random() - 0.5) * 1.4;
+      const ang = Math.random() * Math.PI * 2;
+      g.vx = Math.cos(ang) * 4.5;
+      g.vz = Math.sin(ang) * 4.5;
+      g.vy = 5.5;
+      g.value = 2;
+      g.life = 0;
+      g.magnetized = true;
+      spawned++;
+    }
+  }
+
+  /** Track 3 Seed Entity (DOC-05 §6.3): Water+Wood condenses a glowing 「青木灵丹」 (max 6, 0 new DC!). */
+  private spawnBloomSeed(x: number, z: number): void {
+    let activeSeeds = 0;
+    let freeSlot: XpGem | null = null;
+    for (let i = 0; i < MAX_XP; i++) {
+      const g = this.xpGems[i];
+      if (g.alive && g.kind === 'seed') {
+        activeSeeds++;
+      } else if (!g.alive && !freeSlot) {
+        freeSlot = g;
+      }
+    }
+    if (activeSeeds >= SEED_BLOOM_CONFIG.maxActiveSeeds || !freeSlot) return;
+    freeSlot.alive = true;
+    freeSlot.kind = 'seed';
+    freeSlot.x = Math.max(-15, Math.min(22, x));
+    freeSlot.y = 0.65;
+    freeSlot.z = Math.max(-10, Math.min(10, z));
+    freeSlot.vx = 0;
+    freeSlot.vz = 0;
+    freeSlot.vy = 0;
+    freeSlot.value = 0;
+    freeSlot.life = 0;
+    freeSlot.magnetized = false;
+    this.spawnShockwave(freeSlot.x, freeSlot.z, 2.4, 0x4ade80);
+  }
+
+  /** Detonates nearby 「青木灵丹」: Thunder -> 3 homing purple bolts (超绽放); Fire -> mega lotus blast (烈绽放)! */
+  private detonateBloomSeedsNear(x: number, z: number, triggerEl: 'thunder' | 'fire', baseDmg: number): void {
+    const checkRadSq = 5.8 * 5.8;
+    for (let i = 0; i < MAX_XP; i++) {
+      const g = this.xpGems[i];
+      if (!g.alive || g.kind !== 'seed') continue;
+      const dx = g.x - x;
+      const dz = g.z - z;
+      if (dx * dx + dz * dz > checkRadSq) continue;
+      g.alive = false;
+
+      if (triggerEl === 'thunder') {
+        // 仙侠版超绽放：3 枚强追踪紫霄灵雷爆弹！
+        const boltDmg = Math.round(
+          computeTrackReactionDamage({
+            track: 'seed_bloom',
+            rawHitDamage: baseDmg,
+            reactionMult: SEED_BLOOM_CONFIG.hyperbloomDamageRatio,
+            realmLevel: this.level,
+            causalCombo: this.causalCombo,
+            sectReactionMult: this.reactionDamageMult,
+          })
+        );
+        for (let b = 0; b < SEED_BLOOM_CONFIG.hyperbloomBoltCount; b++) {
+          const ang = (b / SEED_BLOOM_CONFIG.hyperbloomBoltCount) * Math.PI * 2;
+          this.spawnProjectile({
+            x: g.x,
+            z: g.z,
+            vx: Math.cos(ang) * 29,
+            vz: Math.sin(ang) * 29,
+            damage: boltDmg,
+            element: 'thunder',
+            pierce: 2,
+            scale: 1.05,
+            colorHex: 0xc084fc,
+            trajectory: 'seek_chain',
+            isChild: true,
+            icdGroup: 'zero_icd',
+            gaugeUnits: STRONG_GAUGE_UNITS,
+          });
+        }
+        this.spawnShockwave(g.x, g.z, 3.6, 0xc084fc);
+        this.spawnReactionOrbs(g.x, g.z, 2);
+        this.addPop(g.x, 2.8, g.z, '🌱⚡ 青木超绽放 · 紫雷爆弹!', '#c084fc', 1.18, 'reaction');
+      } else {
+        // 仙侠版烈绽放：6.2m 超大半径业火莲华核爆！
+        const burgeonDmg = Math.round(
+          computeTrackReactionDamage({
+            track: 'seed_bloom',
+            rawHitDamage: baseDmg,
+            reactionMult: SEED_BLOOM_CONFIG.burgeonDamageRatio,
+            realmLevel: this.level,
+            causalCombo: this.causalCombo,
+            sectReactionMult: this.reactionDamageMult,
+          })
+        );
+        const r = SEED_BLOOM_CONFIG.burgeonRadius;
+        const rSq = r * r;
+        this.spawnShockwave(g.x, g.z, r, 0xf97316);
+        this.flipbookExplosions.spawnExplosion(g.x, 1.3, g.z, r * 0.9, 0x4ade80, 0.46);
+        this.minionGrid.queryRadius(g.x, g.z, r, (mIdx) => {
+          const m = this.minions[mIdx];
+          if (!m.alive || m.dying) return;
+          const mdx = m.x - g.x;
+          const mdz = m.z - g.z;
+          if (mdx * mdx + mdz * mdz <= rSq) {
+            this.damageMinion(mIdx, burgeonDmg, 'fire', 8.2, 4.2, [], false, 0, false);
+          }
+        });
+        if (this.boss && this.boss.alive) {
+          const bdx = this.boss.x - g.x;
+          const bdz = this.boss.z - g.z;
+          if (bdx * bdx + bdz * bdz <= (r + 2.5) * (r + 2.5)) {
+            this.damageBoss(burgeonDmg, 'fire', 0, STRONG_GAUGE_UNITS * 1.4, true);
+          }
+        }
+        this.spawnReactionOrbs(g.x, g.z, 2);
+        this.addPop(g.x, 3.0, g.z, '🌱🔥 青木烈绽放 · 业火莲华!', '#fb923c', 1.24, 'reaction');
+      }
+    }
   }
 
   // ==================== DAMAGE, FIELD REACTIONS & CAUSAL TRIGGERS ====================
@@ -3890,14 +4539,21 @@ export class Xianxia3DEngine {
     triggers: SpellTrigger[] = [],
     allowReaction = true,
     corpseDepth = 0,
-    allowTowerAssist = true
+    allowTowerAssist = true,
+    icdGroup: IcdGroup = 'zero_icd',
+    icdSlot = 0,
+    gaugeUnits = STRONG_GAUGE_UNITS
   ): void {
     const m = this.minions[idx];
     if (!m.alive || m.dying) return;
 
-    // Fragile status amplifies ALL incoming damage (+35%, or +70% with Fusion 「九霄极导天狱」)!
+    // Fragile status (+35% or +70% with Fusion) + Dual-Elemental Resonance Crit & Frozen Crit Damage!
     const fragileMult = this.activeFusions.has('fusion_ice_thunder') ? 1.7 : 1.35;
     let dmg = m.fragileTimer > 0 ? Math.round(baseDamage * fragileMult) : baseDamage;
+    if (this.dualResonanceBonuses.critBonus > 0 && Math.random() < this.dualResonanceBonuses.critBonus) {
+      const critMult = 1.5 + (m.freezeTimer > 0 ? this.dualResonanceBonuses.frozenCritDmgBonus : 0);
+      dmg = Math.round(dmg * critMult);
+    }
     let reactionTriggered = false;
     let popPrefix = '';
     let popColor = '#ffe066';
@@ -3907,30 +4563,61 @@ export class Xianxia3DEngine {
       m.conductiveTimer = 0;
       this.towerAssistCooldown = 0.14;
       let nearestTw = this.towers[0];
-      let bestD = Infinity;
+      let bestDSq = Infinity;
       for (const tw of this.towers) {
-        const d = Math.hypot(tw.x - m.x, tw.z - m.z);
-        if (d < bestD) {
-          bestD = d;
+        const dSq = (tw.x - m.x) * (tw.x - m.x) + (tw.z - m.z) * (tw.z - m.z);
+        if (dSq < bestDSq) {
+          bestDSq = dSq;
           nearestTw = tw;
         }
       }
       this.spawnCausalTether(nearestTw.x, 2.75, nearestTw.z, m.x, 0.95, m.z, 0xe879f9, 1.4, 0.28);
       this.spawnShockwave(m.x, m.z, 2.8, 0xe879f9);
-      this.glowBursts.emitBurst(m.x, 1.0, m.z, 0xe879f9, 8, { speedMin: 4, speedMax: 11, sizeMin: 0.65, sizeMax: 1.25 });
-      const assistBonus = Math.round((40 + this.level * 10) * this.globalDamageMult * this.getCausalDamageMult());
+      this.glowBursts.emitBurst(m.x, 1.0, m.z, 0xe879f9, Math.max(2, Math.round(8 * this.vfxBudget.getState().particleScale)), {
+        speedMin: 4,
+        speedMax: 11,
+        sizeMin: 0.65,
+        sizeMax: 1.25,
+      });
+      const assistBonus = Math.round((40 + this.level * 10) * this.getEffectiveDamageMult());
       dmg += assistBonus;
       this.recordCausalTrigger('tower_assist', '阵塔协击', '⛩️⚡', '#a855f7', m.x, m.z, true);
     }
 
-    // Spatially-aggregated 288-cell Elemental Field Reaction (0.5s per-cell ICD; zero per-minion VFX storm!)
-    if (allowReaction) {
+    // 2-Tier ICD Gate (standard_3hit vs zero_icd): protects heavy nukes from rapid-hit aura stripping!
+    const icdPass = allowReaction && this.icdTracker.canApplyAura(idx, icdSlot, icdGroup, this.elapsed);
+    if (icdPass) {
+      if (element === 'thunder' || element === 'fire') {
+        this.detonateBloomSeedsNear(m.x, m.z, element, dmg);
+      }
+      if (element === 'water' || element === 'wood') {
+        const bloomPt = this.elementalField.detectBloomAt(m.x, m.z, element, 3.6);
+        if (bloomPt) {
+          this.causalScheduler.enqueue({
+            phase: 1,
+            ruleBit: CAUSAL_RULE_BITS.WOOD_WATER_BLOOM,
+            ruleId: 'wood_water_bloom',
+            element,
+            x: bloomPt.x,
+            z: bloomPt.z,
+            baseDamage: dmg,
+            radius: 3.4,
+          });
+        }
+      }
       const fieldRx = this.elementalField.tryTriggerFieldReaction(m.x, m.z, element, 3.8);
       if (fieldRx) {
         const spec = REACTION_BY_ID.get(fieldRx.reactionId);
         if (spec) {
           reactionTriggered = true;
-          dmg = Math.round(dmg * spec.damageMultiplier * this.reactionDamageMult * this.getCausalDamageMult());
+          dmg = computeTrackReactionDamage({
+            track: spec.track ?? 'amplifying',
+            rawHitDamage: dmg,
+            reactionMult: spec.damageMultiplier,
+            realmLevel: this.level,
+            causalCombo: this.causalCombo,
+            sectReactionMult: this.reactionDamageMult,
+          });
           popPrefix = `${spec.icon}${spec.name}! `;
           popColor = spec.cssColor;
           knockX = Math.max(knockX, spec.knockback);
@@ -3945,13 +4632,12 @@ export class Xianxia3DEngine {
           }
         }
       } else if (element === 'water' || element === 'fire' || element === 'wood') {
-        // Lightly imprint elemental residue onto the 288-cell field so single-target projectiles also feed reactions!
-        this.elementalField.paintCircle(element, m.x, m.z, 1.85, 0.56);
+        this.elementalField.paintCircle(element, m.x, m.z, 1.85, Math.min(1.0, gaugeUnits * 0.85));
       }
     }
 
     if (element === 'water') m.freezeTimer = Math.max(m.freezeTimer, 2.8);
-    else if (element === 'fire') m.burnTimer = Math.max(m.burnTimer, 2.8);
+    else if (element === 'fire') m.burnTimer = Math.max(m.burnTimer, 2.8 + this.dualResonanceBonuses.burnDurationBonus);
     else if (element === 'thunder') m.shockTimer = Math.max(m.shockTimer, 0.55);
     else if (element === 'wood') m.poisonTimer = Math.max(m.poisonTimer, 3.2);
     else if (element === 'earth') m.squash = 0.22;
@@ -3962,6 +4648,7 @@ export class Xianxia3DEngine {
     m.vy = Math.max(m.vy, launchY);
 
     if (m.hp <= 0) {
+      this.icdTracker.clearEntity(idx);
       m.dying = true;
       m.dieTimer = 0.16;
       m.vx = Math.max(6, knockX * 1.4);
@@ -4045,7 +4732,13 @@ export class Xianxia3DEngine {
     }
   }
 
-  private damageBoss(baseDamage: number, element: ElementType, shieldIgnoreRatio = 0): void {
+  private damageBoss(
+    baseDamage: number,
+    element: ElementType,
+    shieldIgnoreRatio = 0,
+    gaugeUnits = STRONG_GAUGE_UNITS,
+    isReaction = false
+  ): void {
     const b = this.boss;
     if (!b || !b.alive) return;
 
@@ -4060,21 +4753,29 @@ export class Xianxia3DEngine {
       b.burnAntiHealTimer = 4.5;
     }
 
-    // Tactical Trait: Iron Golem resists raw Metal until Wood/Thunder breaks armor!
+    // Tactical Trait: Iron Golem resists raw Metal until Wood/Thunder breaks armor (+双金共鸣 armor pen)!
     if (b.spec.trait === 'iron_armor' && element === 'metal' && b.stunTimer <= 0) {
-      finalDmg = Math.round(finalDmg * 0.55);
+      finalDmg = Math.round(finalDmg * Math.min(0.95, 0.55 + this.dualResonanceBonuses.armorPenBonus));
     }
 
     if (b.shield > 0) {
-      const sbMult = this.shieldBreakMult;
+      // Dual-Weight Boss Shield (DOC-05 §6.4): 70% Gauge/Reaction mechanism shred + 30% raw dmg!
+      const sbMult = this.shieldBreakMult * (1 + this.dualResonanceBonuses.armorPenBonus);
+      let shieldDmg = computeBossShieldDamage(
+        baseDamage,
+        gaugeUnits,
+        isCounter,
+        isReaction,
+        b.maxShield,
+        sbMult
+      );
+      if (b.recentShieldDmg > b.maxShield * 0.24) {
+        shieldDmg = Math.max(6, Math.round(shieldDmg * 0.16));
+      }
+      b.recentShieldDmg += shieldDmg;
+      b.shield = Math.max(0, b.shield - shieldDmg);
+
       if (isCounter) {
-        let shieldDmg = Math.min(Math.round(baseDamage * 2.4 * sbMult), Math.round(b.maxShield * 0.14));
-        if (b.recentShieldDmg > b.maxShield * 0.22) {
-          shieldDmg = Math.max(8, Math.round(shieldDmg * 0.14));
-        }
-        b.recentShieldDmg += shieldDmg;
-        b.shield = Math.max(0, b.shield - shieldDmg);
-        // Shield absorbs 65% of HP damage unless partially ignored (e.g. Lv5 太虚紫霄劫)!
         const hpPassThrough = Math.min(0.95, 0.35 + shieldIgnoreRatio * 0.65);
         finalDmg = Math.round(baseDamage * hpPassThrough);
         if (b.shield <= 0 || Math.random() < 0.35) {
@@ -4107,6 +4808,7 @@ export class Xianxia3DEngine {
           this.triggerShake(0.42, 0.95);
           sfx.playShieldBreak();
           platform.vibrate('heavy');
+          this.spawnReactionOrbs(b.x, b.z, 3);
           this.spawnDebrisBurst(b.x, 2.8, b.z, 0x7ef9ff, 32);
           this.spawnShockwave(b.x, b.z, 8.6, 0x7ef9ff);
           this.spawnShockwave(b.x, b.z, 5.6, 0xffe066);
@@ -4134,15 +4836,16 @@ export class Xianxia3DEngine {
           this.bus.emit('boss:shield_broken', { name: b.spec.name, byElement: element });
         }
       } else {
-        let chip = Math.min(Math.round(baseDamage * 0.2 * sbMult), Math.round(b.maxShield * 0.04));
-        if (b.recentShieldDmg > b.maxShield * 0.22) {
-          chip = Math.max(4, Math.round(chip * 0.15));
-        }
-        b.recentShieldDmg += chip;
-        b.shield = Math.max(0, b.shield - chip);
         const hpPassThrough = Math.min(0.85, 0.14 + shieldIgnoreRatio * 0.86);
         finalDmg = Math.round(baseDamage * hpPassThrough);
-        if (Math.random() < 0.18) {
+        if (b.shield <= 0) {
+          b.visual.shieldMesh.visible = false;
+          b.stunTimer = 3.6;
+          sfx.playShieldBreak();
+          this.spawnReactionOrbs(b.x, b.z, 3);
+          this.addPop(b.x, 6.8, b.z, '💥 护盾碎裂 · 虚弱易伤!', '#ffe066', 1.4, 'boss_counter');
+          this.bus.emit('boss:shield_broken', { name: b.spec.name, byElement: element });
+        } else if (Math.random() < 0.18) {
           this.addPop(
             b.x,
             5.2,
@@ -4440,6 +5143,44 @@ export class Xianxia3DEngine {
     this.shakeMag = Math.max(this.shakeMag, mag);
   }
 
+  /** Zero-GC re-seek target picker for 「万剑归宗 · 凌霄追踪剑阵」 (`seek_chain` swords). */
+  private findNextReseekTarget(p: Projectile, originX = p.x, originZ = p.z): number {
+    let bestIdx = NO_TARGET_IDX;
+    let bestDistSq = MYRIAD_SWORD_CONFIG.reseekRange * MYRIAD_SWORD_CONFIG.reseekRange;
+    this.minionGrid.queryRadius(originX, originZ, MYRIAD_SWORD_CONFIG.reseekRange, (i) => {
+      if (projectileHasHit(p, i)) return;
+      const m = this.minions[i];
+      if (!m.alive || m.dying) return;
+      const dx = m.x - originX;
+      const dz = m.z - originZ;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestIdx = i;
+      }
+    });
+    if (bestIdx !== NO_TARGET_IDX) return bestIdx;
+    if (this.boss && this.boss.alive) {
+      if (!projectileHasHit(p, BOSS_TARGET_IDX)) {
+        const bdx = this.boss.x - originX;
+        const bdz = this.boss.z - originZ;
+        if (bdx * bdx + bdz * bdz <= (MYRIAD_SWORD_CONFIG.reseekRange + 10) * (MYRIAD_SWORD_CONFIG.reseekRange + 10)) {
+          return BOSS_TARGET_IDX;
+        }
+      } else if (p.bossLoopCount < MYRIAD_SWORD_CONFIG.bossMaxOrbitLoops) {
+        return BOSS_TARGET_IDX;
+      }
+    }
+    return NO_TARGET_IDX;
+  }
+
+  private measurePopWidth(text: string, tier: 'normal' | 'reaction' | 'synergy' | 'boss_counter'): number {
+    if (tier === 'normal') return 0;
+    const fontSize = tier === 'boss_counter' ? 19 : 17;
+    this.hudCtx.font = `900 ${fontSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+    return this.hudCtx.measureText(text).width;
+  }
+
   private addPop(
     x: number,
     y: number,
@@ -4449,6 +5190,9 @@ export class Xianxia3DEngine {
     scale = 1,
     tier: 'normal' | 'reaction' | 'synergy' | 'boss_counter' = 'normal'
   ): void {
+    const budgetCap = this.vfxBudget.getState().popPerFrameCap;
+    const maxNormal = Math.min(20, Math.max(6, Math.floor(budgetCap * 0.6)));
+    const maxPills = Math.min(16, Math.max(5, Math.floor(budgetCap * 0.45)));
     let numValue: number | undefined;
     let reactionKey: string | undefined;
     let reactionCount: number | undefined;
@@ -4475,7 +5219,7 @@ export class Xianxia3DEngine {
           }
         }
       }
-      // Cap simultaneous normal numeric pops to 20 (evicting oldest normal pop)
+      // Cap simultaneous normal numeric pops to VfxBudgetDirector's cap (evicting oldest normal pop)
       let normalCount = 0;
       let oldestNormalIdx = -1;
       for (let i = 0; i < this.pops.length; i++) {
@@ -4484,7 +5228,7 @@ export class Xianxia3DEngine {
           if (oldestNormalIdx === -1) oldestNormalIdx = i;
         }
       }
-      if (normalCount >= 20 && oldestNormalIdx >= 0) {
+      if (normalCount >= maxNormal && oldestNormalIdx >= 0) {
         this.pops.splice(oldestNormalIdx, 1);
       }
     } else {
@@ -4509,6 +5253,7 @@ export class Xianxia3DEngine {
             } else {
               existing.text = `${reactionKey} ×${existing.reactionCount}`;
             }
+            existing.cachedWidth = this.measurePopWidth(existing.text, existing.tier);
             existing.life = Math.min(existing.life, 0.12);
             existing.scale = Math.min(1.24, Math.max(existing.scale, scale) + 0.04);
             return;
@@ -4516,7 +5261,7 @@ export class Xianxia3DEngine {
         }
       }
 
-      // Cap special pill pops cleanly to 16
+      // Cap special pill pops cleanly to VfxBudgetDirector's cap
       let pillCount = 0;
       let oldestPillIdx = -1;
       for (let i = 0; i < this.pops.length; i++) {
@@ -4525,7 +5270,7 @@ export class Xianxia3DEngine {
           if (oldestPillIdx === -1) oldestPillIdx = i;
         }
       }
-      if (pillCount >= 16 && oldestPillIdx >= 0) {
+      if (pillCount >= maxPills && oldestPillIdx >= 0) {
         this.pops.splice(oldestPillIdx, 1);
       }
     }
@@ -4542,6 +5287,7 @@ export class Xianxia3DEngine {
       vy: tier === 'normal' ? 3.2 : 2.35,
       tier,
       createdAt: this.elapsed,
+      cachedWidth: this.measurePopWidth(text, tier),
       numValue,
       reactionKey,
       reactionCount,
@@ -4591,10 +5337,14 @@ export class Xianxia3DEngine {
       }
     }
 
+    const sampledP99 =
+      this.frameMsRingFilled >= 10 && !this.onTitleScreen && !this.paused ? this.perfStats.p99FrameMs : 0;
+    const budget = this.vfxBudget.sample(sampledP99, rawDt, this.qualityPreset);
+
     this.syncInstancedVisuals();
     this.updateCamera(rawDt);
     this.renderer.info.reset();
-    if (this.qualityPreset === 'eco') {
+    if (this.qualityPreset === 'eco' || !budget.allowBloom || budget.forceEcoRenderer) {
       this.renderer.render(this.scene, this.camera);
     } else {
       this.composer.render();
@@ -4624,6 +5374,8 @@ export class Xianxia3DEngine {
       (window as unknown as Record<string, unknown>).__XIANXIA_PERF__ = {
         ...this.perfStats,
         qualityPreset: this.qualityPreset,
+        vfxBudgetTier: budget.tier,
+        vfxBudgetLabel: budget.label,
         geometries: this.renderer.info.memory.geometries,
         textures: this.renderer.info.memory.textures,
       };
@@ -5099,18 +5851,112 @@ export class Xianxia3DEngine {
       }
     }
 
-    // 7. Update Projectiles (Homing, Boomerang, Fire-Infusion Synergy, Hit-Split Trigger!)
+    // 7. Update Projectiles (Seek-Chain 3-Stage Kinematics, Homing, Boomerang, Deterministic Field Enchant!)
+    const budgetPScale = this.vfxBudget.getState().particleScale;
+    const swordSlotLv = this.getSlotLevel('sword');
+    const swordIsMyriadLv5 =
+      swordSlotLv >= 5 && this.spellSlots.some((s) => s.slotKey === 'sword' && s.branch === 'sword_myriad');
+    const hasMyriadThunderFusion = this.activeFusions.has('fusion_myriad_thunder');
+    const icdSwordSlot = slotKeyToIcdIndex('sword');
+    const icdChildSlot = slotKeyToIcdIndex('custom');
+
     for (let pIdx = 0; pIdx < MAX_PROJECTILES; pIdx++) {
       const p = this.projectiles[pIdx];
       if (!p.alive) continue;
       p.age += dt;
       p.life -= dt;
 
-      // Trajectory Stage 2: Boomerang Return OR Homing Steering!
-      if (p.trajectory === 'boomerang') {
+      // Stage 1: 「万剑归宗」 Hover Suspension behind Hero on upright lotus arc (0 collision until launch!)
+      if (p.trajectory === 'seek_chain' && p.hoverTimer > 0) {
+        p.hoverTimer -= dt;
+        p.x = this.heroX - Math.cos(p.hoverAngle) * p.hoverRadius;
+        p.z = this.heroZ + Math.sin(p.hoverAngle) * p.hoverRadius;
+        p.y = p.hoverHeight + Math.sin(this.elapsed * 18 + pIdx) * 0.08;
+
+        // Point suspended sword tip toward locked target (Boss or minion) while hovering!
+        let aimX = p.x + 8;
+        let aimZ = p.z;
+        if (p.targetIdx === BOSS_TARGET_IDX && this.boss && this.boss.alive) {
+          aimX = this.boss.x;
+          aimZ = this.boss.z;
+        } else if (p.targetIdx >= 0 && p.targetIdx < MAX_MINIONS) {
+          const tm = this.minions[p.targetIdx];
+          if (tm.alive && !tm.dying) {
+            aimX = tm.x;
+            aimZ = tm.z;
+          }
+        }
+        const aimAng = Math.atan2(aimZ - p.z, aimX - p.x);
+        if (p.hoverTimer <= 0) {
+          // Smooth outward Bezier launch burst!
+          const curveAng = aimAng + p.hoverAngle * 0.16;
+          p.speed = Math.max(p.speed, MYRIAD_SWORD_CONFIG.baseSpeed);
+          p.vx = Math.cos(curveAng) * p.speed;
+          p.vz = Math.sin(curveAng) * p.speed;
+        } else {
+          p.vx = Math.cos(aimAng) * p.speed;
+          p.vz = Math.sin(aimAng) * p.speed;
+          if (p.ribbonId >= 0) {
+            this.swordRibbons.updateRibbonHead(p.ribbonId, p.x, p.y, p.z, dt);
+          }
+          continue;
+        }
+      }
+
+      // Trajectory Stage 2 & 3: Seek-Chain Tracking, Boomerang Return, or Standard Homing!
+      if (p.trajectory === 'seek_chain') {
+        p.y += (1.05 - p.y) * Math.min(1, dt * 8);
+        if (p.bossOrbitTimer > 0) {
+          p.bossOrbitTimer -= dt;
+          if (p.bossOrbitTimer <= 0) {
+            projectileRemoveHit(p, BOSS_TARGET_IDX);
+            p.targetIdx = BOSS_TARGET_IDX;
+          }
+        } else {
+          let tx = 0;
+          let tz = 0;
+          let hasTarget = false;
+          if (p.targetIdx === BOSS_TARGET_IDX && this.boss && this.boss.alive && !projectileHasHit(p, BOSS_TARGET_IDX)) {
+            tx = this.boss.x;
+            tz = this.boss.z;
+            hasTarget = true;
+          } else if (p.targetIdx >= 0 && p.targetIdx < MAX_MINIONS) {
+            const tm = this.minions[p.targetIdx];
+            if (tm.alive && !tm.dying && !projectileHasHit(p, p.targetIdx)) {
+              tx = tm.x;
+              tz = tm.z;
+              hasTarget = true;
+            }
+          }
+          if (!hasTarget) {
+            const nextIdx = this.findNextReseekTarget(p, p.x, p.z);
+            p.targetIdx = nextIdx;
+            if (nextIdx === BOSS_TARGET_IDX && this.boss && this.boss.alive) {
+              tx = this.boss.x;
+              tz = this.boss.z;
+              hasTarget = true;
+            } else if (nextIdx >= 0 && nextIdx < MAX_MINIONS) {
+              tx = this.minions[nextIdx].x;
+              tz = this.minions[nextIdx].z;
+              hasTarget = true;
+            }
+          }
+          if (hasTarget) {
+            const desiredAng = Math.atan2(tz - p.z, tx - p.x);
+            const currAng = Math.atan2(p.vz, p.vx);
+            let diff = desiredAng - currAng;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            const maxTurn = dt * MYRIAD_SWORD_CONFIG.turnRateRadPerSec;
+            const nextAng = currAng + Math.max(-maxTurn, Math.min(maxTurn, diff));
+            p.vx = Math.cos(nextAng) * p.speed;
+            p.vz = Math.sin(nextAng) * p.speed;
+          }
+        }
+      } else if (p.trajectory === 'boomerang') {
         if (!p.returning && p.age >= 0.55) {
           p.returning = true;
-          p.hitSet.clear(); // Double-mow everything on the way back!
+          p.hitIdCount = 0; // Double-mow everything on the way back!
           p.pierceLeft = Math.max(4, p.pierceLeft + 3);
         }
         if (p.returning) {
@@ -5143,33 +5989,86 @@ export class Xianxia3DEngine {
       p.x += p.vx * dt;
       p.z += p.vz * dt;
 
-      // O(1) Zero-GC 288-Cell Elemental Field Sampling for SYNERGY #1 (剑过火海) & SYNERGY #9 (玄冰剑气)!
+      // Deterministic Elemental Priority Enchant (Fire > Ice > Thunder > Poison; Fire+Ice -> Vaporize Pair!)
       const fs = this.elementalField.sampleAt(p.x, p.z);
-      if (!p.fireInfused && p.element !== 'fire' && fs.fire > 0.16) {
+      const enchantDecision = resolveEnchantPriority(fs, 0.14);
+      let newlyInfusedMyriad = false;
+      if (enchantDecision === 'vaporize_pair' && !p.steamBurstDone) {
+        p.steamBurstDone = true;
+        if (!p.fireInfused) {
+          p.fireInfused = true;
+          p.element = 'fire';
+          p.damage = Math.round(p.damage * 1.75);
+          p.scale *= 1.32;
+          p.color.setHex(0xff5a26);
+          newlyInfusedMyriad = true;
+        }
+        this.glowBursts.emitFrostMist(p.x, 1.1, p.z, 0xe0f2fe, Math.max(2, Math.round(5 * budgetPScale)));
+        this.flipbookExplosions.spawnExplosion(p.x, 1.15, p.z, 3.2, 0xff7833, 0.32);
+        this.recordCausalTrigger('sword_fire', '剑过水火 · 极温附魔', '🔥❄️⚔️', '#fb923c', p.x, p.z, true);
+      } else if (enchantDecision === 'fire' && !p.fireInfused && p.element !== 'fire') {
         p.fireInfused = true;
         p.element = 'fire';
         p.damage = Math.round(p.damage * 1.6);
         p.scale *= 1.35;
         p.color.setHex(0xff5a26);
+        newlyInfusedMyriad = true;
         sfx.playFireIgnite();
         this.flipbookExplosions.spawnExplosion(p.x, 1.1, p.z, 2.8, 0xff7833, 0.3);
-        this.glowBursts.emitBurst(p.x, 1.0, p.z, 0xff7833, 6, { speedMin: 3, speedMax: 9, sizeMin: 0.7, sizeMax: 1.3 });
+        this.glowBursts.emitBurst(p.x, 1.0, p.z, 0xff7833, Math.max(2, Math.round(6 * budgetPScale)), {
+          speedMin: 3,
+          speedMax: 9,
+          sizeMin: 0.7,
+          sizeMax: 1.3,
+        });
         this.recordCausalTrigger('sword_fire', '剑过火海', '🔥⚔️', '#fb923c', p.x, p.z, true);
-      } else if (!p.frostInfused && !p.fireInfused && p.element !== 'water' && fs.ice > 0.16) {
+      } else if (enchantDecision === 'water' && !p.frostInfused && !p.fireInfused && p.element !== 'water') {
         p.frostInfused = true;
         p.element = 'water';
         p.pierceLeft += 1;
-        // Lv.4 Ice Imprint 「寒脉聚塔」: swords crossing Ice River deal +20% extra damage (1.65× vs 1.45×)!
         const frostSwordMult = this.getSlotLevel('ice') >= 4 ? 1.65 : 1.45;
         p.damage = Math.round(p.damage * frostSwordMult);
         p.scale *= 1.18;
         p.color.setHex(0x67e8f9);
+        newlyInfusedMyriad = true;
         sfx.playIceShatter(false);
-        this.glowBursts.emitBurst(p.x, 1.0, p.z, 0x7ef9ff, 6, { speedMin: 3, speedMax: 8, sizeMin: 0.65, sizeMax: 1.15 });
+        this.glowBursts.emitBurst(p.x, 1.0, p.z, 0x7ef9ff, Math.max(2, Math.round(6 * budgetPScale)), {
+          speedMin: 3,
+          speedMax: 8,
+          sizeMin: 0.65,
+          sizeMax: 1.15,
+        });
         this.recordCausalTrigger('sword_frost', '玄冰剑气', '❄️⚔️', '#67e8f9', p.x, p.z, true);
-      } else if (p.fireInfused && !p.steamBurstDone && fs.ice > 0.16) {
-        p.steamBurstDone = true;
-        this.glowBursts.emitFrostMist(p.x, 1.1, p.z, 0xe0f2fe, 4);
+      } else if (enchantDecision === 'thunder' && !p.fireInfused && !p.frostInfused && p.element === 'metal') {
+        p.element = 'thunder';
+        p.damage = Math.round(p.damage * 1.25);
+        p.color.setHex(0xc084fc);
+      } else if (enchantDecision === 'wood' && !p.fireInfused && !p.frostInfused && p.element === 'metal') {
+        p.element = 'wood';
+        p.damage = Math.round(p.damage * 1.2);
+        p.color.setHex(0x4ade80);
+      }
+
+      // Lv.5 「万剑归宗 · 诛仙剑海」: elemental-enchanted seek_chain swords split 1 tracking shadow clone!
+      if (newlyInfusedMyriad && swordIsMyriadLv5 && p.trajectory === 'seek_chain' && !p.isChild) {
+        const cloneAng = Math.atan2(p.vz, p.vx) + (pIdx % 2 === 0 ? 0.38 : -0.38);
+        this.spawnProjectile({
+          x: p.x,
+          z: p.z,
+          vx: Math.cos(cloneAng) * p.speed,
+          vz: Math.sin(cloneAng) * p.speed,
+          damage: Math.round(p.damage * 0.45),
+          element: p.element,
+          pierce: 3,
+          scale: Math.max(0.75, p.scale * 0.78),
+          colorHex: p.color.getHex(),
+          trajectory: 'seek_chain',
+          triggers: [],
+          isChild: true,
+          targetIdx: this.findNextReseekTarget(p, p.x, p.z),
+          icdGroup: 'standard_3hit',
+          gaugeUnits: WEAK_GAUGE_UNITS,
+        });
       }
 
       if (p.ribbonId >= 0) {
@@ -5186,19 +6085,35 @@ export class Xianxia3DEngine {
       }
 
       const hitRadius = p.isMega ? 1.55 * p.scale * 0.75 : 0.95 * p.scale;
+      const isSeekChain = p.trajectory === 'seek_chain';
       this.minionGrid.queryRadius(p.x, p.z, hitRadius, (i) => {
-        if (!p.alive || p.hitSet.has(i)) return;
+        if (!p.alive || projectileHasHit(p, i)) return;
         const m = this.minions[i];
         if (!m.alive || m.dying) return;
         if (Math.hypot(m.x - p.x, m.z - p.z) < hitRadius) {
-          p.hitSet.add(i);
+          projectileMarkHit(p, i);
           const wasFrozen = m.freezeTimer > 0;
           const hadStatus =
             wasFrozen || m.burnTimer > 0 || m.shockTimer > 0 || m.poisonTimer > 0 || m.fragileTimer > 0;
-          this.damageMinion(i, p.damage, p.element, p.isMega ? 7.2 : 4.4, p.isMega ? 2.8 : 1.6, p.triggers);
+          const baseKnock = p.isMega ? 7.2 : isSeekChain ? 4.4 * MYRIAD_SWORD_CONFIG.knockbackScale : 4.4;
+          const baseLaunch = p.isMega ? 2.8 : isSeekChain ? 1.15 : 1.6;
+          this.damageMinion(
+            i,
+            p.damage,
+            p.element,
+            baseKnock,
+            baseLaunch,
+            p.triggers,
+            true,
+            0,
+            true,
+            p.icdGroup,
+            p.isChild ? icdChildSlot : icdSwordSlot,
+            p.gaugeUnits
+          );
 
-          // Lv.4 Sword Imprint 「剑意回流」: hitting a status-afflicted enemy refunds 0.06s CD across all unlocked slots!
-          if (hadStatus && this.getSlotLevel('sword') >= 4 && this.elapsed - this.lv4SwordCdRefundAt >= 0.08) {
+          // Lv.4 Sword Imprint 「剑意回流」: hitting a status-afflicted enemy or re-seeking refunds 0.06s CD!
+          if ((hadStatus || (isSeekChain && p.reseekCount > 0)) && swordSlotLv >= 4 && this.elapsed - this.lv4SwordCdRefundAt >= 0.08) {
             this.lv4SwordCdRefundAt = this.elapsed;
             for (const sl of this.spellSlots) {
               if (sl.unlocked && sl.cooldownLeft > 0.25) {
@@ -5214,7 +6129,12 @@ export class Xianxia3DEngine {
               m.freezeTimer = Math.max(m.freezeTimer, 1.45);
             }
             this.slashArcs.spawnSlash(m.x, 1.08, m.z, -Math.atan2(p.vz, p.vx), 2.5, 0x7ef9ff, 0.2);
-            this.glowBursts.emitBurst(m.x, 1.0, m.z, 0xa5f3fc, 6, { speedMin: 4, speedMax: 11, sizeMin: 0.65, sizeMax: 1.2 });
+            this.glowBursts.emitBurst(m.x, 1.0, m.z, 0xa5f3fc, Math.max(2, Math.round(6 * budgetPScale)), {
+              speedMin: 4,
+              speedMax: 11,
+              sizeMin: 0.65,
+              sizeMax: 1.2,
+            });
             const splashDmg = Math.round(p.damage * (fusionSwordIce ? 0.95 : this.swordFrostResonance ? 0.85 : 0.5));
             let splashed = 0;
             this.minionGrid.queryRadius(m.x, m.z, 3.2, (j) => {
@@ -5270,6 +6190,73 @@ export class Xianxia3DEngine {
             }
           }
 
+          // Stage 3: 「万剑归宗」 Pierce-and-Reseek Chain! (+12% dmg, +10% spd, CrossSlash, Fusion Arc & Echo Split!)
+          if (isSeekChain && p.pierceLeft > 1) {
+            this.slashArcs.spawnCrossSlash(m.x, 1.0, m.z, 2.2, p.color.getHex());
+            p.reseekCount += 1;
+            if (p.reseekCount <= MYRIAD_SWORD_CONFIG.maxReseekDamageStacks) {
+              p.damage = Math.round(p.damage * (1 + MYRIAD_SWORD_CONFIG.reseekDamageBonusPerChain));
+            }
+            p.speed = Math.min(MYRIAD_SWORD_CONFIG.maxSpeed, p.speed * (1 + MYRIAD_SWORD_CONFIG.reseekSpeedBonusPerChain));
+
+            const nextIdx = this.findNextReseekTarget(p, m.x, m.z);
+            p.targetIdx = nextIdx;
+
+            let nextX = m.x + p.vx * 0.1;
+            let nextZ = m.z + p.vz * 0.1;
+            let hasNextPos = false;
+            if (nextIdx === BOSS_TARGET_IDX && this.boss && this.boss.alive) {
+              nextX = this.boss.x;
+              nextZ = this.boss.z;
+              hasNextPos = true;
+            } else if (nextIdx >= 0 && nextIdx < MAX_MINIONS) {
+              nextX = this.minions[nextIdx].x;
+              nextZ = this.minions[nextIdx].z;
+              hasNextPos = true;
+            }
+
+            if (hasNextPos) {
+              const snapAng = Math.atan2(nextZ - m.z, nextX - m.x);
+              p.vx = Math.cos(snapAng) * p.speed;
+              p.vz = Math.sin(snapAng) * p.speed;
+
+              // Fusion #5 「⚡⚔️ 九霄御剑天雷阵」: conductive purple lightning arc between every re-seek jump!
+              if (hasMyriadThunderFusion) {
+                this.beamPool.spawnTether(m.x, 1.1, m.z, nextX, 1.1, nextZ, 0xc084fc, 1.25, 0.34, 0.26);
+                const arcDmg = Math.round(p.damage * 0.55);
+                if (nextIdx === BOSS_TARGET_IDX && this.boss && this.boss.alive) {
+                  this.damageBoss(arcDmg, 'thunder', 0, WEAK_GAUGE_UNITS, false);
+                } else if (nextIdx >= 0 && nextIdx < MAX_MINIONS) {
+                  this.minions[nextIdx].conductiveTimer = Math.max(this.minions[nextIdx].conductiveTimer, 4.5);
+                  this.damageMinion(nextIdx, arcDmg, 'thunder', 2.0, 0.9, [], true, 0, true, 'standard_3hit', icdChildSlot, WEAK_GAUGE_UNITS);
+                }
+              }
+            }
+
+            // Mythic Card 「✨ 万剑回响 · 游剑分影」: 2nd re-seek splits 1 tracking phantom & extends life +0.5s!
+            if (this.myriadEchoEnabled && p.reseekCount === 2 && !p.isChild) {
+              p.life += 0.5;
+              const splitAng = Math.atan2(p.vz, p.vx) + 0.55;
+              this.spawnProjectile({
+                x: m.x,
+                z: m.z,
+                vx: Math.cos(splitAng) * p.speed,
+                vz: Math.sin(splitAng) * p.speed,
+                damage: Math.round(p.damage * 0.5),
+                element: p.element,
+                pierce: 3,
+                scale: Math.max(0.75, p.scale * 0.8),
+                colorHex: 0xfde047,
+                trajectory: 'seek_chain',
+                triggers: [],
+                isChild: true,
+                targetIdx: nextIdx,
+                icdGroup: 'standard_3hit',
+                gaugeUnits: WEAK_GAUGE_UNITS,
+              });
+            }
+          }
+
           p.pierceLeft -= 1;
           if (p.pierceLeft <= 0) {
             p.alive = false;
@@ -5280,10 +6267,24 @@ export class Xianxia3DEngine {
         }
       });
 
-      if (p.alive && this.boss && this.boss.alive && !p.hitSet.has(-99)) {
+      if (p.alive && this.boss && this.boss.alive && !projectileHasHit(p, BOSS_TARGET_IDX)) {
         if (Math.hypot(this.boss.x - p.x, this.boss.z - p.z) < 3.0) {
-          p.hitSet.add(-99);
-          this.damageBoss(p.damage, p.element);
+          projectileMarkHit(p, BOSS_TARGET_IDX);
+          this.damageBoss(p.damage, p.element, 0, p.gaugeUnits, false);
+
+          // Solo-Boss Orbit Slash (「游剑绕斩」): seek_chain loops around Boss up to 3 times!
+          if (isSeekChain && p.pierceLeft > 1 && p.bossLoopCount < MYRIAD_SWORD_CONFIG.bossMaxOrbitLoops) {
+            p.bossLoopCount += 1;
+            p.bossOrbitTimer = 0.22;
+            p.targetIdx = BOSS_TARGET_IDX;
+            this.slashArcs.spawnCrossSlash(this.boss.x, 2.2, this.boss.z, 3.2, p.color.getHex());
+            const toBossAng = Math.atan2(this.boss.z - p.z, this.boss.x - p.x);
+            const tangentAng = toBossAng + (pIdx % 2 === 0 ? Math.PI * 0.56 : -Math.PI * 0.56);
+            p.speed = Math.min(MYRIAD_SWORD_CONFIG.maxSpeed, p.speed * 1.08);
+            p.vx = Math.cos(tangentAng) * p.speed;
+            p.vz = Math.sin(tangentAng) * p.speed;
+          }
+
           p.pierceLeft -= 1;
           if (p.pierceLeft <= 0) {
             p.alive = false;
@@ -5789,17 +6790,8 @@ export class Xianxia3DEngine {
       }
     }
 
-    // 10. Dash Ghosts
-    for (let i = this.dashGhosts.length - 1; i >= 0; i--) {
-      const dg = this.dashGhosts[i];
-      dg.life -= dt * 3.8;
-      (dg.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, dg.life * 0.55);
-      if (dg.life <= 0) {
-        this.scene.remove(dg.mesh);
-        disposeVfxObject(dg.mesh);
-        this.dashGhosts.splice(i, 1);
-      }
-    }
+    // 10. Instanced Dash Ghosts (0-GC single DrawCall!)
+    this.dashGhosts.update(dt);
 
     // 11. Minions (+ Fusion 「九霄极导天狱」 superconductive ice river aura!)
     const hasIceThunderFusion = this.activeFusions.has('fusion_ice_thunder');
@@ -6068,24 +7060,46 @@ export class Xianxia3DEngine {
       const g = this.xpGems[i];
       if (!g.alive) continue;
       g.life += dt;
+
+      if (g.kind === 'seed') {
+        // 「青木灵丹」 stays pulsing in place waiting for Thunder/Fire detonation!
+        if (g.life > SEED_BLOOM_CONFIG.seedDurationSec) {
+          g.alive = false;
+        }
+        continue;
+      }
+
       if (g.life > 16) {
         g.alive = false;
         continue;
       }
+
       const dx = this.heroX - g.x;
       const dz = this.heroZ - g.z;
       const dist = Math.hypot(dx, dz);
-      if (dist < magnetRadius) g.magnetized = true;
+      if (g.kind === 'orb') {
+        g.magnetized = true;
+      } else if (dist < magnetRadius) {
+        g.magnetized = true;
+      }
 
       if (g.magnetized) {
-        const speed = 26;
+        const speed = g.kind === 'orb' ? 30 : 26;
         g.x += (dx / Math.max(0.1, dist)) * speed * dt;
         g.z += (dz / Math.max(0.1, dist)) * speed * dt;
         g.y += (1.0 - g.y) * 10 * dt;
-        if (dist < 1.1) {
+        if (dist < (g.kind === 'orb' ? 1.25 : 1.1)) {
           g.alive = false;
           sfx.playXpPickup();
-          this.gainXp(g.value);
+          if (g.kind === 'orb') {
+            this.addUltimateChargeInternal(3.5);
+            for (const sl of this.spellSlots) {
+              if (sl.unlocked && sl.cooldownLeft > 0.25) {
+                sl.cooldownLeft = Math.max(0.25, sl.cooldownLeft - 0.12);
+              }
+            }
+          }
+          if (g.value > 0) this.gainXp(g.value);
         }
       } else {
         g.x += g.vx * dt;
@@ -6250,19 +7264,15 @@ export class Xianxia3DEngine {
 
   private spawnDashGhost(): void {
     const dashHex = this.dashElement ? ELEMENT_META[this.dashElement].colorHex : 0x7ef9ff;
-    const ghost = new THREE.Mesh(
-      new THREE.ConeGeometry(0.42, 1.35, 5),
-      new THREE.MeshBasicMaterial({
-        color: dashHex,
-        transparent: true,
-        opacity: 0.55,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      })
+    this.dashGhosts.spawn(
+      this.heroX,
+      1.0,
+      this.heroZ,
+      dashHex,
+      0.28,
+      Math.atan2(this.dashDirZ, this.dashDirX),
+      1.0
     );
-    ghost.position.set(this.heroX, 1.0, this.heroZ);
-    this.scene.add(ghost);
-    this.dashGhosts.push({ mesh: ghost, life: 1 });
     this.glowBursts.emitTrail(this.heroX, 1.0, this.heroZ, dashHex, 1.45);
   }
 
@@ -6330,27 +7340,26 @@ export class Xianxia3DEngine {
   }
 
   private syncInstancedVisuals(): void {
+    // 1. Minions, Shadows & Fast 8-Face Ice Cages — Compact Packing + Inline 16-Float Matrices (0 Object3D overhead!)
     const uvArr = this.minionUvOffsets;
     const tintArr = this.minionTints;
     const flashArr = this.minionFlashes;
     const squashArr = this.minionSquashes;
+    const spriteMatArr = this.minionSpriteMesh.instanceMatrix.array;
+    const shadowMatArr = this.minionShadowMesh.instanceMatrix.array;
+    const iceMatArr = this.minionIceMesh.instanceMatrix.array;
+    const burnBlink = Math.floor(this.elapsed * 12) % 2 === 0;
+    const poisonBlink = Math.floor(this.elapsed * 8) % 2 === 0;
 
+    let activeMinions = 0;
+    let activeIce = 0;
     for (let i = 0; i < MAX_MINIONS; i++) {
       const m = this.minions[i];
-      const i2 = i * 2;
-      const i3 = i * 3;
-      if (!m.alive) {
-        squashArr[i2] = 0;
-        squashArr[i2 + 1] = 0;
-        this.dummy.position.set(0, -60, 0);
-        this.dummy.rotation.set(0, 0, 0);
-        this.dummy.scale.set(0, 0, 0);
-        this.dummy.updateMatrix();
-        this.minionShadowMesh.setMatrixAt(i, this.dummy.matrix);
-        this.minionIceMesh.setMatrixAt(i, this.dummy.matrix);
-        continue;
-      }
+      if (!m.alive) continue;
 
+      const slot = activeMinions++;
+      const s2 = slot * 2;
+      const s3 = slot * 3;
       const jitterX = m.shockTimer > 0 ? (Math.random() - 0.5) * 0.28 : 0;
       const bounceY = m.y === 0 && m.freezeTimer <= 0 ? Math.abs(Math.sin(this.elapsed * 9.5 + i)) * 0.16 : 0;
       const baseSize = m.scale * 2.55;
@@ -6362,123 +7371,161 @@ export class Xianxia3DEngine {
           ? 0
           : Math.sin(this.elapsed * 9.5 + i) * 0.085;
 
-      this.dummy.position.set(m.x + jitterX, m.y + bounceY, m.z);
-      this.dummy.rotation.set(0, 0, rollAngle);
-      this.dummy.scale.set(1, 1, 1);
-      this.dummy.updateMatrix();
-      this.minionSpriteMesh.setMatrixAt(i, this.dummy.matrix);
+      writeMatrixZ(spriteMatArr, slot, m.x + jitterX, m.y + bounceY, m.z, rollAngle, 1, 1, 1);
 
-      uvArr[i2] = m.uvOffsetX;
-      uvArr[i2 + 1] = m.uvOffsetY;
-      squashArr[i2] = wScale;
-      squashArr[i2 + 1] = hScale;
+      uvArr[s2] = m.uvOffsetX;
+      uvArr[s2 + 1] = m.uvOffsetY;
+      squashArr[s2] = wScale;
+      squashArr[s2 + 1] = hScale;
 
-      if (m.hitFlash > 0) {
-        flashArr[i] = 1.0;
-      } else if (m.freezeTimer > 0) {
-        flashArr[i] = -1.0;
-      } else {
-        flashArr[i] = 0.0;
-      }
+      flashArr[slot] = m.hitFlash > 0 ? 1.0 : m.freezeTimer > 0 ? -1.0 : 0.0;
 
-      if (m.burnTimer > 0 && Math.floor(this.elapsed * 12) % 2 === 0) {
-        tintArr[i3] = 1.28;
-        tintArr[i3 + 1] = 0.65;
-        tintArr[i3 + 2] = 0.34;
-      } else if (m.poisonTimer > 0 && Math.floor(this.elapsed * 8) % 2 === 0) {
-        tintArr[i3] = 0.55;
-        tintArr[i3 + 1] = 1.24;
-        tintArr[i3 + 2] = 0.62;
+      if (m.burnTimer > 0 && burnBlink) {
+        tintArr[s3] = 1.28;
+        tintArr[s3 + 1] = 0.65;
+        tintArr[s3 + 2] = 0.34;
+      } else if (m.poisonTimer > 0 && poisonBlink) {
+        tintArr[s3] = 0.55;
+        tintArr[s3 + 1] = 1.24;
+        tintArr[s3 + 2] = 0.62;
       } else if (m.isElite) {
-        tintArr[i3] = 1.32;
-        tintArr[i3 + 1] = 1.12;
-        tintArr[i3 + 2] = 0.55;
+        tintArr[s3] = 1.32;
+        tintArr[s3 + 1] = 1.12;
+        tintArr[s3 + 2] = 0.55;
       } else {
-        tintArr[i3] = 1.0;
-        tintArr[i3 + 1] = 1.0;
-        tintArr[i3 + 2] = 1.0;
+        tintArr[s3] = 1.0;
+        tintArr[s3 + 1] = 1.0;
+        tintArr[s3 + 2] = 1.0;
       }
 
-      this.dummy.position.set(m.x, 0.04, m.z);
-      this.dummy.rotation.set(0, 0, 0);
       const shScale = m.scale * Math.max(0.35, 1 - m.y * 0.12) * 1.15;
-      this.dummy.scale.set(shScale, shScale, shScale);
-      this.dummy.updateMatrix();
-      this.minionShadowMesh.setMatrixAt(i, this.dummy.matrix);
+      writeMatrixScaleOnly(shadowMatArr, slot, m.x, 0.04, m.z, shScale);
 
       if (m.freezeTimer > 0 && !m.dying) {
-        this.dummy.position.set(m.x, m.y + 0.68 * m.scale, m.z);
-        this.dummy.rotation.set(0, i + this.elapsed * 0.6, 0);
-        this.dummy.scale.set(m.scale * 1.12, m.scale * 1.35, m.scale * 1.12);
-      } else {
-        this.dummy.position.set(0, -60, 0);
-        this.dummy.scale.set(0, 0, 0);
+        writeMatrixY(
+          iceMatArr,
+          activeIce++,
+          m.x,
+          m.y + 0.68 * m.scale,
+          m.z,
+          i + this.elapsed * 0.6,
+          m.scale * 1.12,
+          m.scale * 1.35,
+          m.scale * 1.12
+        );
       }
-      this.dummy.updateMatrix();
-      this.minionIceMesh.setMatrixAt(i, this.dummy.matrix);
     }
-    this.minionSpriteMesh.instanceMatrix.needsUpdate = true;
-    this.minionUvAttr.needsUpdate = true;
-    this.minionTintAttr.needsUpdate = true;
-    this.minionFlashAttr.needsUpdate = true;
-    this.minionSquashAttr.needsUpdate = true;
-    this.minionShadowMesh.instanceMatrix.needsUpdate = true;
-    this.minionIceMesh.instanceMatrix.needsUpdate = true;
 
+    this.minionSpriteMesh.count = activeMinions;
+    this.minionShadowMesh.count = activeMinions;
+    if (activeMinions > 0 || this.prevMinionCount !== 0) {
+      this.minionSpriteMesh.instanceMatrix.needsUpdate = true;
+      this.minionUvAttr.needsUpdate = true;
+      this.minionTintAttr.needsUpdate = true;
+      this.minionFlashAttr.needsUpdate = true;
+      this.minionSquashAttr.needsUpdate = true;
+      this.minionShadowMesh.instanceMatrix.needsUpdate = true;
+    }
+    this.prevMinionCount = activeMinions;
+
+    this.minionIceMesh.count = activeIce;
+    if (activeIce > 0 || this.prevIceCount !== 0) {
+      this.minionIceMesh.instanceMatrix.needsUpdate = true;
+    }
+    this.prevIceCount = activeIce;
+
+    // 2. Debris Shards — Compact Packing
+    const debrisMatArr = this.debrisMesh.instanceMatrix.array;
+    let activeDebris = 0;
     for (let i = 0; i < MAX_DEBRIS; i++) {
       const d = this.debris[i];
-      if (!d.alive) {
-        this.dummy.position.set(0, -60, 0);
-        this.dummy.scale.set(0, 0, 0);
-      } else {
-        const s = d.scale * (1 - d.life / d.maxLife);
-        this.dummy.position.set(d.x, d.y, d.z);
-        this.dummy.rotation.set(d.rx, d.ry, 0);
-        this.dummy.scale.set(s, s, s);
-        this.debrisMesh.setColorAt(i, d.color);
-      }
-      this.dummy.updateMatrix();
-      this.debrisMesh.setMatrixAt(i, this.dummy.matrix);
+      if (!d.alive) continue;
+      const slot = activeDebris++;
+      const s = d.scale * (1 - d.life / d.maxLife);
+      writeMatrixXY(debrisMatArr, slot, d.x, d.y, d.z, d.rx, d.ry, s);
+      this.debrisMesh.setColorAt(slot, d.color);
     }
-    this.debrisMesh.instanceMatrix.needsUpdate = true;
-    if (this.debrisMesh.instanceColor) this.debrisMesh.instanceColor.needsUpdate = true;
+    this.debrisMesh.count = activeDebris;
+    if (activeDebris > 0 || this.prevDebrisCount !== 0) {
+      this.debrisMesh.instanceMatrix.needsUpdate = true;
+      if (this.debrisMesh.instanceColor) this.debrisMesh.instanceColor.needsUpdate = true;
+    }
+    this.prevDebrisCount = activeDebris;
 
+    // 3. XP Gems, Golden 「天道灵珠」 Orbs & Emerald 「青木灵丹」 Seeds — Compact Packing (0 new DC!)
+    const xpMatArr = this.xpMesh.instanceMatrix.array;
+    let activeXp = 0;
     for (let i = 0; i < MAX_XP; i++) {
       const g = this.xpGems[i];
-      if (!g.alive) {
-        this.dummy.position.set(0, -60, 0);
-        this.dummy.scale.set(0, 0, 0);
+      if (!g.alive) continue;
+      const slot = activeXp++;
+      if (g.kind === 'seed') {
+        const pulse = 1.32 + Math.sin(this.elapsed * 7.5 + i) * 0.14;
+        writeMatrixY(
+          xpMatArr,
+          slot,
+          g.x,
+          g.y + Math.sin(this.elapsed * 4.5 + i) * 0.12,
+          g.z,
+          this.elapsed * 2.2 + i,
+          pulse,
+          pulse * 1.15,
+          pulse
+        );
+        this.xpMesh.setColorAt(slot, XP_COLOR_SEED);
+      } else if (g.kind === 'orb') {
+        writeMatrixY(
+          xpMatArr,
+          slot,
+          g.x,
+          g.y + Math.sin(this.elapsed * 9 + i) * 0.1,
+          g.z,
+          this.elapsed * 6 + i,
+          1.15,
+          1.35,
+          1.15
+        );
+        this.xpMesh.setColorAt(slot, XP_COLOR_ORB);
       } else {
-        this.dummy.position.set(g.x, g.y + Math.sin(this.elapsed * 6 + i) * 0.1, g.z);
-        this.dummy.rotation.set(0, this.elapsed * 3 + i, 0);
-        this.dummy.scale.set(0.88, 1.25, 0.88);
+        writeMatrixY(
+          xpMatArr,
+          slot,
+          g.x,
+          g.y + Math.sin(this.elapsed * 6 + i) * 0.1,
+          g.z,
+          this.elapsed * 3 + i,
+          0.88,
+          1.25,
+          0.88
+        );
+        this.xpMesh.setColorAt(slot, XP_COLOR_NORMAL);
       }
-      this.dummy.updateMatrix();
-      this.xpMesh.setMatrixAt(i, this.dummy.matrix);
     }
-    this.xpMesh.instanceMatrix.needsUpdate = true;
+    this.xpMesh.count = activeXp;
+    if (activeXp > 0 || this.prevXpCount !== 0) {
+      this.xpMesh.instanceMatrix.needsUpdate = true;
+      if (this.xpMesh.instanceColor) this.xpMesh.instanceColor.needsUpdate = true;
+    }
+    this.prevXpCount = activeXp;
 
+    // 4. Flying Swords & Seek-Chain Projectiles — Compact Packing
+    const projMatArr = this.projMesh.instanceMatrix.array;
+    let activeProj = 0;
     for (let i = 0; i < MAX_PROJECTILES; i++) {
       const p = this.projectiles[i];
-      if (!p.alive) {
-        this.dummy.position.set(0, -60, 0);
-        this.dummy.scale.set(0, 0, 0);
-      } else {
-        this.dummy.position.set(p.x, p.y, p.z);
-        if (p.trajectory === 'boomerang' && p.returning) {
-          this.dummy.rotation.set(0, this.elapsed * 22 + i, 0);
-        } else {
-          this.dummy.rotation.set(0, -Math.atan2(p.vz, p.vx), 0);
-        }
-        const swordVisScale = p.scale * 1.32;
-        this.dummy.scale.set(swordVisScale, swordVisScale, swordVisScale);
-        this.projMesh.setColorAt(i, p.color);
-      }
-      this.dummy.updateMatrix();
-      this.projMesh.setMatrixAt(i, this.dummy.matrix);
+      if (!p.alive) continue;
+      const slot = activeProj++;
+      const rotY = p.trajectory === 'boomerang' && p.returning ? this.elapsed * 22 + i : -Math.atan2(p.vz, p.vx);
+      const swordVisScale = p.scale * 1.32;
+      writeMatrixY(projMatArr, slot, p.x, p.y, p.z, rotY, swordVisScale, swordVisScale, swordVisScale);
+      this.projMesh.setColorAt(slot, p.color);
     }
-    this.projMesh.instanceMatrix.needsUpdate = true;
-    if (this.projMesh.instanceColor) this.projMesh.instanceColor.needsUpdate = true;
+    this.projMesh.count = activeProj;
+    if (activeProj > 0 || this.prevProjCount !== 0) {
+      this.projMesh.instanceMatrix.needsUpdate = true;
+      if (this.projMesh.instanceColor) this.projMesh.instanceColor.needsUpdate = true;
+    }
+    this.prevProjCount = activeProj;
   }
 
   private updateCamera(dt: number): void {
@@ -6506,19 +7553,17 @@ export class Xianxia3DEngine {
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
 
-    interface ProjectedPop {
-      pop: FloatingPop;
-      sx: number;
-      sy: number;
-      alpha: number;
-      elastic: number;
-      fontSize: number;
-    }
-    const normalItems: ProjectedPop[] = [];
-    const pillItems: ProjectedPop[] = [];
+    const normalItems = this.hudNormalItems;
+    const pillItems = this.hudPillItems;
+    normalItems.length = 0;
+    pillItems.length = 0;
 
-    for (const pop of this.pops) {
+    const popCap = this.vfxBudget.getState().popPerFrameCap;
+    const popCount = this.pops.length;
+    for (let i = 0; i < popCount; i++) {
+      const pop = this.pops[i];
       this.projVec.set(pop.worldX, pop.worldY, pop.worldZ).project(this.camera);
       if (this.projVec.z > 1) continue;
       const sx = (this.projVec.x * 0.5 + 0.5) * this.viewW;
@@ -6545,62 +7590,84 @@ export class Xianxia3DEngine {
           }
         }
       }
+      // Font-size bucketing minimizes Canvas2D ctx.font switches (<= 2 pill font sizes!)
+      pillItems.sort((a, b) => a.fontSize - b.fontSize);
     }
 
-    const drawList = [...normalItems, ...pillItems];
-    for (const item of drawList) {
+    let drawn = 0;
+
+    // Pass 1: Normal damage numbers (single ctx.font switch, 0 measureText!)
+    if (normalItems.length > 0 && drawn < popCap) {
+      ctx.font = '900 15px "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.lineWidth = 3.8;
+      ctx.strokeStyle = 'rgba(5, 12, 16, 0.92)';
+      for (let i = 0; i < normalItems.length && drawn < popCap; i++) {
+        const item = normalItems[i];
+        const effScale = item.pop.scale * item.elastic;
+        ctx.save();
+        ctx.globalAlpha = item.alpha;
+        ctx.translate(item.sx, item.sy);
+        ctx.scale(effScale, effScale);
+        ctx.strokeText(item.pop.text, 0, 0);
+        ctx.fillStyle = item.pop.color;
+        ctx.fillText(item.pop.text, 0, 0);
+        ctx.restore();
+        drawn++;
+      }
+    }
+
+    // Pass 2: Special Pills (0 measureText — uses cached pop.cachedWidth, bucketed by fontSize!)
+    let activePillFont = 0;
+    for (let i = 0; i < pillItems.length && drawn < popCap; i++) {
+      const item = pillItems[i];
       const { pop, sx, sy, alpha, elastic, fontSize } = item;
+      if (fontSize !== activePillFont) {
+        activePillFont = fontSize;
+        ctx.font = `900 ${fontSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+      }
+      const effScale = pop.scale * elastic;
+      const tw = pop.cachedWidth > 0 ? pop.cachedWidth : pop.text.length * fontSize * 0.72;
+      const halfPillScreenW = (tw * 0.5 + 10) * effScale;
+      const drawX = Math.max(halfPillScreenW + 10, Math.min(this.viewW - halfPillScreenW - 10, sx));
+
       ctx.save();
       ctx.globalAlpha = alpha;
-      const effScale = pop.scale * elastic;
-      ctx.font = `900 ${fontSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
-
-      let drawX = sx;
-      let tw = 0;
-      if (pop.tier !== 'normal') {
-        tw = ctx.measureText(pop.text).width;
-        const halfPillScreenW = (tw * 0.5 + 10) * effScale;
-        drawX = Math.max(halfPillScreenW + 10, Math.min(this.viewW - halfPillScreenW - 10, sx));
-      }
-
       ctx.translate(drawX, sy);
       ctx.scale(effScale, effScale);
 
-      if (pop.tier !== 'normal') {
-        const padX = 9;
-        const pillH = fontSize + 8;
-        const r = pillH * 0.5;
-        const x0 = -tw * 0.5 - padX;
-        const y0 = -pillH * 0.5;
-        const w = tw + padX * 2;
-        ctx.beginPath();
-        ctx.moveTo(x0 + r, y0);
-        ctx.lineTo(x0 + w - r, y0);
-        ctx.arcTo(x0 + w, y0, x0 + w, y0 + r, r);
-        ctx.arcTo(x0 + w, y0 + pillH, x0 + w - r, y0 + pillH, r);
-        ctx.lineTo(x0 + r, y0 + pillH);
-        ctx.arcTo(x0, y0 + pillH, x0, y0 + r, r);
-        ctx.arcTo(x0, y0, x0 + r, y0, r);
-        ctx.closePath();
-        ctx.fillStyle =
-          pop.tier === 'boss_counter'
-            ? 'rgba(12, 22, 34, 0.82)'
-            : pop.tier === 'synergy'
-              ? 'rgba(18, 16, 30, 0.78)'
-              : 'rgba(8, 22, 26, 0.74)';
-        ctx.fill();
-        ctx.lineWidth = 1.6;
-        ctx.strokeStyle = pop.color;
-        ctx.stroke();
-      }
+      const padX = 9;
+      const pillH = fontSize + 8;
+      const r = pillH * 0.5;
+      const x0 = -tw * 0.5 - padX;
+      const y0 = -pillH * 0.5;
+      const w = tw + padX * 2;
+      ctx.beginPath();
+      ctx.moveTo(x0 + r, y0);
+      ctx.lineTo(x0 + w - r, y0);
+      ctx.arcTo(x0 + w, y0, x0 + w, y0 + r, r);
+      ctx.arcTo(x0 + w, y0 + pillH, x0 + w - r, y0 + pillH, r);
+      ctx.lineTo(x0 + r, y0 + pillH);
+      ctx.arcTo(x0, y0 + pillH, x0, y0 + r, r);
+      ctx.arcTo(x0, y0, x0 + r, y0, r);
+      ctx.closePath();
+      ctx.fillStyle =
+        pop.tier === 'boss_counter'
+          ? 'rgba(12, 22, 34, 0.82)'
+          : pop.tier === 'synergy'
+            ? 'rgba(18, 16, 30, 0.78)'
+            : 'rgba(8, 22, 26, 0.74)';
+      ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = pop.color;
+      ctx.stroke();
 
-      ctx.lineWidth = pop.tier === 'normal' ? 3.8 : 4.2;
-      ctx.lineJoin = 'round';
+      ctx.lineWidth = 4.2;
       ctx.strokeStyle = 'rgba(5, 12, 16, 0.92)';
       ctx.strokeText(pop.text, 0, 0);
       ctx.fillStyle = pop.color;
       ctx.fillText(pop.text, 0, 0);
       ctx.restore();
+      drawn++;
     }
 
     if (!this.onTitleScreen) {
@@ -6676,6 +7743,7 @@ export class Xianxia3DEngine {
     }
 
     const stage = getStageSpec(this.currentStageId);
+    const budget = this.vfxBudget.getState();
     this.events.onHudUpdate({
       realmName: this.getRealmName(),
       level: this.level,
@@ -6732,6 +7800,10 @@ export class Xianxia3DEngine {
       perfectDashBuffLeft: this.perfectDashBuffLeft,
       perfStats: { ...this.perfStats },
       qualityPreset: this.qualityPreset,
+      vfxBudgetTier: budget.tier,
+      vfxBudgetLabel: budget.label,
+      vfxBudgetNotice: budget.noticeText,
+      dualResonances: this.dualResonances.map((r) => ({ ...r })),
       spiritStones: sectMeta.getProfile().spiritStones,
       bossKillsThisRun: this.bossKillsThisRun,
       stageId: stage.id,

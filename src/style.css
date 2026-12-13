@@ -5574,4 +5574,168 @@ body {
     max-height: 90vh;
     overflow-y: auto;
   }
+
+  /* #24 Portrait polish: keep transient toast & guide pill clear of top-right tools and bottom thumb controls */
+  .toast-banner {
+    top: 132px;
+    max-width: 88vw;
+    font-size: 11.5px;
+    padding: 5px 12px;
+  }
+
+  .toast-banner.boss-active {
+    top: 212px;
+  }
+
+  .guide-pill {
+    bottom: 164px;
+    max-width: 92vw;
+    padding: 4px 10px;
+    font-size: 11px;
+  }
+
+  .hud-right-col {
+    max-width: 124px;
+  }
+
+  .vfx-guard-pill {
+    max-width: 124px;
+    font-size: 9.5px;
+    padding: 2px 6px;
+  }
+}
+
+/* ==================== ROUND 11 WAVE 2B: 3-COL BRANCH, VFX GUARD, RESONANCE & ROLE TAGS ==================== */
+
+.hud-right-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  pointer-events: none;
+}
+
+.hud-right-col > * {
+  pointer-events: auto;
+}
+
+.vfx-guard-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(250, 204, 21, 0.58);
+  background: linear-gradient(155deg, rgba(46, 32, 10, 0.9), rgba(14, 18, 22, 0.94));
+  color: #fef08a;
+  font-size: 10.5px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 240px;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.36);
+}
+
+.vfx-guard-pill.is-tier-3 {
+  border-color: rgba(52, 211, 153, 0.72);
+  color: #a7f3d0;
+  background: linear-gradient(155deg, rgba(12, 66, 52, 0.92), rgba(7, 24, 22, 0.95));
+}
+
+.vfx-tier-chip {
+  font-size: 9.5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-weight: 800;
+  background: rgba(52, 211, 153, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #a7f3d0;
+}
+
+.vfx-tier-chip.is-tier-2,
+.vfx-tier-chip.is-tier-3 {
+  background: rgba(250, 204, 21, 0.18);
+  border-color: rgba(250, 204, 21, 0.55);
+  color: #fef08a;
+}
+
+.causal-resonance-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.resonance-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  color: #f8fafc;
+  background: color-mix(in srgb, var(--res-c, #fde047) 26%, rgba(8, 20, 28, 0.92));
+  border: 1px solid color-mix(in srgb, var(--res-c, #fde047) 75%, #fff);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--res-c, #fde047) 28%, transparent);
+}
+
+.up-tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.role-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 800;
+  color: #fffef5;
+  background: color-mix(in srgb, var(--rc, #38bdf8) 26%, rgba(10, 24, 30, 0.92));
+  border: 1px solid color-mix(in srgb, var(--rc, #38bdf8) 70%, rgba(255, 255, 255, 0.45));
+}
+
+.branch-modal.is-wide-3 {
+  max-width: 980px;
+}
+
+.branch-grid.cols-3 {
+  grid-template-columns: repeat(3, 1fr);
+  gap: 11px;
+}
+
+.branch-card.is-side-c {
+  border-color: rgba(94, 234, 212, 0.72);
+  background: linear-gradient(
+    165deg,
+    rgba(10, 48, 58, 0.96) 0%,
+    rgba(14, 32, 46, 0.96) 55%,
+    rgba(28, 22, 10, 0.96) 100%
+  );
+  box-shadow: 0 0 22px rgba(92, 225, 230, 0.2);
+}
+
+.branch-side-pill.is-side-c {
+  background: linear-gradient(90deg, rgba(20, 184, 166, 0.38), rgba(250, 204, 21, 0.34));
+  border-color: rgba(126, 249, 255, 0.85);
+  color: #ccfbf1;
+}
+
+.comp-branch-pair.cols-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.comp-branch-mini.is-side-c {
+  border-color: rgba(94, 234, 212, 0.58);
+}
+
+@media (max-width: 900px) {
+  .branch-grid.cols-3,
+  .comp-branch-pair.cols-3 {
+    grid-template-columns: 1fr;
+  }
 }

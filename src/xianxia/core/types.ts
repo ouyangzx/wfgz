@@ -13,7 +13,32 @@ export type SpellCarrier =
   | 'deploy_turret';
 
 /** Stage 2: Movement / flight logic of projectiles & entities */
-export type TrajectoryBehavior = 'straight' | 'homing' | 'boomerang' | 'slither';
+export type TrajectoryBehavior = 'straight' | 'homing' | 'boomerang' | 'slither' | 'seek_chain';
+
+/** Genshin-inspired 2-tier Internal Cooldown (ICD) group: protects heavy nukes from rapid-hit aura stripping! */
+export type IcdGroup = 'standard_3hit' | 'zero_icd';
+
+/** 3-Track Elemental Reaction specialization: Amplifying × Transformative × Seed Bloom (青木灵丹) */
+export type ReactionTrack = 'amplifying' | 'transformative' | 'seed_bloom';
+
+/** Concise player-facing combat role tag surfaced on cards & Codex */
+export type SkillRoleTag = 'on_field' | 'off_field' | 'primer' | 'detonator';
+
+export interface VfxBudgetSnapshot {
+  tier: 0 | 1 | 2 | 3;
+  label: string;
+  noticeText: string | null;
+  particleScale: number;
+  causalPerFrameCap: number;
+}
+
+export interface DualResonanceInfo {
+  id: string;
+  element: ElementType;
+  icon: string;
+  name: string;
+  desc: string;
+}
 
 /** Stage 3: Composable causal triggers ("Path of Exile / Noita" style depth!) */
 export type SpellTrigger =
@@ -42,6 +67,7 @@ export type CoreSlotKey = 'sword' | 'ice' | 'lightning' | 'vortex';
 export type SkillBranchId =
   | 'sword_giant'
   | 'sword_tempest'
+  | 'sword_myriad'
   | 'ice_twin'
   | 'ice_meteor'
   | 'thunder_pillar'
@@ -57,7 +83,8 @@ export type FusionRecipeId =
   | 'fusion_sword_fire'
   | 'fusion_ice_thunder'
   | 'fusion_sword_ice'
-  | 'fusion_tower_sword';
+  | 'fusion_tower_sword'
+  | 'fusion_myriad_thunder';
 
 export type Lv4ImprintId =
   | 'sword_cd_refund'
@@ -83,6 +110,7 @@ export interface FusionRecipeSpec {
   formula: string;
   requiredSlots: CoreSlotKey[];
   minSlotLevel: number;
+  requiredBranch?: SkillBranchId;
   requiredSynergy?: { id: Exclude<CausalSynergyId, 'elemental_reaction'>; minCount: number };
   requiresTriTower?: boolean;
   description: string;
@@ -136,7 +164,7 @@ export interface CausalTierSpec {
 export interface SkillBranchSpec {
   id: SkillBranchId;
   slotKey: CoreSlotKey;
-  side: 'A' | 'B';
+  side: 'A' | 'B' | 'C';
   name: string;
   subtitle: string;
   icon: string;
@@ -260,6 +288,10 @@ export interface ElementalReactionSpec {
   consumeStatus: boolean;
   applyStatus?: StatusEffectType;
   chainTargets?: number;
+  /** Genshin-inspired lightweight causality 2.0 metadata (optional for backward compatibility). */
+  track?: ReactionTrack;
+  fieldConsumeUnits?: number;
+  bossShieldGaugeShred?: number;
 }
 
 /**
@@ -283,6 +315,9 @@ export interface SpellSpec {
   baseRadius: number;
   baseCount: number;
   pierce: number;
+  icdGroup?: IcdGroup;
+  gaugeUnits?: number;
+  roleTag?: SkillRoleTag;
   towerKind?: TowerKind;
   isCustom?: boolean;
   mantra?: string;
@@ -441,6 +476,7 @@ export interface UpgradeApplyContext {
   levelUpSlotIfUnlocked?: (slotKey: string, delta?: number) => void;
   activateFusion?: (fusionId: FusionRecipeId) => void;
   grantTranscensionAffix?: (affix: TranscensionAffixId) => void;
+  enableMyriadEcho?: () => void;
 }
 
 export interface BossHudInfo {
@@ -530,6 +566,10 @@ export interface GameHudSnapshot {
   causalTier?: CausalTierLevel;
   causalTierName?: string;
   omniscientElementLeft?: number;
+  vfxBudgetTier?: number;
+  vfxBudgetLabel?: string;
+  vfxBudgetNotice?: string | null;
+  dualResonances?: DualResonanceInfo[];
   perfStats?: {
     fps: number;
     frameMs: number;
@@ -553,6 +593,7 @@ export interface CombatContext {
   ascendStacks?: number;
   activeFusions?: FusionRecipeId[];
   omniscientElement?: ElementType | null;
+  myriadVolleyIndex?: number;
   findNearestEnemy: (x: number, z: number, maxRange: number) => { x: number; z: number } | null;
   findDensestCluster: () => { x: number; z: number };
   getBossPosition: () => { x: number; z: number } | null;
@@ -570,6 +611,36 @@ export interface CombatContext {
     triggers?: SpellTrigger[];
     isChild?: boolean;
     isMega?: boolean;
+    icdGroup?: IcdGroup;
+    gaugeUnits?: number;
+    hoverTimer?: number;
+    hoverAngle?: number;
+    hoverRadius?: number;
+    targetIdx?: number;
+  }) => void;
+  /** Track S: spawns a staggered lotus-arc hover sword behind the hero with seek_chain tracking. */
+  spawnMyriadHoverSword?: (opts: {
+    hoverAngle: number;
+    hoverRadius: number;
+    hoverDelay: number;
+    hoverHeight?: number;
+    damage: number;
+    element: ElementType;
+    pierce: number;
+    scale: number;
+    colorHex: number;
+    triggers?: SpellTrigger[];
+    targetIdx?: number;
+    isRingBurst?: boolean;
+    icdGroup?: IcdGroup;
+    gaugeUnits?: number;
+  }) => void;
+  /** Track S: triggers the upright 4.8m cyan-gold Bagua Sword Halo behind hero (0 extra DrawCall). */
+  onMyriadVolleyHalo?: (opts: {
+    radius: number;
+    colorHex: number;
+    isGrandBurst: boolean;
+    swordCount: number;
   }) => void;
   spawnFrostWave: (opts: {
     x: number;
@@ -700,6 +771,14 @@ export const TRAJECTORY_LABELS: Record<TrajectoryBehavior, string> = {
   homing: '御剑追踪',
   boomerang: '回旋二段割草',
   slither: '游龙蛇行留痕',
+  seek_chain: '凌霄追踪连追',
+};
+
+export const SKILL_ROLE_LABELS: Record<SkillRoleTag, { label: string; icon: string; color: string }> = {
+  on_field: { label: '驻场主C', icon: '⚔️', color: '#fbbf24' },
+  off_field: { label: '脱手后台', icon: '🔥', color: '#fb923c' },
+  primer: { label: '先手挂元素', icon: '❄️', color: '#38bdf8' },
+  detonator: { label: '高频引爆', icon: '⚡', color: '#c084fc' },
 };
 
 export const ARCHETYPE_LABELS: Record<

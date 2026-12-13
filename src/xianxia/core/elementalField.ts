@@ -20,7 +20,8 @@ export type FieldReactionId =
   | 'thunder_overload'
   | 'magma_quake'
   | 'plague_detonate'
-  | 'ice_shatter';
+  | 'ice_shatter'
+  | 'wood_water_bloom';
 
 export interface FieldSample {
   ice: number;
@@ -238,6 +239,108 @@ export class ElementalFieldEngine {
   }
 
   /**
+   * Asymmetric gauge-unit consumption (DOC-05 §6.2):
+   * Subtracts `units` (e.g. 0.40U reverse / 0.85U forward) from the chosen element channel
+   * in O(r^2) with zero allocations, preserving lingering strong 1.0U fields for multi-reactions!
+   */
+  public consumeChannelAt(
+    wx: number,
+    wz: number,
+    element: ElementType,
+    units: number,
+    radius = FIELD_CELL_SIZE * 1.15
+  ): number {
+    let target: Float32Array | null = null;
+    if (element === 'water') target = this.ice;
+    else if (element === 'fire') target = this.fire;
+    else if (element === 'thunder') target = this.thunder;
+    else if (element === 'wood') target = this.poison;
+    if (!target || units <= 0 || radius <= 0) return 0;
+
+    const rSq = radius * radius;
+    const minC = Math.max(0, Math.floor((wx - radius - FIELD_MIN_X) / FIELD_CELL_SIZE));
+    const maxC = Math.min(FIELD_COLS - 1, Math.floor((wx + radius - FIELD_MIN_X) / FIELD_CELL_SIZE));
+    const minR = Math.max(0, Math.floor((wz - radius - FIELD_MIN_Z) / FIELD_CELL_SIZE));
+    const maxR = Math.min(FIELD_ROWS - 1, Math.floor((wz + radius - FIELD_MIN_Z) / FIELD_CELL_SIZE));
+    if (minC > maxC || minR > maxR) return 0;
+
+    let mutated = 0;
+    for (let row = minR; row <= maxR; row++) {
+      const cz = this.rowToWorldZ(row);
+      const dz = cz - wz;
+      const dzSq = dz * dz;
+      const rowOff = row * FIELD_COLS;
+      for (let col = minC; col <= maxC; col++) {
+        const idx = rowOff + col;
+        const cur = target[idx];
+        if (cur <= 0.01) continue;
+        const dx = this.colToWorldX(col) - wx;
+        if (dx * dx + dzSq > rSq) continue;
+        const next = cur - units;
+        target[idx] = next > 0.015 ? next : 0;
+        mutated++;
+      }
+    }
+    if (mutated > 0) this.dirty = true;
+    return mutated;
+  }
+
+  /**
+   * Zero-GC Water + Wood bloom detector for Track 3「青木灵丹」seed condensation.
+   * Returns a reused scratch FieldPoint if eligible cells exist (consumes 0.40U cleanly).
+   */
+  public detectBloomAt(
+    wx: number,
+    wz: number,
+    incoming: ElementType,
+    radius = FIELD_CELL_SIZE * 1.4
+  ): FieldPoint | null {
+    if (incoming !== 'water' && incoming !== 'wood') return null;
+    const targetArr = incoming === 'water' ? this.poison : this.ice;
+    const rSq = radius * radius;
+    const minC = Math.max(0, Math.floor((wx - radius - FIELD_MIN_X) / FIELD_CELL_SIZE));
+    const maxC = Math.min(FIELD_COLS - 1, Math.floor((wx + radius - FIELD_MIN_X) / FIELD_CELL_SIZE));
+    const minR = Math.max(0, Math.floor((wz - radius - FIELD_MIN_Z) / FIELD_CELL_SIZE));
+    const maxR = Math.min(FIELD_ROWS - 1, Math.floor((wz + radius - FIELD_MIN_Z) / FIELD_CELL_SIZE));
+    if (minC > maxC || minR > maxR) return null;
+
+    let bestIdx = -1;
+    let bestVal = 0.16;
+    for (let row = minR; row <= maxR; row++) {
+      const cz = this.rowToWorldZ(row);
+      const dz = cz - wz;
+      const dzSq = dz * dz;
+      const rowOff = row * FIELD_COLS;
+      for (let col = minC; col <= maxC; col++) {
+        const idx = rowOff + col;
+        if (this.reactCd[idx] > 0) continue;
+        const v = targetArr[idx];
+        if (v <= bestVal) continue;
+        const dx = this.colToWorldX(col) - wx;
+        if (dx * dx + dzSq > rSq) continue;
+        bestVal = v;
+        bestIdx = idx;
+      }
+    }
+    if (bestIdx === -1) return null;
+
+    const row = (bestIdx / FIELD_COLS) | 0;
+    const col = bestIdx - row * FIELD_COLS;
+    const cx = this.colToWorldX(col);
+    const cz = this.rowToWorldZ(row);
+    const nextVal = targetArr[bestIdx] - 0.4;
+    targetArr[bestIdx] = nextVal > 0.015 ? nextVal : 0;
+    this.flash[bestIdx] = 0.9;
+    this.reactCd[bestIdx] = REACTION_COOLDOWN_SEC;
+    this.dirty = true;
+
+    const pt = this.arcPointPool[0];
+    pt.x = cx;
+    pt.z = cz;
+    return pt;
+  }
+
+  /**
    * Advances element decay & reaction cooldowns across all 288 cells and uploads the 1.15 KB RGBA
    * DataTexture ONLY when at least one cell is active or newly cleared. Returns active cell count.
    */
@@ -386,7 +489,7 @@ export class ElementalFieldEngine {
       }
     }
 
-    // Priority 1: Ice + Thunder -> Superconduct Shatter (inline BFS across up to 22 connected ice cells!)
+    // Priority 1: Ice + Thunder -> Superconduct Shatter (asymmetric 0.40U consume so strong ice supports 2-3 waves!)
     if (incoming === 'thunder' && bestIceIdx !== -1) {
       return this.runConnectedBfsReaction(
         'superconduct_shatter',
@@ -394,7 +497,7 @@ export class ElementalFieldEngine {
         this.ice,
         0.12,
         22,
-        0.55,
+        0.4,
         true,
         4.2,
         12.5,
@@ -402,7 +505,7 @@ export class ElementalFieldEngine {
       );
     }
 
-    // Priority 2: Ice + Fire -> Vaporize Melt
+    // Priority 2: Ice + Fire -> Vaporize Melt (forward 0.85U heavy consume)
     if (incoming === 'fire' && bestIceIdx !== -1) {
       return this.runLocalCircleReaction(
         'vaporize_melt',
@@ -411,14 +514,14 @@ export class ElementalFieldEngine {
         rEff,
         this.ice,
         0.14,
-        0.48,
+        0.85,
         false,
         4.2,
         7.4
       );
     }
 
-    // Priority 3: Fire + Thunder -> Thunder Overload (connected fire patch detonation)
+    // Priority 3: Fire + Thunder -> Thunder Overload (asymmetric 0.40U consume)
     if (incoming === 'thunder' && bestFireIdx !== -1) {
       return this.runConnectedBfsReaction(
         'thunder_overload',
@@ -426,7 +529,7 @@ export class ElementalFieldEngine {
         this.fire,
         0.14,
         12,
-        0.35,
+        0.4,
         true,
         4.8,
         8.2,
@@ -434,7 +537,7 @@ export class ElementalFieldEngine {
       );
     }
 
-    // Priority 4: Fire + Earth/Void -> Magma Quake
+    // Priority 4: Fire + Earth/Void -> Magma Quake (forward 0.85U consume)
     if ((incoming === 'earth' || incoming === 'void') && bestFireIdx !== -1) {
       return this.runLocalCircleReaction(
         'magma_quake',
@@ -443,7 +546,7 @@ export class ElementalFieldEngine {
         rEff * 1.15,
         this.fire,
         0.14,
-        0.4,
+        0.85,
         false,
         5.0,
         8.6
@@ -461,7 +564,7 @@ export class ElementalFieldEngine {
         this.poison,
         0.14,
         14,
-        0.3,
+        0.85,
         incoming === 'thunder',
         5.0,
         8.8,
@@ -469,7 +572,26 @@ export class ElementalFieldEngine {
       );
     }
 
-    // Priority 6: Ice + Metal/Earth/Void -> Ice Shatter
+    // Priority 6: Water + Wood -> Track 3「青木灵丹」Seed Bloom (asymmetric 0.40U consume)
+    if (
+      (incoming === 'water' && bestPoisonIdx !== -1) ||
+      (incoming === 'wood' && bestIceIdx !== -1)
+    ) {
+      return this.runLocalCircleReaction(
+        'wood_water_bloom',
+        wx,
+        wz,
+        rEff,
+        incoming === 'water' ? this.poison : this.ice,
+        0.14,
+        0.4,
+        false,
+        3.8,
+        5.8
+      );
+    }
+
+    // Priority 7: Ice + Metal/Earth/Void -> Ice Shatter (asymmetric 0.40U consume)
     if (
       (incoming === 'metal' || incoming === 'earth' || incoming === 'void') &&
       bestIceIdx !== -1
@@ -481,7 +603,7 @@ export class ElementalFieldEngine {
         rEff,
         this.ice,
         0.14,
-        0.45,
+        0.4,
         false,
         3.6,
         6.6
@@ -497,7 +619,7 @@ export class ElementalFieldEngine {
     sourceArr: Float32Array,
     threshold: number,
     maxCells: number,
-    retainRatio: number,
+    consumeUnits: number,
     electrify: boolean,
     minOutRadius: number,
     maxOutRadius: number,
@@ -552,7 +674,8 @@ export class ElementalFieldEngine {
       if (wz < minZ) minZ = wz;
       if (wz > maxZ) maxZ = wz;
 
-      sourceArr[idx] = Math.max(0, sourceArr[idx] * retainRatio);
+      const remain = sourceArr[idx] - consumeUnits;
+      sourceArr[idx] = remain > 0.015 ? remain : 0;
       if (electrify) {
         this.thunder[idx] = 1.0;
       }
@@ -602,7 +725,7 @@ export class ElementalFieldEngine {
     radius: number,
     sourceArr: Float32Array,
     threshold: number,
-    retainRatio: number,
+    consumeUnits: number,
     electrify: boolean,
     minOutRadius: number,
     maxOutRadius: number
@@ -641,7 +764,8 @@ export class ElementalFieldEngine {
         if (cz < minZ) minZ = cz;
         if (cz > maxZ) maxZ = cz;
 
-        sourceArr[idx] *= retainRatio;
+        const remain = sourceArr[idx] - consumeUnits;
+        sourceArr[idx] = remain > 0.015 ? remain : 0;
         if (electrify) this.thunder[idx] = 1.0;
         this.flash[idx] = 1.0;
         this.reactCd[idx] = REACTION_COOLDOWN_SEC;
