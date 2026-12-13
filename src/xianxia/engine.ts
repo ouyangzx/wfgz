@@ -8,6 +8,7 @@ import { sfx } from './audio';
 import { ELEMENT_META, doesCounter, getWeaknessElement } from './content/elements';
 import {
   BOSS_CATALOG,
+  BOSS_SEQUENCE,
   STAGE_CATALOG,
   WAVE_TARGET_LEVELS,
   XP_TABLE,
@@ -103,6 +104,7 @@ import {
   IcdGroup,
   QualityPreset,
   REALM_NAMES,
+  MinionBehaviorTag,
   RunMode,
   SkillBranchId,
   SkillBranchSpec,
@@ -143,7 +145,9 @@ import {
   buildXianxiaDiorama,
   createBossVisual,
   createHeroVisual,
+  createShanhaiMinionAtlasMaterial,
   createTowerVisual,
+  setSceneTextureRenderer,
 } from './scene';
 import {
   DragonRibbonTrail,
@@ -202,8 +206,8 @@ import {
 import {
   createElementalFieldGroundShaderMaterial,
   createFresnelShieldShaderMaterial,
-  createMinionSpriteInstancedMaterial,
 } from './render/shaders';
+import { computeAtlasUvRect, polishSpriteTexture } from './render/texturePolish';
 import { loadSpriteTexture } from './render/textures';
 import { analytics } from '../platform/analytics';
 import { platform } from '../platform/minigame';
@@ -279,6 +283,11 @@ interface Minion {
   rotX: number;
   dying: boolean;
   dieTimer: number;
+  atlasCol: number;
+  atlasRow: number;
+  behaviorTag: MinionBehaviorTag | null;
+  shellBroken: boolean;
+  behaviorTimer: number;
   uvOffsetX: number;
   uvOffsetY: number;
   color: THREE.Color;
@@ -302,6 +311,10 @@ interface BossState {
   attackTimer: number;
   recentHpDmg: number;
   recentShieldDmg: number;
+  traitTimer: number;
+  isDayPhase: boolean;
+  inhaleWindowLeft: number;
+  secretCounterHits: number;
   visual: BossVisual;
   fresnelShieldMat: THREE.ShaderMaterial | null;
 }
@@ -1021,12 +1034,13 @@ export class Xianxia3DEngine {
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
 
-    this.diorama = buildXianxiaDiorama(this.scene);
+    setSceneTextureRenderer(this.renderer);
+    this.diorama = buildXianxiaDiorama(this.scene, this.renderer);
     this.heroVisual = createHeroVisual();
     this.heroVisual.root.position.set(this.heroX, 0, this.heroZ);
     this.scene.add(this.heroVisual.root);
 
-    // Single-Drawcall 600-Minion HD-2D Illustrated Billboard Sprite Swarm (2x2 atlas)
+    // Single-Drawcall 600-Minion HD-2D Illustrated Billboard Sprite Swarm (4x2 Shan Hai Jing atlas)
     const minionQuadGeo = new THREE.PlaneGeometry(1, 1);
     minionQuadGeo.translate(0, 0.5, 0);
     this.minionUvOffsets = new Float32Array(MAX_MINIONS * 2);
@@ -1046,8 +1060,11 @@ export class Xianxia3DEngine {
     minionQuadGeo.setAttribute('aFlash', this.minionFlashAttr);
     minionQuadGeo.setAttribute('aSquash', this.minionSquashAttr);
 
-    const minionAtlasTex = loadSpriteTexture('./assets/sprites/minions_atlas.png');
-    const minionSpriteMat = createMinionSpriteInstancedMaterial(minionAtlasTex);
+    const minionAtlasTex = polishSpriteTexture(
+      loadSpriteTexture('./assets/sprites/minions_atlas.png'),
+      this.renderer
+    );
+    const minionSpriteMat = createShanhaiMinionAtlasMaterial(minionAtlasTex);
     this.minionSpriteMesh = new THREE.InstancedMesh(minionQuadGeo, minionSpriteMat, MAX_MINIONS);
     this.minionSpriteMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.minionSpriteMesh.frustumCulled = false;
@@ -1189,8 +1206,13 @@ export class Xianxia3DEngine {
       rotX: 0,
       dying: false,
       dieTimer: 0,
-      uvOffsetX: 0,
-      uvOffsetY: 0.5,
+      atlasCol: 0,
+      atlasRow: 0,
+      behaviorTag: null,
+      shellBroken: false,
+      behaviorTimer: 0,
+      uvOffsetX: 0.008,
+      uvOffsetY: 0.508,
       color: new THREE.Color(0xb91c1c),
       hornColor: new THREE.Color(0xffa94d),
     }));
@@ -2227,6 +2249,17 @@ export class Xianxia3DEngine {
       if (this.xpGems[i].alive) this.xpGems[i].magnetized = true;
     }
 
+    // Hidden Boss Counter 「晦明断烛龙」: casting 太极剑心 during Zhu Yin's Day Phase breaks its eclipse barrier!
+    if (
+      this.boss &&
+      this.boss.alive &&
+      !this.bossSecretTriggeredThisBoss &&
+      this.boss.spec.id === 'zhu_yin' &&
+      this.boss.isDayPhase
+    ) {
+      this.triggerBossSecretCounter('zhu_yin_eclipse_break');
+    }
+
     // Full-screen 3-zone Sky Sword Rain barrage
     const ultDmg = Math.round((85 + this.level * 18) * this.getEffectiveDamageMult() * 1.4);
     for (const [rx, rz] of [
@@ -2414,10 +2447,17 @@ export class Xianxia3DEngine {
     this.perfectDashBuffLeft = 3.0;
     this.addUltimateChargeInternal(15);
     feelTelemetry.recordPerfectDash(this.telegraphs.length > 0 ? 'boss' : 'minion');
-    if (this.boss && this.boss.alive && this.boss.spec.id === 'sword_fiend') {
-      this.bossPerfectDashCount += 1;
-      if (this.bossPerfectDashCount >= 2) {
-        this.triggerBossSecretCounter('sword_fiend_double_perfect_dash');
+    if (this.boss && this.boss.alive) {
+      if (this.boss.spec.id === 'sword_fiend') {
+        this.bossPerfectDashCount += 1;
+        if (this.bossPerfectDashCount >= 2) {
+          this.triggerBossSecretCounter('sword_fiend_double_perfect_dash');
+        }
+      } else if (this.boss.spec.id === 'jiu_wei_hu') {
+        this.bossPerfectDashCount += 1;
+        if (this.bossPerfectDashCount >= 2) {
+          this.triggerBossSecretCounter('jiu_wei_mirage_pierce');
+        }
       }
     }
 
@@ -3748,8 +3788,9 @@ export class Xianxia3DEngine {
     const slot = this.minions[slotIdx];
     this.icdTracker.clearEntity(slotIdx);
 
-    const arch = pickWeightedArchetype();
     const stage = getStageSpec(this.currentStageId);
+    const effectiveStageIdx = this.runMode === 'stage' ? stage.index : Math.max(1, stage.index);
+    const arch = pickWeightedArchetype(this.wave, effectiveStageIdx);
     let hpMult = stage.enemyHpMult;
     let speedMult = stage.enemySpeedMult;
     if (this.runMode === 'mine') {
@@ -3804,20 +3845,15 @@ export class Xianxia3DEngine {
     slot.rotX = 0;
     slot.color.setHex(arch.colorHex);
     slot.hornColor.setHex(arch.hornColorHex);
-    // Map each archetype to its dedicated quadrant in 2x2 minions_atlas.png
-    if (arch.id === 'shadow_runner') {
-      slot.uvOffsetX = 0.5;
-      slot.uvOffsetY = 0.5;
-    } else if (arch.id === 'venom_crawler') {
-      slot.uvOffsetX = 0.0;
-      slot.uvOffsetY = 0.0;
-    } else if (arch.id === 'crimson_brute') {
-      slot.uvOffsetX = 0.5;
-      slot.uvOffsetY = 0.0;
-    } else {
-      slot.uvOffsetX = 0.0;
-      slot.uvOffsetY = 0.5;
-    }
+    // Map each archetype to its exact 4x2 cell in minions_atlas.png with inset preventing mipmap seam bleed
+    slot.atlasCol = arch.atlasCol ?? 0;
+    slot.atlasRow = arch.atlasRow ?? 0;
+    slot.behaviorTag = arch.behaviorTag ?? null;
+    slot.shellBroken = false;
+    slot.behaviorTimer = 1.6 + Math.random() * 1.4;
+    const uvRect = computeAtlasUvRect(slot.atlasCol, slot.atlasRow);
+    slot.uvOffsetX = uvRect.u0;
+    slot.uvOffsetY = uvRect.v0;
   }
 
   private spawnBoss(bossId: string): void {
@@ -3866,6 +3902,10 @@ export class Xianxia3DEngine {
       attackTimer: 1.35,
       recentHpDmg: 0,
       recentShieldDmg: 0,
+      traitTimer: spec.trait === 'day_night_shift' ? 8.0 : 4.2,
+      isDayPhase: true,
+      inhaleWindowLeft: 0,
+      secretCounterHits: 0,
       visual,
       fresnelShieldMat,
     };
@@ -4735,6 +4775,36 @@ export class Xianxia3DEngine {
                 if (this.bossSuperconductHits >= 2 || this.boss.shield > 0) {
                   this.triggerBossSecretCounter('abyss_dragon_superconduct_surge');
                 }
+              } else if (
+                bId === 'xiang_liu' &&
+                (ev.ruleId === 'plague_detonate' ||
+                  ev.ruleId === 'wood_water_bloom' ||
+                  ev.ruleId === 'thunder_overload' ||
+                  ev.ruleId === 'vaporize_melt')
+              ) {
+                this.boss.secretCounterHits += 1;
+                if (this.boss.secretCounterHits >= 3) {
+                  this.triggerBossSecretCounter('xiang_liu_yu_purge');
+                }
+              } else if (
+                bId === 'zhu_yin' &&
+                this.boss.isDayPhase &&
+                (ev.ruleId === 'vaporize_melt' || ev.ruleId === 'superconduct_shatter')
+              ) {
+                this.triggerBossSecretCounter('zhu_yin_eclipse_break');
+              } else if (
+                bId === 'tao_tie' &&
+                (this.boss.inhaleWindowLeft > 0 || this.boss.traitTimer < 2.2) &&
+                (ev.ruleId === 'thunder_overload' ||
+                  ev.ruleId === 'plague_detonate' ||
+                  ev.ruleId === 'magma_quake')
+              ) {
+                this.triggerBossSecretCounter('tao_tie_glutton_burst');
+              } else if (bId === 'jiu_wei_hu' && ev.ruleId === 'superconduct_shatter') {
+                this.bossSuperconductHits += 1;
+                if (this.bossSuperconductHits >= 2) {
+                  this.triggerBossSecretCounter('jiu_wei_mirage_pierce');
+                }
               }
             }
           }
@@ -5017,6 +5087,16 @@ export class Xianxia3DEngine {
               this.boss.burnAntiHealTimer > 0
             ) {
               this.triggerBossSecretCounter('ancient_treant_fire_bloom');
+            } else if (
+              this.boss &&
+              this.boss.alive &&
+              !this.bossSecretTriggeredThisBoss &&
+              this.boss.spec.id === 'xiang_liu'
+            ) {
+              this.boss.secretCounterHits += 1;
+              if (this.boss.secretCounterHits >= 3) {
+                this.triggerBossSecretCounter('xiang_liu_yu_purge');
+              }
             }
           }
         }
@@ -5144,6 +5224,23 @@ export class Xianxia3DEngine {
     else if (element === 'wood') m.poisonTimer = Math.max(m.poisonTimer, 3.2);
     else if (element === 'earth') m.squash = 0.22;
 
+    // Shan Hai Jing Tactical Minion 「旋龟岩甲」: intact rock shell resists -45% raw dmg; reaction shatters shell -> +25% dmg!
+    if (m.behaviorTag === 'rock_shell') {
+      if (!m.shellBroken) {
+        if (reactionTriggered || corpseDepth > 0) {
+          m.shellBroken = true;
+          m.fragileTimer = Math.max(m.fragileTimer, 5.0);
+          dmg = Math.round(dmg * 1.25);
+          this.spawnDebrisBurst(m.x, m.y + 0.65, m.z, 0xfbbf24, 5);
+          this.addPop(m.x, m.y + 1.85, m.z, '💥 碎甲!', '#fde047', 1.12, 'reaction');
+        } else {
+          dmg = Math.max(1, Math.round(dmg * 0.55));
+        }
+      } else {
+        dmg = Math.round(dmg * 1.25);
+      }
+    }
+
     m.hp -= dmg;
     m.hitFlash = 0.06;
     m.vx = Math.min(16, m.vx + knockX);
@@ -5160,6 +5257,30 @@ export class Xianxia3DEngine {
       if (this.ultimateActiveLeft > 0) this.ultKillsAccum += 1;
       compendium.recordEnemyKill(m.archetypeId);
       this.addUltimateChargeInternal(m.isElite ? 22 : 1.35);
+
+      // Shan Hai Jing Tactical Minion 「毕方火雀」: explodes in a 2.8u flame burst & paints fire patch onto Spirit Field!
+      if (m.behaviorTag === 'ember_dive') {
+        this.elementalField.paintCircle('fire', m.x, m.z, 2.8, 0.9);
+        this.spawnShockwave(m.x, m.z, 2.8, 0xf97316);
+        this.glowBursts.emitBurst(m.x, 0.9, m.z, 0xf97316, 6, {
+          speedMin: 3,
+          speedMax: 9,
+          sizeMin: 0.5,
+          sizeMax: 1.0,
+        });
+        const emberDmg = Math.max(12, Math.round((16 + this.level * 4) * this.globalDamageMult));
+        this.minionGrid.queryRadius(m.x, m.z, 2.8, (nIdx) => {
+          if (nIdx === idx) return;
+          const nm = this.minions[nIdx];
+          if (nm.alive && !nm.dying && Math.hypot(nm.x - m.x, nm.z - m.z) <= 2.8) {
+            this.damageMinion(nIdx, emberDmg, 'fire', 2.4, 1.4, [], false, corpseDepth + 1, false);
+          }
+        });
+        if (this.heroInvuln <= 0 && Math.hypot(this.heroX - m.x, this.heroZ - m.z) <= 2.2) {
+          this.heroHp = Math.max(1, this.heroHp - 3);
+          this.heroInvuln = 0.35;
+        }
+      }
 
       // Ch.4 「万毒灵森」 Terrain Mechanic: dying minions leave poison mist on 288-cell field (O(1) cached check!)
       if (this.activeTerrainMechanic === 'venom_mist') {
@@ -5270,6 +5391,11 @@ export class Xianxia3DEngine {
     // Tactical Trait: Iron Golem resists raw Metal until Wood/Thunder breaks armor (+双金共鸣 armor pen)!
     if (b.spec.trait === 'iron_armor' && element === 'metal' && b.stunTimer <= 0) {
       finalDmg = Math.round(finalDmg * Math.min(0.95, 0.55 + this.dualResonanceBonuses.armorPenBonus));
+    }
+
+    // Tactical Trait: 烛阴 (day_night_shift) — Day Phase takes +20% damage; Night Phase resists -35% damage!
+    if (b.spec.trait === 'day_night_shift' && b.stunTimer <= 0) {
+      finalDmg = Math.round(finalDmg * (b.isDayPhase ? 1.2 : 0.65));
     }
 
     if (b.shield > 0) {
@@ -6299,8 +6425,7 @@ export class Xianxia3DEngine {
       const rng = this.weeklyRng ?? Math.random;
       if (!this.weeklyBossSpawned && this.dungeonTimerLeft <= 65) {
         this.weeklyBossSpawned = true;
-        const bossPool = ['flame_lord', 'ancient_treant', 'iron_golem', 'abyss_dragon', 'sword_fiend'];
-        const pick = bossPool[Math.floor(rng() * bossPool.length) % bossPool.length];
+        const pick = BOSS_SEQUENCE[Math.floor(rng() * BOSS_SEQUENCE.length) % BOSS_SEQUENCE.length];
         this.spawnBoss(pick);
       }
       this.updateFieldEvents(dt);
@@ -6602,10 +6727,23 @@ export class Xianxia3DEngine {
       tw.visual.topCrystal.position.y = 2.65 + Math.sin(this.elapsed * 4 + t) * 0.22;
       tw.visual.rangeRing.rotation.z += dt * 0.6;
 
-      // Lv.4 Ice Imprint 「寒脉聚塔」: Spirit Towers standing on Frost Field gain +30% attack speed!
+      // Lv.4 Ice Imprint 「寒脉聚塔」(+30%) vs nearby 肥遗寒蛇 frost mist chill (-15% within 3.5u)!
       const iceTowerHaste =
         this.getSlotLevel('ice') >= 4 && this.elementalField.isOnIce(tw.x, tw.z) ? 1.3 : 1.0;
-      tw.fireTimer -= dt * iceTowerHaste;
+      let frostMistChilled = false;
+      this.minionGrid.queryRadius(tw.x, tw.z, 3.5, (mIdx) => {
+        if (frostMistChilled) return;
+        const fm = this.minions[mIdx];
+        if (fm.alive && !fm.dying && fm.behaviorTag === 'frost_mist') {
+          const fdx = fm.x - tw.x;
+          const fdz = fm.z - tw.z;
+          if (fdx * fdx + fdz * fdz <= 3.5 * 3.5) {
+            frostMistChilled = true;
+          }
+        }
+      });
+      const towerSpeedMult = iceTowerHaste * (frostMistChilled ? 0.85 : 1.0);
+      tw.fireTimer -= dt * towerSpeedMult;
       if (tw.fireTimer <= 0) {
         tw.fireTimer = spec.fireInterval;
         const dmg = Math.round(
@@ -7275,6 +7413,20 @@ export class Xianxia3DEngine {
           projectileMarkHit(p, BOSS_TARGET_IDX);
           this.damageBoss(p.damage, p.element, 0, p.gaugeUnits, false);
 
+          // Hidden Boss Counter 「明心破青丘」: Myriad Sword tracking chain pierces Nine-Tail Fox mirage!
+          if (
+            isSeekChain &&
+            this.boss &&
+            this.boss.alive &&
+            !this.bossSecretTriggeredThisBoss &&
+            this.boss.spec.id === 'jiu_wei_hu'
+          ) {
+            this.boss.secretCounterHits += 1;
+            if (this.boss.secretCounterHits >= 6) {
+              this.triggerBossSecretCounter('jiu_wei_mirage_pierce');
+            }
+          }
+
           // Solo-Boss Orbit Slash (「游剑绕斩」): seek_chain loops around Boss up to 3 times (inward Z bias near walls)!
           if (isSeekChain && p.pierceLeft > 1 && p.bossLoopCount < MYRIAD_SWORD_CONFIG.bossMaxOrbitLoops) {
             p.bossLoopCount += 1;
@@ -7704,6 +7856,17 @@ export class Xianxia3DEngine {
           });
           if (this.boss && this.boss.alive && Math.hypot(this.boss.x - ae.x, this.boss.z - ae.z) < ae.radius + 2.5) {
             this.damageBoss(ae.damage, ae.element);
+            // Hidden Boss Counter 「以毒喂凶兽」: feeding Flame Vortex into Taotie during its Devour inhale!
+            if (
+              ae.kind === 'vortex' &&
+              this.boss &&
+              this.boss.alive &&
+              !this.bossSecretTriggeredThisBoss &&
+              this.boss.spec.id === 'tao_tie' &&
+              this.boss.inhaleWindowLeft > 0
+            ) {
+              this.triggerBossSecretCounter('tao_tie_glutton_burst');
+            }
           }
         }
 
@@ -7864,6 +8027,29 @@ export class Xianxia3DEngine {
           const driftZ = Math.sin(this.elapsed * 2 + i) * 0.5;
           m.x += (-m.speed + m.vx) * dt;
           m.z += (driftZ + m.vz) * dt;
+
+          // Shan Hai Jing Tactical Minions: 肥遗寒蛇 frost mist trail & 穷奇雷翼 micro-blink dash!
+          if (m.behaviorTag === 'frost_mist') {
+            m.behaviorTimer -= dt;
+            if (m.behaviorTimer <= 0) {
+              m.behaviorTimer = 2.4;
+              this.elementalField.paintCircle('water', m.x, m.z, 2.1, 0.72);
+            }
+          } else if (m.behaviorTag === 'thunder_blink') {
+            m.behaviorTimer -= dt;
+            if (m.behaviorTimer <= 0) {
+              m.behaviorTimer = 3.2;
+              const stepZ = (Math.random() > 0.5 ? 1 : -1) * 1.4;
+              m.x = Math.max(ARENA_BOUNDS.gateX + 2.2, m.x - 2.4);
+              m.z = Math.max(ARENA_BOUNDS.minZ + 1.2, Math.min(ARENA_BOUNDS.maxZ - 1.2, m.z + stepZ));
+              this.glowBursts.emitBurst(m.x, 0.9, m.z, 0xc084fc, 4, {
+                speedMin: 3,
+                speedMax: 8,
+                sizeMin: 0.45,
+                sizeMax: 0.85,
+              });
+            }
+          }
         }
       }
 
@@ -7954,11 +8140,74 @@ export class Xianxia3DEngine {
         b.stunTimer -= dt;
         b.visual.root.position.set(b.x + Math.sin(this.elapsed * 32) * 0.16, 0, b.z);
       } else {
-        b.x = Math.max(ARENA_BOUNDS.gateX + 3.6, b.x - b.spec.speed * dt);
+        const moveSpeed =
+          b.spec.trait === 'day_night_shift' && !b.isDayPhase ? b.spec.speed * 1.42 : b.spec.speed;
+        b.x = Math.max(ARENA_BOUNDS.gateX + 3.6, b.x - moveSpeed * dt);
         b.z += (this.heroZ - b.z) * 0.45 * dt;
         b.visual.root.position.set(b.x, Math.abs(Math.sin(this.elapsed * 3.5)) * 0.28, b.z);
         b.visual.leftArm.rotation.z = Math.sin(this.elapsed * 4) * 0.45;
         b.visual.rightArm.rotation.z = -Math.sin(this.elapsed * 4) * 0.45;
+
+        // 4 Brand-New Shan Hai Jing Mythic Boss Tactical Signatures!
+        if (b.inhaleWindowLeft > 0) b.inhaleWindowLeft = Math.max(0, b.inhaleWindowLeft - dt);
+        b.traitTimer -= dt;
+        if (b.spec.trait === 'venom_hydra' && b.traitTimer <= 0) {
+          b.traitTimer = b.phase === 2 ? 3.2 : 4.8;
+          const swampX = Math.max(-12, b.x - 3.8);
+          const swampZ = Math.max(-9, Math.min(9, b.z + (Math.random() - 0.5) * 6));
+          this.elementalField.paintCircle('wood', swampX, swampZ, 4.2, 0.95);
+          this.spawnShockwave(swampX, swampZ, 4.2, 0x4ade80);
+          if (b.phase === 2) {
+            this.elementalField.paintCircle('wood', this.heroX, this.heroZ, 3.2, 0.88);
+            this.spawnBossTelegraph(this.heroX, this.heroZ, 2.6);
+            this.addPop(b.x, 6.4, b.z, '🐍 相柳九首喷毒泽!', '#4ade80', 1.15);
+          }
+        } else if (b.spec.trait === 'day_night_shift' && b.traitTimer <= 0) {
+          b.traitTimer = 8.0;
+          b.isDayPhase = !b.isDayPhase;
+          if (b.isDayPhase) {
+            this.elementalField.paintCircle('fire', b.x - 2.5, b.z, 5.0, 0.92);
+            this.spawnShockwave(b.x, b.z, 7.5, 0xfacc15);
+            this.spawnBossTelegraph(this.heroX, this.heroZ, 3.0);
+            this.spawnBossTelegraph(Math.max(-15, b.x - 6), -b.z * 0.5, 2.8);
+            this.addPop(b.x, 6.6, b.z, '☀️ 烛阴睁目 · 昼态易伤+20%!', '#facc15', 1.24, 'boss_counter');
+          } else {
+            this.spawnShockwave(b.x, b.z, 6.8, 0x6366f1);
+            this.addPop(b.x, 6.6, b.z, '🌙 烛阴瞑目 · 夜态减伤疾冲!', '#a5b4fc', 1.22, 'boss_counter');
+          }
+        } else if (b.spec.trait === 'devour_vortex' && b.traitTimer <= 0) {
+          b.traitTimer = 6.5;
+          b.inhaleWindowLeft = 3.2;
+          let devoured = 0;
+          for (let gIdx = 0; gIdx < MAX_XP; gIdx++) {
+            const g = this.xpGems[gIdx];
+            if (!g.alive) continue;
+            const gdx = b.x - g.x;
+            const gdz = b.z - g.z;
+            if (gdx * gdx + gdz * gdz <= 14 * 14) {
+              g.alive = false;
+              devoured++;
+              if (devoured >= 6) break;
+            }
+          }
+          this.spawnShockwave(b.x, b.z, 6.4, 0xf59e0b);
+          if (devoured > 0) {
+            b.shield = Math.min(b.maxShield, b.shield + Math.round(b.maxShield * 0.06));
+            b.visual.shieldMesh.visible = b.shield > 0;
+            this.addPop(b.x, 6.5, b.z, '👹 饕餮吞天噬灵 · 护盾回复!', '#fbbf24', 1.2, 'boss_counter');
+          } else {
+            this.addPop(b.x, 6.5, b.z, '👹 饕餮张口蓄力 · 速以雷火反噬!', '#fbbf24', 1.16);
+          }
+        } else if (b.spec.trait === 'nine_tail_mirage' && b.traitTimer <= 0) {
+          b.traitTimer = b.phase === 2 ? 4.4 : 5.5;
+          const wallX = Math.max(-14, b.x - 5.5);
+          for (const laneZ of [-6.0, 0.0, 6.0]) {
+            this.spawnBossTelegraph(wallX, laneZ, 2.5);
+            this.elementalField.paintCircle('thunder', wallX, laneZ, 2.6, 0.8);
+          }
+          this.spawnShockwave(wallX, 0, 6.2, 0xe879f9);
+          this.addPop(b.x, 6.5, b.z, '🦊 九尾青丘幻雷障!', '#e879f9', 1.18);
+        }
 
         b.attackTimer -= dt;
         if (b.attackTimer <= 0) {

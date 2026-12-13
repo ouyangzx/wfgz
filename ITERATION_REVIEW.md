@@ -231,6 +231,33 @@
 - **🪞 第四奇门灵塔「太极分光镜」与 🌀「乾坤折跃门」(`towers.ts` + `upgrades.ts` + `companionsAndPortals.ts` + `engine.ts`)**：
   - 接入穿镜三色冰/火/雷分光折射（防无限裂变守卫）与双环空间折跃门（穿门飞剑 `+45%` 伤 / `+2` 穿透 / 双附魔 + 折跃脉冲特效），整套 3D 伴飞与折跃渲染仅 ≤ 3 DrawCalls、严格 0 GC。
 
+---
+
+## 十、Round 15 贴图优化管线、《山海经》8 妖众 / 9 尊大妖资产生产与视觉实测台账
+
+> 核验环境：本地生产包 `dist/`（`npx vite preview --port 4179`）· 无头 Chromium SwiftShader WebGL（`1280×720` 横屏 & `390×844` 竖屏触控）· `npm run build:minigame`
+
+### 1. 构建、美术体积预算与视觉门禁（100% PASS）
+| 核验项 | Round 14 基线 | Round 15 实测 | 结论 |
+|---|---:|---:|---|
+| TypeScript 编译 (`tsc --noEmit`) | 0 报错 | **0 报错**（64 modules，2.30s） | ✅ PASS |
+| Vite CSS / 分包体积告警 | 0 条 | **0 条**（`vendor-three` 562.28 KB + `game-meta` 184.68 KB + `index` 684.32 KB） | ✅ PASS |
+| `public/assets/sprites/` 资产规模 | 8 文件 / 292.59 KB | **12 文件 / 455.61 KB**（纳入 4 新大妖 + 4 新小妖净增仅 `+163.02 KB`，7 项旧精灵瘦身 `-67.4 KB`） | ✅ 稳低于 620 KB 预算 |
+| `dist-minigame/` 首包总计 | 1,932.43 KB（47.18%） | **2,109.55 KB（2.06 MB / 占 4 MB 上限 51.50%）** | ✅ 余量 1.94 MB |
+| 实机 3D 渲染 (`1280×720` / `390×844`) | 123 / 115 DC | **横屏 113 DC · 均帧 2.5 ms · 竖屏 117 DC（`390 === 390px` 零溢出）** | ✅ 零 DrawCall 膨胀 |
+| 控制台 / 异常 / 404 / 破图 / 英文缩写 | 0 / 0 / 0 / 0 / 0 | **横竖屏全程 0 / 0 / 0 / 0 / 0** | ✅ 清零 |
+
+### 2. 核心资产、管线与玩法交付清单
+- **自动化贴图优化管线 (`scripts/optimize-sprites.py` + `src/xianxia/render/texturePolish.ts` + `docs/07_SHANHAIJING_BESTIARY_AND_TEXTURE_PIPELINE.md`)**：
+  - Python + Pillow/NumPy 管线实现四边洪水填充抠底、封闭内孔清理、边缘去白边色污染与 `FASTOCTREE` 256 色量化；单张旧 `tower_thunder_pagoda.png` 由 `71.21 KB → 15.92 KB（-77.7%）`，并彻底消除旧 `crimson_brute` 外围淡黄模糊晕边。
+  - WebGL 侧 `polishSpriteTexture` / `polishEnvironmentTexture` 全面启用 `SRGBColorSpace`、GPU 各向异性过滤（`≤ 8`）、三线性 Mipmap、`alphaTest: 0.14` 与 `MINION_ATLAS_INSET = 0.008` 防渗边裁切。
+- **《山海经》4×2 八妖单 DrawCall 图集 (`public/assets/sprites/minions_atlas.png` `1024×512`, `124.38 KB`)**：
+  - Row 0 保留锐化经典 4 妖并补全典出朱印；Row 1 新增 4 战术妖众——**毕方火雀**（死后自爆留火可借「剑过火海」）、**肥遗寒蛇**（寒雾铺冰导电并迟滞灵塔）、**穷奇雷翼**（周期雷闪突进）、**旋龟岩甲**（-45% 岩甲遇元素反应「💥碎甲!」转 +25% 易伤）。
+- **4 尊全新《山海经》神话大妖与 9 项隐藏破局彩蛋 (`enemies.ts` + `encounters.ts` + `scene.ts` + `engine.ts` + `ui.ts`)**：
+  - 全新 `384×384` 高清透明立绘：**相柳·九首毒蛟**（`47.33 KB`，毒泽+「大禹镇毒蛟」）、**烛阴·衔烛昼夜神**（`34.88 KB`，昼夜轮转+「晦明断烛龙」）、**饕餮·吞天凶兽**（`39.45 KB`，吞天吸灵+「以毒喂凶兽」）、**九尾天狐·青丘妖圣**（`40.85 KB`，三道幻雷障+「明心破青丘」）。
+  - 实机验证「山海妖录」8 妖众 8 格精确 `400% 200%` 裁切 + 9 尊大妖满彩立绘零白边、18 枚《山海经》朱砂典出印、「奇遇彩蛋」全部 9 项大妖破局线索与 0 幽灵红点。
+
+
 
 
 

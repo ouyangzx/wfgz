@@ -112,11 +112,14 @@ flowchart LR
 ## 四、仓库文档治理与协作规范
 
 为确保后续多人及多 AI 会话协同不产生冲突，建议立刻执行以下文档卫生动作（待与会话 A 合并后执行）：
-1. **已归档过时文档**：原根目录 `DESIGN.md`（旧原型《深夜打包铺》策划案）已归档至 [`docs/archive/LEGACY_TIDYPACK_DESIGN.md`](./archive/LEGACY_TIDYPACK_DESIGN.md)，根目录 [`README.md`](../README.md) 统一导航 `docs/00`–`docs/04`。
+1. **已归档过时文档**：原根目录 `DESIGN.md`（旧原型《深夜打包铺》策划案）已归档至 [`docs/archive/LEGACY_TIDYPACK_DESIGN.md`](./archive/LEGACY_TIDYPACK_DESIGN.md)，根目录 [`README.md`](../README.md) 统一导航 `docs/00`–`docs/07`。
 2. **统一版本文档目录**：
    - `docs/00_COMMERCIAL_MASTER_PLAN.md`（商业化总纲）
    - `docs/01_VERSION_ROADMAP.md`（统一版本总图 — 本文）
    - `docs/02_META_AND_MONETIZATION_SPEC.md`（养成/关卡/商业化/社交规格）
    - `docs/03_MINIGAME_ENGINEERING_AND_LAUNCH.md`（真机工程/云后端/合规/买量与 BI）
-   - [`docs/04_SKILL_EVOLUTION_AND_CAUSALITY.md`](./04_SKILL_EVOLUTION_AND_CAUSALITY.md)（已同步会话 B 的技能四层晋升与因果创意总纲，形成完整的 5 份项目核心规格书）
+   - [`docs/04_SKILL_EVOLUTION_AND_CAUSALITY.md`](./04_SKILL_EVOLUTION_AND_CAUSALITY.md)（技能四层晋升与因果创意总纲）
+   - [`docs/05_VFX_PERF_CAUSALITY_AND_MYRIAD_SWORD.md`](./05_VFX_PERF_CAUSALITY_AND_MYRIAD_SWORD.md)（实例化特效稳帧池、因果 2.0 与万剑归宗规格）
+   - [`docs/06_STAGE_ADDICTION_EXPLORATION_TELEMETRY.md`](./06_STAGE_ADDICTION_EXPLORATION_TELEMETRY.md)（六重秘境机关、探索成瘾闭环、30 隐世真言与 18 项爽点 SDK）
+   - [`docs/07_SHANHAIJING_BESTIARY_AND_TEXTURE_PIPELINE.md`](./07_SHANHAIJING_BESTIARY_AND_TEXTURE_PIPELINE.md)（《山海经》8 战术小妖 / 9 尊大妖美术圣经与自动化贴图优化/分包管线）
 3. **版本变更台账**：每次发版继续在 [`ITERATION_REVIEW.md`](../ITERATION_REVIEW.md) 追加实测性能、包体与核心留存/变现 KPI 对比。

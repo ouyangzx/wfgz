@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 import { ELEMENT_META } from './content/elements';
+import { BOSS_CATALOG } from './content/enemies';
 import { ElementType, TowerSpec } from './core/types';
+import {
+  MINION_ATLAS_COLS,
+  MINION_ATLAS_INSET,
+  MINION_ATLAS_ROWS,
+  polishEnvironmentTexture,
+  polishSpriteTexture,
+} from './render/texturePolish';
 import {
   createBaguaTexture,
   createGlowParticleTexture,
@@ -8,6 +16,102 @@ import {
   createStoneTileTexture,
   loadSpriteTexture,
 } from './render/textures';
+
+let activeTextureRenderer: THREE.WebGLRenderer | null = null;
+
+/**
+ * Registers the active WebGLRenderer so sprite & environment textures automatically use
+ * hardware-capped anisotropic filtering, SRGBColorSpace, and crisp mipmaps.
+ */
+export function setSceneTextureRenderer(renderer: THREE.WebGLRenderer | null): void {
+  activeTextureRenderer = renderer;
+}
+
+/**
+ * Single-Drawcall 4x2 Shan Hai Jing Minion Billboard Atlas Material (`minions_atlas.png`, 1024x512).
+ * Uses `MINION_ATLAS_COLS/ROWS/INSET` UV scaling so all 8 archetypes render with crisp cutout
+ * (`alpha >= 0.14`) and zero mipmap edge bleed, without modifying `shaders.ts`.
+ */
+export function createShanhaiMinionAtlasMaterial(atlasTex: THREE.Texture): THREE.ShaderMaterial {
+  polishSpriteTexture(atlasTex, activeTextureRenderer);
+  const uScale = 1 / MINION_ATLAS_COLS - MINION_ATLAS_INSET * 2;
+  const vScale = 1 / MINION_ATLAS_ROWS - MINION_ATLAS_INSET * 2;
+
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uMap: { value: atlasTex },
+      uAtlasScale: { value: new THREE.Vector2(uScale, vScale) },
+    },
+    vertexShader: `
+      uniform vec2 uAtlasScale;
+      attribute vec2 aUvOffset;
+      attribute vec3 aTint;
+      attribute float aFlash;
+      attribute vec2 aSquash;
+
+      varying vec2 vUv;
+      varying vec3 vTint;
+      varying float vFlash;
+
+      void main() {
+        vUv = aUvOffset + uv * uAtlasScale;
+        vTint = aTint;
+        vFlash = aFlash;
+
+        if (aSquash.x <= 0.001 || aSquash.y <= 0.001) {
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          return;
+        }
+
+        vec3 worldCenter = instanceMatrix[3].xyz;
+        float c = instanceMatrix[0][0];
+        float s = instanceMatrix[0][1];
+
+        vec2 scaled = vec2(position.x * aSquash.x, position.y * aSquash.y);
+        vec2 rotated = vec2(
+          scaled.x * c - scaled.y * s,
+          scaled.x * s + scaled.y * c
+        );
+
+        vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+        vec3 camUp    = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+        vec3 worldPos = worldCenter + camRight * rotated.x + camUp * rotated.y;
+
+        gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D uMap;
+
+      varying vec2 vUv;
+      varying vec3 vTint;
+      varying float vFlash;
+
+      void main() {
+        vec4 tex = texture2D(uMap, vUv);
+        if (tex.a < 0.14) discard;
+
+        vec3 rgb = tex.rgb * vTint * 0.94;
+
+        if (vFlash > 0.01) {
+          rgb = mix(rgb, vec3(1.22, 1.22, 1.22), clamp(vFlash, 0.0, 1.0));
+        } else if (vFlash < -0.01) {
+          float f = clamp(-vFlash, 0.0, 1.0);
+          float lum = dot(rgb, vec3(0.299, 0.587, 0.114));
+          vec3 iceCol = vec3(0.32, 0.85, 1.15) * (0.55 + lum * 0.75);
+          rgb = mix(rgb, iceCol, f * 0.78);
+        }
+
+        gl_FragColor = vec4(rgb, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+    transparent: false,
+    depthWrite: true,
+    side: THREE.DoubleSide,
+  });
+}
 
 /**
  * Vast Miniature Diorama Battlefield (~3x area for massive 300-600 tiny demon tides!)
@@ -349,6 +453,7 @@ function createHd2dSpriteMesh(
     metalness?: number;
   }
 ): THREE.Mesh {
+  polishSpriteTexture(texture, activeTextureRenderer);
   const geo = new THREE.PlaneGeometry(width, height);
   geo.translate(0, height * 0.5, 0);
 
@@ -361,7 +466,7 @@ function createHd2dSpriteMesh(
     roughness: options?.roughness ?? 0.82,
     metalness: options?.metalness ?? 0.04,
     transparent: true,
-    alphaTest: 0.12,
+    alphaTest: 0.14,
     depthWrite: true,
     side: THREE.DoubleSide,
   });
@@ -925,7 +1030,13 @@ function createMergedCloudGeometries(): {
 /**
  * Builds the Vast 45-degree High-Angle Low-Poly 3D Xianxia Fortress Plaza & Bridge Diorama.
  */
-export function buildXianxiaDiorama(scene: THREE.Scene): DioramaHandles {
+export function buildXianxiaDiorama(
+  scene: THREE.Scene,
+  renderer?: THREE.WebGLRenderer | null
+): DioramaHandles {
+  if (renderer) {
+    setSceneTextureRenderer(renderer);
+  }
   scene.background = new THREE.Color(0x09161d);
   scene.fog = new THREE.FogExp2(0x0a1921, 0.0082);
 
@@ -955,11 +1066,15 @@ export function buildXianxiaDiorama(scene: THREE.Scene): DioramaHandles {
   sanctuaryGlow.position.set(-20.4, 5.2, 0);
   scene.add(sanctuaryGlow);
 
-  // Shared Architectural Materials
-  const stoneTileTex = createStoneTileTexture();
-  stoneTileTex.repeat.set(5.6, 2.45);
-  const terraceStoneTex = createStoneTileTexture();
-  terraceStoneTex.repeat.set(0.86, 2.42);
+  // Shared Architectural Materials (anisotropic + crisp mipmapped stone tiles)
+  const stoneTileTex = polishEnvironmentTexture(createStoneTileTexture(), activeTextureRenderer, {
+    repeatX: 5.6,
+    repeatY: 2.45,
+  });
+  const terraceStoneTex = polishEnvironmentTexture(createStoneTileTexture(), activeTextureRenderer, {
+    repeatX: 0.86,
+    repeatY: 2.42,
+  });
 
   const deckTopMat = new THREE.MeshStandardMaterial({
     map: stoneTileTex,
@@ -2231,6 +2346,10 @@ export function createTowerVisual(spec: TowerSpec): TowerVisual {
 }
 
 function resolveBossSpriteUrl(element: ElementType, bossId?: string): string {
+  const catalogSpec = bossId ? BOSS_CATALOG[bossId] : undefined;
+  if (catalogSpec?.spriteFile) {
+    return `./assets/sprites/${catalogSpec.spriteFile}`;
+  }
   switch (bossId) {
     case 'flame_lord':
       return './assets/sprites/boss_flame_lord.png';
@@ -2242,11 +2361,21 @@ function resolveBossSpriteUrl(element: ElementType, bossId?: string): string {
       return './assets/sprites/boss_abyss_dragon.png';
     case 'sword_fiend':
       return './assets/sprites/boss_sword_fiend.png';
+    case 'xiang_liu':
+      return './assets/sprites/boss_xiang_liu.png';
+    case 'zhu_yin':
+      return './assets/sprites/boss_zhu_yin.png';
+    case 'tao_tie':
+      return './assets/sprites/boss_tao_tie.png';
+    case 'jiu_wei_hu':
+      return './assets/sprites/boss_jiu_wei_hu.png';
     default:
       if (element === 'wood') return './assets/sprites/boss_ancient_treant.png';
       if (element === 'earth') return './assets/sprites/boss_iron_golem.png';
       if (element === 'water') return './assets/sprites/boss_abyss_dragon.png';
       if (element === 'metal') return './assets/sprites/boss_sword_fiend.png';
+      if (element === 'thunder') return './assets/sprites/boss_jiu_wei_hu.png';
+      if (element === 'void') return './assets/sprites/boss_zhu_yin.png';
       return './assets/sprites/boss_flame_lord.png';
   }
 }

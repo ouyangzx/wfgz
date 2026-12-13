@@ -145,14 +145,26 @@ const BOSS_PORTRAIT_MAP: Record<string, string> = {
   iron_golem: `${SPRITE_BASE}/boss_iron_golem.png`,
   abyss_dragon: `${SPRITE_BASE}/boss_abyss_dragon.png`,
   sword_fiend: `${SPRITE_BASE}/boss_sword_fiend.png`,
+  xiang_liu: `${SPRITE_BASE}/boss_xiang_liu.png`,
+  zhu_yin: `${SPRITE_BASE}/boss_zhu_yin.png`,
+  tao_tie: `${SPRITE_BASE}/boss_tao_tie.png`,
+  jiu_wei_hu: `${SPRITE_BASE}/boss_jiu_wei_hu.png`,
 };
 
-const MINION_ATLAS_POS: Record<string, string> = {
-  crimson_imp: '0% 0%',
-  shadow_runner: '100% 0%',
-  venom_crawler: '0% 100%',
-  crimson_brute: '100% 100%',
-};
+function getBossPortraitUrl(bossId: string): string {
+  if (BOSS_PORTRAIT_MAP[bossId]) return BOSS_PORTRAIT_MAP[bossId];
+  const spec = BOSS_CATALOG[bossId];
+  if (spec?.spriteFile) return `${SPRITE_BASE}/${spec.spriteFile}`;
+  return `${SPRITE_BASE}/boss_${bossId}.png`;
+}
+
+function getMinionAtlasPosition(col: number, row: number): string {
+  const safeCol = Math.max(0, Math.min(3, col));
+  const safeRow = row >= 1 ? 1 : 0;
+  const xPct = ((safeCol / 3) * 100).toFixed(4);
+  const yPct = safeRow === 0 ? '0%' : '100%';
+  return `${xPct}% ${yPct}`;
+}
 
 const GUIDE_STEPS: { badge: string; text: string }[] = [
   { badge: '①', text: 'WASD / 左拖走位斩妖，快速升级破封新神通' },
@@ -423,7 +435,10 @@ export class XianxiaUiController {
         </div>
         <div class="boss-alert-copy">
           <div class="boss-alert-kicker" id="boss-alert-kicker">✦ 妖劫降世 · 大妖压境 ✦</div>
-          <div class="boss-alert-name" id="boss-alert-name">焚天炎魔</div>
+          <div class="boss-alert-name-row">
+            <div class="boss-alert-name" id="boss-alert-name">焚天炎魔</div>
+            <span class="shanhai-origin-seal hidden" id="boss-alert-origin"></span>
+          </div>
           <div class="boss-alert-sub">
             <span id="boss-alert-trait">烈焰厚盾 · 冰龙极速破盾</span>
             <span class="boss-alert-weak" id="boss-alert-weak">弱点：💧水 ×300%</span>
@@ -731,7 +746,7 @@ export class XianxiaUiController {
   private syncBossAvatarImg(img: HTMLImageElement | null, bossId: string): void {
     if (!img || img.dataset.bossId === bossId) return;
     img.dataset.bossId = bossId;
-    const spriteUrl = BOSS_PORTRAIT_MAP[bossId] ?? `${SPRITE_BASE}/boss_${bossId}.png`;
+    const spriteUrl = getBossPortraitUrl(bossId);
     img.style.display = 'block';
     const fallbackEl = img.nextElementSibling as HTMLElement | null;
     if (fallbackEl) fallbackEl.style.display = 'none';
@@ -755,6 +770,7 @@ export class XianxiaUiController {
     const wMeta = ELEMENT_META[boss.weakness];
     const kickerEl = this.bossBannerEl.querySelector('#boss-alert-kicker');
     const nameEl = this.bossBannerEl.querySelector('#boss-alert-name');
+    const originEl = this.bossBannerEl.querySelector('#boss-alert-origin');
     const traitEl = this.bossBannerEl.querySelector('#boss-alert-trait');
     const weakEl = this.bossBannerEl.querySelector('#boss-alert-weak');
     const avatarEl = this.bossBannerEl.querySelector('#boss-alert-avatar-img') as HTMLImageElement | null;
@@ -766,6 +782,11 @@ export class XianxiaUiController {
         : '✦ 妖劫降世 · 大妖压境 ✦';
     }
     if (nameEl) nameEl.textContent = `${bMeta.icon} ${boss.name}`;
+    if (originEl) {
+      const origin = BOSS_CATALOG[boss.id]?.shanhaiOrigin?.trim() || '';
+      originEl.textContent = origin;
+      originEl.classList.toggle('hidden', !origin);
+    }
     if (traitEl) traitEl.textContent = boss.traitHint;
     if (weakEl) weakEl.textContent = `弱点：${wMeta.icon}${wMeta.label} ×300%`;
 
@@ -822,7 +843,7 @@ export class XianxiaUiController {
         const selected = st.id === this.selectedStageId && !locked;
         const midBoss = BOSS_CATALOG[st.midBossId];
         const finalBoss = BOSS_CATALOG[st.finalBossId];
-        const finalSprite = BOSS_PORTRAIT_MAP[st.finalBossId] ?? ASSET_ICONS.bossFlame;
+        const finalSprite = getBossPortraitUrl(st.finalBossId);
         const starsHtml = [1, 2, 3]
           .map((n) => `<span class="st-star ${n <= stars ? 'lit' : ''}">★</span>`)
           .join('');
@@ -1702,19 +1723,25 @@ export class XianxiaUiController {
 
     const renderBestiaryTab = () => {
       const data = compendium.getData();
-      const minionsHtml = ENEMY_ARCHETYPES.map((m) => {
+      const minionsHtml = ENEMY_ARCHETYPES.map((m, idx) => {
         const kills = data.enemyKills[m.id] ?? 0;
         const discovered = kills > 0;
         const el = ELEMENT_META[m.element];
-        const pos = MINION_ATLAS_POS[m.id] ?? '0% 0%';
+        const col = m.atlasCol ?? (idx % 4);
+        const row = m.atlasRow ?? Math.floor(idx / 4);
+        const pos = getMinionAtlasPosition(col, row);
         return `
           <div class="bestiary-card ${discovered ? 'is-discovered' : 'is-silhouette'}" style="--bc:${el.cssColor}">
             <div class="bestiary-sprite-box minion-atlas-crop" style="background-image:url('./assets/sprites/minions_atlas.png');background-position:${pos}" title="${escapeAttr(m.name)}"></div>
             <div class="bestiary-info">
               <div class="bestiary-top">
-                <strong>${m.name}</strong>
+                <div class="bestiary-name-wrap">
+                  <strong>${m.name}</strong>
+                  ${m.shanhaiOrigin ? `<span class="shanhai-origin-seal">${m.shanhaiOrigin}</span>` : ''}
+                </div>
                 <span class="el-chip" style="--chip-c:${el.cssColor}">${el.icon}${el.label}</span>
               </div>
+              ${m.traitNote ? `<div class="bestiary-trait">${m.traitNote}</div>` : ''}
               <div class="bestiary-stats">血量 ${m.baseHp} · 移速 ${m.speed} · 斩杀 <strong>${kills}</strong></div>
               <div class="bestiary-foot">${renderClaimButton(`enemy:${m.id}`)}</div>
             </div>
@@ -1729,7 +1756,7 @@ export class XianxiaUiController {
         const discovered = kills > 0;
         const el = ELEMENT_META[b.element];
         const weak = ELEMENT_META[getWeaknessElement(b.element)];
-        const spriteUrl = BOSS_PORTRAIT_MAP[b.id] ?? ASSET_ICONS.bossFlame;
+        const spriteUrl = getBossPortraitUrl(b.id);
         return `
           <div class="bestiary-boss-card ${discovered ? 'is-discovered' : 'is-silhouette'}" style="--bc:${el.cssColor}">
             <div class="bestiary-boss-art">
@@ -1737,7 +1764,10 @@ export class XianxiaUiController {
             </div>
             <div class="bestiary-info">
               <div class="bestiary-top">
-                <strong>${el.icon} ${b.name}</strong>
+                <div class="bestiary-name-wrap">
+                  <strong>${el.icon} ${b.name}</strong>
+                  ${b.shanhaiOrigin ? `<span class="shanhai-origin-seal">${b.shanhaiOrigin}</span>` : ''}
+                </div>
                 <span class="weakness-pill">弱：${weak.icon}${weak.label}×300%</span>
               </div>
               <div class="bestiary-trait">${b.traitHint}</div>
@@ -1750,12 +1780,12 @@ export class XianxiaUiController {
 
       return `
         <div class="codex-sec-head">
-          <span class="codex-sec-title">👹 妖潮小怪图鉴 (4)</span>
+          <span class="codex-sec-title">👹 山海妖众图鉴 (${ENEMY_ARCHETYPES.length})</span>
           <span class="codex-sec-sub">首次击杀即点亮图鉴立绘并领取 💎+${COMPENDIUM_REWARD_STONES} 灵石！</span>
         </div>
         <div class="bestiary-minion-grid">${minionsHtml}</div>
         <div class="codex-sec-head" style="margin-top:4px">
-          <span class="codex-sec-title">🔥 五行大妖尊录 (5)</span>
+          <span class="codex-sec-title">🔥 山海大妖尊录 (${BOSS_SEQUENCE.length})</span>
           <span class="codex-sec-sub">所有大妖血量跌破 50% 均触发狂暴二阶段重燃护盾与 4 红圈预警！</span>
         </div>
         <div class="bestiary-boss-grid">${bossesHtml}</div>
@@ -1920,7 +1950,7 @@ export class XianxiaUiController {
             ${
               disc
                 ? `<div class="synergy-effect">${b.triggerDesc}</div>`
-                : `<div class="misty-clue-text">${b.clue}</div>`
+                : `<div class="misty-clue-text">${getMistyClue('boss_secret', b.id) || b.clue}</div>`
             }
           </div>
         `;
@@ -1959,7 +1989,7 @@ export class XianxiaUiController {
 
       return `
         <div class="codex-sec-head">
-          <span class="codex-sec-title">👹 五行大妖隐藏破局彩蛋 (${data.discoveredBossSecrets.length}/${BOSS_SECRET_COUNTERS.length})</span>
+          <span class="codex-sec-title">👹 山海大妖隐藏破局彩蛋 (${data.discoveredBossSecrets.length}/${BOSS_SECRET_COUNTERS.length})</span>
           <span class="codex-sec-sub">按诗意线索在实战中触发大妖隐藏克制机制，首次发现领 💎+${COMPENDIUM_SECRET_REWARD_STONES} 灵石！</span>
         </div>
         <div class="secret-eggs-grid">${bossCards}</div>

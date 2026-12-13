@@ -306,7 +306,7 @@ export function rollStageForkChoices(stageIndex = 0): StageForkOption[] {
   return choices;
 }
 
-// ==================== 3. 5 BOSS HIDDEN EASTER-EGG COUNTERS (DOC-06 §4.4) ====================
+// ==================== 3. 9 BOSS HIDDEN EASTER-EGG COUNTERS (DOC-06 §4.4 + DOC-07) ====================
 
 export const BOSS_SECRET_COUNTERS: readonly BossSecretCounterSpec[] = [
   {
@@ -367,6 +367,54 @@ export const BOSS_SECRET_COUNTERS: readonly BossSecretCounterSpec[] = [
     triggerDesc: '与剑冢魔君交锋期间累计触发 2 次极限闪避反斩',
     bonusShieldShredPct: 0.55,
     bonusHpTrueDmgPct: 0.15,
+    rewardStones: 15,
+  },
+  {
+    id: 'xiang_liu_yu_purge',
+    bossId: 'xiang_liu',
+    title: '大禹镇毒蛟',
+    icon: '🐍🔥',
+    accent: '#4ade80',
+    clue: '「相柳九首所过皆成毒泽，唯以水凝青木灵丹再借烈火或天雷引爆，可效大禹三仞镇蛟…」',
+    triggerDesc: '对相柳触发毒瘴引爆或水木绽放反噬其九首毒泽',
+    bonusShieldShredPct: 0.42,
+    bonusHpTrueDmgPct: 0.14,
+    rewardStones: 15,
+  },
+  {
+    id: 'zhu_yin_eclipse_break',
+    bossId: 'zhu_yin',
+    title: '晦明断烛龙',
+    icon: '☀️🌙',
+    accent: '#facc15',
+    clue: '「烛阴瞑目为夜、视目为昼——于其昼夜交替之际以水火蒸发或极寒超导逆乱阴阳，可断神烛…」',
+    triggerDesc: '在烛阴昼夜轮转期间触发水火蒸发或极寒超导破其护盾',
+    bonusShieldShredPct: 0.45,
+    bonusHpTrueDmgPct: 0.15,
+    rewardStones: 15,
+  },
+  {
+    id: 'tao_tie_glutton_burst',
+    bossId: 'tao_tie',
+    title: '以毒喂凶兽',
+    icon: '👹💥',
+    accent: '#f59e0b',
+    clue: '「饕餮贪食万物，张开吞天巨口之际将雷火过载或岩火震荡送入腹中，必令其自内炸裂…」',
+    triggerDesc: '在饕餮蓄力吞天期间以雷火过载或岩火震荡反噬其躯',
+    bonusShieldShredPct: 0.42,
+    bonusHpTrueDmgPct: 0.14,
+    rewardStones: 15,
+  },
+  {
+    id: 'jiu_wei_mirage_pierce',
+    bossId: 'jiu_wei_hu',
+    title: '明心破青丘',
+    icon: '🦊⚡',
+    accent: '#e879f9',
+    clue: '「九尾天狐擅惑心幻影，以极限身法破妄或连续引动极寒超导贯体，即可一剑戳破青丘妖雾…」',
+    triggerDesc: '与九尾天狐交锋时触发极限闪避反斩或冰雷超导破影',
+    bonusShieldShredPct: 0.44,
+    bonusHpTrueDmgPct: 0.14,
     rewardStones: 15,
   },
 ];

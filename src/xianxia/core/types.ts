@@ -260,7 +260,11 @@ export type BossSecretCounterId =
   | 'ancient_treant_fire_bloom'
   | 'iron_golem_overload_shatter'
   | 'abyss_dragon_superconduct_surge'
-  | 'sword_fiend_double_perfect_dash';
+  | 'sword_fiend_double_perfect_dash'
+  | 'xiang_liu_yu_purge'
+  | 'zhu_yin_eclipse_break'
+  | 'tao_tie_glutton_burst'
+  | 'jiu_wei_mirage_pierce';
 
 export interface BossSecretCounterSpec {
   id: BossSecretCounterId;
@@ -513,6 +517,8 @@ export interface TowerSpec {
   description: string;
 }
 
+export type MinionBehaviorTag = 'ember_dive' | 'frost_mist' | 'thunder_blink' | 'rock_shell';
+
 export interface EnemyArchetype {
   id: string;
   name: string;
@@ -525,7 +531,27 @@ export interface EnemyArchetype {
   gateDamage: number;
   element: ElementType;
   weight: number;
+  /** 4x2 minions_atlas.png column (0..3) and row (0..1) */
+  atlasCol?: number;
+  atlasRow?: number;
+  /** Optional tactical combat behavior for Shan Hai Jing elites/minions */
+  behaviorTag?: MinionBehaviorTag;
+  /** Canonical Shan Hai Jing book origin & title */
+  shanhaiOrigin?: string;
+  /** Concise player-facing combat trait note */
+  traitNote?: string;
 }
+
+export type BossTraitId =
+  | 'flame_aura'
+  | 'regen_roots'
+  | 'iron_armor'
+  | 'frost_surge'
+  | 'blade_reflect'
+  | 'venom_hydra'
+  | 'day_night_shift'
+  | 'devour_vortex'
+  | 'nine_tail_mirage';
 
 export interface BossSpec {
   id: string;
@@ -537,8 +563,12 @@ export interface BossSpec {
   telegraphInterval: number;
   telegraphCount: number;
   /** Tactical trait making counter-logic meaningful beyond raw damage! */
-  trait: 'flame_aura' | 'regen_roots' | 'iron_armor' | 'frost_surge' | 'blade_reflect';
+  trait: BossTraitId;
   traitHint: string;
+  /** Canonical Shan Hai Jing book origin & mythic title */
+  shanhaiOrigin?: string;
+  /** Sprite filename inside public/assets/sprites/ */
+  spriteFile?: string;
 }
 
 export interface WaveSpec {

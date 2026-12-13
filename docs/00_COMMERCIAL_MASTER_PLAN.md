@@ -136,3 +136,6 @@ flowchart TB
 - [`02_META_AND_MONETIZATION_SPEC.md`](./02_META_AND_MONETIZATION_SPEC.md) — 5-Tab 大厅、6 大局外养成（含道纹词条库）、30 章卡点、IAA→混变商品与社交裂变详细规格书
 - [`03_MINIGAME_ENGINEERING_AND_LAUNCH.md`](./03_MINIGAME_ENGINEERING_AND_LAUNCH.md) — 微信/抖音真机去 DOM 适配、竖屏改造、云后端与防作弊、AI 风控、版号合规、买量脚本与 BI 埋点手册
 - [`04_SKILL_EVOLUTION_AND_CAUSALITY.md`](./04_SKILL_EVOLUTION_AND_CAUSALITY.md) — 技能四层晋升、双法合体超武、AI 三向炼化与七行灵脉因果图演进规格书
+- [`05_VFX_PERF_CAUSALITY_AND_MYRIAD_SWORD.md`](./05_VFX_PERF_CAUSALITY_AND_MYRIAD_SWORD.md) — 实例化特效稳帧池、因果 2.0（元素附着/ICD/三轨反应）与「万剑归宗」专项设计书
+- [`06_STAGE_ADDICTION_EXPLORATION_TELEMETRY.md`](./06_STAGE_ADDICTION_EXPLORATION_TELEMETRY.md) — 六重秘境地形机关、动态奇遇、蔡格尼克留存闭环、30 隐世真言与 18 项爽点遥测 SDK
+- [`07_SHANHAIJING_BESTIARY_AND_TEXTURE_PIPELINE.md`](./07_SHANHAIJING_BESTIARY_AND_TEXTURE_PIPELINE.md) — 《山海经》8 战术小妖 / 9 尊大妖世界观美术圣经与自动化贴图优化/分包管线规格书

@@ -4,6 +4,11 @@ import { sectMeta } from './sectMeta';
 export const COMPENDIUM_STORAGE_KEY = 'wanfa_compendium_v1';
 export const COMPENDIUM_REWARD_STONES = 10;
 export const COMPENDIUM_SECRET_REWARD_STONES = 15;
+export const SHANHAI_BESTIARY_TOTALS = {
+  minions: 8,
+  bosses: 9,
+  bossSecrets: 9,
+} as const;
 
 export type MistyClueCategory =
   | 'reaction'
@@ -67,12 +72,16 @@ const MISTY_CLUES: Record<string, string> = {
   'oath:heavy_cast': '「宁缓施法节奏，换取遮天蔽日的法术范围与因果爆伤…」',
   'oath:last_stand': '「护山大阵越是残破危殆，背水剑意与太极蓄能便越发狂暴…」',
 
-  // 5 Boss Secret Easter-Egg Counters
+  // 9 Boss Secret Easter-Egg Counters (5 classic + 4 Shan Hai Jing mythic bosses)
   'boss_secret:flame_lord_ice_thunder': '「焚天炎魔二阶段魔焰重燃之际，以极温蒸发或冰雷超导碎其炎甲…」',
   'boss_secret:ancient_treant_fire_bloom': '「幽冥古树王回春之时最忌业火噬根，灼烧禁疗下引爆火反应或烈绽放…」',
   'boss_secret:iron_golem_overload_shatter': '「玄铁石傀重甲难破，以雷火超载或岩火震荡可一举轰碎其霸体核…」',
   'boss_secret:abyss_dragon_superconduct_surge': '「沧溟蛟龙挟寒雾来袭，寒水导电最惧九霄雷链引动极寒超导…」',
   'boss_secret:sword_fiend_double_perfect_dash': '「直面剑冢魔君威压，连续施展两次极限身法反斩即可以剑破剑…」',
+  'boss_secret:xiang_liu_yu_purge': '「相柳九首所过皆成毒泽，以水凝青木灵丹再借烈火或天雷引爆，可效大禹三仞镇蛟…」',
+  'boss_secret:zhu_yin_eclipse_break': '「烛阴瞑目为夜、视目为昼，于其昼夜轮转之际以蒸发或超导逆乱阴阳可断神烛…」',
+  'boss_secret:tao_tie_glutton_burst': '「饕餮张开吞天巨口之际，将雷火过载或岩火震荡送入腹中可令其自内炸裂…」',
+  'boss_secret:jiu_wei_mirage_pierce': '「九尾天狐擅惑心妖雾，以极限身法反斩或冰雷超导贯体即可明心破青丘…」',
 
   // Space-Geometry Towers, Portals, Guardian Spirit Beasts & Dual Alchemy
   'tower:prism_mirror': '「已习得奇门灵塔后继续深耕阵道，可解封折射三色剑雷的太极分光镜…」',
