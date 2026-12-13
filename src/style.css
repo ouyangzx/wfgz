@@ -5856,6 +5856,164 @@ body {
   background: rgba(48, 28, 8, 0.84);
 }
 
+.hud-weekly-chip,
+.hud-portal-chip {
+  padding: 1.5px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.hud-weekly-chip {
+  color: #f5d0fe;
+  background: rgba(54, 16, 68, 0.86);
+  border: 1px solid rgba(217, 70, 239, 0.58);
+}
+
+.hud-portal-chip {
+  color: #9efcf0;
+  background: rgba(8, 42, 48, 0.88);
+  border: 1px solid rgba(45, 212, 191, 0.65);
+}
+
+.hud-beast-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px 4px 7px;
+  border-radius: 12px;
+  max-width: 196px;
+  border: 1px solid rgba(94, 234, 212, 0.45);
+  transition: transform 0.16s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.hud-beast-pill.is-casting {
+  transform: scale(1.04);
+  border-color: #fde047;
+  box-shadow: 0 0 18px rgba(250, 204, 21, 0.52);
+}
+
+.beast-pill-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  background: radial-gradient(circle, rgba(94, 234, 212, 0.3), rgba(8, 28, 36, 0.92));
+  border: 1px solid rgba(246, 213, 122, 0.55);
+  flex-shrink: 0;
+}
+
+.beast-pill-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.beast-pill-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  color: #fef3c7;
+  line-height: 1.2;
+}
+
+.beast-pill-top strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.beast-pill-star {
+  color: #facc15;
+  font-size: 9.5px;
+  letter-spacing: -0.5px;
+  flex-shrink: 0;
+}
+
+.beast-pill-cd-track {
+  height: 4px;
+  margin-top: 3px;
+  border-radius: 999px;
+  background: rgba(6, 20, 26, 0.85);
+  overflow: hidden;
+}
+
+.beast-pill-cd-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #2dd4bf, #fde047);
+  transition: width 0.12s linear;
+}
+
+.start-trial-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  margin: 0 0 6px;
+  padding: 6px 12px;
+  border-radius: 12px;
+  background: linear-gradient(95deg, rgba(120, 53, 15, 0.72), rgba(30, 58, 72, 0.86));
+  border: 1px solid rgba(250, 204, 21, 0.72);
+  color: #fef3c7;
+  font-size: 11.5px;
+  box-shadow: 0 0 16px rgba(250, 204, 21, 0.22);
+}
+
+.start-trial-pill small {
+  flex-shrink: 0;
+  color: #7ef9ff;
+  font-weight: 800;
+  font-size: 10.5px;
+}
+
+.jade-code-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 6px 0;
+  padding: 5px 9px;
+  border-radius: 10px;
+  background: rgba(6, 22, 28, 0.82);
+  border: 1px dashed rgba(246, 213, 122, 0.52);
+  font-size: 11px;
+  color: #d6eef0;
+}
+
+.jade-code-label strong {
+  color: #fde047;
+  letter-spacing: 0.4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.btn-mini-jade {
+  flex-shrink: 0;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(94, 234, 212, 0.65);
+  background: linear-gradient(145deg, rgba(13, 148, 136, 0.52), rgba(15, 36, 46, 0.92));
+  color: #ccfbf1;
+  font-size: 10.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.btn-mini-jade:hover {
+  border-color: #fde047;
+  color: #fef9c3;
+}
+
+.poster-jade-strip {
+  margin: 4px 0 8px;
+}
+
 .jackpot-ribbon {
   margin: 6px 0 10px;
   padding: 7px 14px;
@@ -6000,6 +6158,18 @@ body {
     flex-direction: column;
     align-items: stretch;
     gap: 6px;
+  }
+
+  .start-trial-pill {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    font-size: 11px;
+  }
+
+  .hud-beast-pill {
+    padding: 3px 8px 3px 6px;
+    max-width: 168px;
   }
 
   .secret-eggs-grid {

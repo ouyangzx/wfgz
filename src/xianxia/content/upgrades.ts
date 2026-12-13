@@ -661,6 +661,45 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
       ctx.boostGlobalDamage(1.12);
     },
   },
+  {
+    id: 'deploy_prism_mirror',
+    title: '太极分光镜阵 · 三色折射',
+    tag: '空间几何新塔',
+    icon: '🪞',
+    rarity: 'epic',
+    archetype: 'tower_array',
+    element: 'void',
+    unique: true,
+    description: '解封第四奇门灵塔【太极分光镜】并赠 +2 次布阵：任何飞剑与雷链掠过镜面，立即折射分裂为冰、火、雷三道炫彩灵束！',
+    synergyHint: '摆在飞剑必经之路可让单轮剑气暴涨三倍，并同步铺冰、燃火、感电引爆连环因果！',
+    requires: (s) =>
+      !s.towerSealed && s.unlockedTowers.length >= 1 && !s.unlockedTowers.includes('prism_mirror'),
+    previewDelta: () => '解封【太极分光镜】· 灵塔 +2 · 剑雷折射分裂 ×3',
+    apply: (ctx) => {
+      ctx.unlockTowerKind('prism_mirror');
+      ctx.grantTurretCharges(2);
+      ctx.boostReactionDamage(1.15);
+    },
+  },
+  {
+    id: 'qiankun_portals',
+    title: '乾坤折跃门 · 空间增幅',
+    tag: '鸿蒙空间奇术',
+    icon: '🌀',
+    rarity: 'mythic',
+    archetype: 'causal_chain',
+    element: 'void',
+    unique: true,
+    description: '在战场展开双生【乾坤折跃门】！飞剑穿过入口光环后瞬移至妖潮侧翼出射，伤害 +45%、穿透 +2 并获双重五行附魔！',
+    synergyHint: '配合【万剑归宗】或【太极分光镜】可织出漫天跨空剑网，大妖破盾与清屏效率倍增！',
+    requires: (s) => !s.portalsUnlocked && s.level >= 3,
+    previewDelta: () => '展开双生乾坤折跃门 · 穿门飞剑伤害 +45% / 穿透 +2 / 双附魔',
+    apply: (ctx) => {
+      ctx.enableQiankunPortals?.();
+      ctx.boostGlobalDamage(1.1);
+      ctx.addUltimateCharge(20);
+    },
+  },
 
   // ==================== 5. 大道升华 / 自创神通 (universal) ====================
   {

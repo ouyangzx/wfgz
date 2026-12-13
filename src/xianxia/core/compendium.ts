@@ -12,7 +12,11 @@ export type MistyClueCategory =
   | 'branch'
   | 'oath'
   | 'boss_secret'
-  | 'secret_mantra';
+  | 'secret_mantra'
+  | 'tower'
+  | 'portal'
+  | 'beast'
+  | 'hybrid';
 
 /**
  * 「迷雾图鉴 × 诗意半线索」(DOC-06 §4.1):
@@ -69,6 +73,15 @@ const MISTY_CLUES: Record<string, string> = {
   'boss_secret:iron_golem_overload_shatter': '「玄铁石傀重甲难破，以雷火超载或岩火震荡可一举轰碎其霸体核…」',
   'boss_secret:abyss_dragon_superconduct_surge': '「沧溟蛟龙挟寒雾来袭，寒水导电最惧九霄雷链引动极寒超导…」',
   'boss_secret:sword_fiend_double_perfect_dash': '「直面剑冢魔君威压，连续施展两次极限身法反斩即可以剑破剑…」',
+
+  // Space-Geometry Towers, Portals, Guardian Spirit Beasts & Dual Alchemy
+  'tower:prism_mirror': '「已习得奇门灵塔后继续深耕阵道，可解封折射三色剑雷的太极分光镜…」',
+  'portal:qiankun_portals': '「境界踏入三重之上，偶遇鸿蒙空间奇术即可在战场张开双生乾坤折跃门…」',
+  'beast:ice_tiger': '「于护法灵兽坛祈愿，有缘结契喷吐寒渊霜风的玄冰白虎…」',
+  'beast:thunder_roc': '「于护法灵兽坛祈愿，有缘结契劈落九霄紫雷的九霄雷鹏…」',
+  'beast:flame_phoenix': '「于护法灵兽坛祈愿，有缘结契绽放赤莲火羽护阵的焚天朱雀…」',
+  'beast:wood_tortoise': '「于护法灵兽坛祈愿，有缘结契催生青木灵丹的青木玄龟…」',
+  'hybrid:dual_alchemy': '「藏经阁内收藏两门以上自创神通时，可投入双神通炼丹炉杂交出异变仙法…」',
 };
 
 export function getMistyClue(category: MistyClueCategory, id: string): string {

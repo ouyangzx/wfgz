@@ -6,7 +6,9 @@ import { isAdFreeCardActive } from './platform/monetizationConfig';
 import { spellCodex } from './xianxia/core/codex';
 import { getStageSpec } from './xianxia/content/enemies';
 import { feelTelemetry } from './xianxia/core/feelTelemetry';
+import { decodeSpellSeed, parseLaunchSpellShare } from './xianxia/core/seedCodec';
 import { sectMeta } from './xianxia/core/sectMeta';
+import type { RunMode } from './xianxia/core/types';
 import { progression } from './xianxia/meta/progression';
 import { Xianxia3DEngine } from './xianxia/engine';
 import { XianxiaUiController } from './xianxia/ui';
@@ -30,7 +32,7 @@ function bootstrap(): void {
     isAdFreeCardActive() || platform.getStorage<boolean>(SPEED_2X_STORAGE_KEY, false);
   let speed2xEnabled = false;
 
-  const launchDungeonRun = (mode: 'mine' | 'tower', floor?: number) => {
+  const launchDungeonRun = (mode: 'mine' | 'tower' | 'boss_trial' | 'weekly_trial', floor?: number) => {
     ui.hideStartScreen();
     ui.closeModal(false);
     engine?.startDungeon(mode, floor);
@@ -96,6 +98,17 @@ function bootstrap(): void {
         ui.showToast(`🗼 重新挑战通天剑塔 第 ${floor} 层！`);
         return;
       }
+      if (mode === 'weekly_trial') {
+        launchDungeonRun('weekly_trial');
+        ui.showToast('⚡ 重新开启本周天劫周赛冲榜！');
+        return;
+      }
+      if (mode === 'boss_trial') {
+        engine.setPaused(true);
+        ui.openStartScreen();
+        ui.showToast('👹 妖王试炼按次计数，已返回主界面！');
+        return;
+      }
       if (mode === 'mine') {
         engine.setPaused(true);
         ui.openStartScreen();
@@ -140,7 +153,7 @@ function bootstrap(): void {
     onSetQualityPreset: (preset) => engine?.setQualityPreset(preset),
     getQualityPreset: () => engine?.getQualityPreset() ?? 'high',
     getCurrentStageId: () => engine?.getCurrentStageId() ?? 'stage_qingyun',
-    getRunMode: () => engine?.getRunMode() ?? 'stage',
+    getRunMode: (): RunMode => engine?.getRunMode() ?? 'stage',
     getTowerFloor: () => engine?.getTowerFloor() ?? 1,
     getLevel: () => engine?.getLevel() ?? 1,
     getFreeForgesLeft: () => engine?.getFreeForgesLeft() ?? 0,
@@ -208,12 +221,47 @@ function bootstrap(): void {
   });
   ui.setCommercialUi(commercialUi);
 
+  // WeChat / URL jade scroll click-to-trial viral loop (deduplicated per session)
+  const handledShareCodes = new Set<string>();
+  const applyIncomingSpellShare = (queryMap: Record<string, string | undefined>): boolean => {
+    const parsed = parseLaunchSpellShare(queryMap);
+    if (!parsed || handledShareCodes.has(parsed.code)) return false;
+    const decoded = decodeSpellSeed(parsed.code, Math.max(1, sectMeta.getProfile().bestWave));
+    if (!decoded.ok) return false;
+    handledShareCodes.add(parsed.code);
+    spellCodex.setPendingTrialSpell(decoded.spell, parsed.inviter, decoded.code);
+    spellCodex.recordPreachSuccess(parsed.inviter);
+    ui.showToast(`📜 已获道友传道玉简《${decoded.spell.name}》，点击镇守山门免费试玩！`);
+    return true;
+  };
+
   // Lifecycle pause & attribution tracking for mini-game / mobile web
   platform.onLifecycle({
     onHide: () => engine?.setPaused(true),
+    onShow: (showQuery) => {
+      const merged: Record<string, string | undefined> = {
+        ...showQuery.raw,
+        ...(showQuery.shareSpellCode ? { spell: showQuery.shareSpellCode } : {}),
+        ...(showQuery.inviterOpenId ? { inviter: showQuery.inviterOpenId } : {}),
+      };
+      applyIncomingSpellShare(merged);
+    },
   });
 
   const launchQuery = platform.getLaunchQuery();
+  const initialQueryMap: Record<string, string | undefined> = {
+    ...launchQuery.raw,
+    ...(launchQuery.shareSpellCode ? { spell: launchQuery.shareSpellCode } : {}),
+    ...(launchQuery.inviterOpenId ? { inviter: launchQuery.inviterOpenId } : {}),
+  };
+  if (typeof window !== 'undefined' && window.location?.search) {
+    const webParams = new URLSearchParams(window.location.search);
+    webParams.forEach((v, k) => {
+      if (!initialQueryMap[k]) initialQueryMap[k] = v;
+    });
+  }
+  applyIncomingSpellShare(initialQueryMap);
+
   const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
   analytics.track('app_launch', {
     duration_ms: Math.max(0, Date.now() - bootStart),

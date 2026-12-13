@@ -4,6 +4,7 @@ import { AdMilestoneReward, DAILY_AD_MILESTONES } from '../../platform/monetizat
 import { CodexSpellEntry, spellCodex } from '../core/codex';
 import { sectMeta } from '../core/sectMeta';
 import { artifactStore } from './artifacts';
+import { BeastId, beastStore } from './beasts';
 import { dungeonStore } from './dungeons';
 import { RuneAffixId, RuneItem, RuneSlotId, RuneTier, runeStore } from './runes';
 import { staminaPatrol } from './staminaPatrol';
@@ -115,6 +116,12 @@ export interface AllMetaBonuses {
   pinnedEchoChance: number;
   codexCount: number;
   codexTotalStars: number;
+  // Guardian Spirit Beast (护法灵兽)
+  primaryBeastId: BeastId | null;
+  primaryBeastStar: number;
+  beastShieldBreakBonus: number;
+  beastGateDmgReduction: number;
+  beastPowerScore: number;
   // Aggregate combat power score for Lobby & BI telemetry
   combatPower: number;
 }
@@ -255,6 +262,11 @@ const DEFAULT_META_BONUS_SCRATCH: AllMetaBonuses = {
   pinnedEchoChance: 0,
   codexCount: 0,
   codexTotalStars: 0,
+  primaryBeastId: null,
+  primaryBeastStar: 0,
+  beastShieldBreakBonus: 0,
+  beastGateDmgReduction: 0,
+  beastPowerScore: 0,
   combatPower: 100,
 };
 
@@ -275,11 +287,16 @@ export function computeAllMetaBonuses(out: AllMetaBonuses = DEFAULT_META_BONUS_S
   const sect = sectMeta.computeBonuses();
   const artifacts = artifactStore.computeBonuses();
   const runes = runeStore.computeBonuses();
+  const beasts = beastStore.computeBonuses();
   const codex = spellCodex.getCodexMetaBonuses();
   const profile = sectMeta.getProfile();
 
   const damageMult = Number(
-    (sect.damageMult * artifacts.damageMult * (1 + codex.collectionDamageBonus)).toFixed(4)
+    (
+      sect.damageMult *
+      artifacts.damageMult *
+      (1 + codex.collectionDamageBonus + beasts.damageMultBonus)
+    ).toFixed(4)
   );
   const cooldownMult = Math.max(0.55, Number((sect.cooldownMult * (1 - runes.cooldownReduction)).toFixed(4)));
   const reactionDamageMult = Number((sect.reactionDamageMult * artifacts.reactionDamageMult).toFixed(4));
@@ -300,6 +317,7 @@ export function computeAllMetaBonuses(out: AllMetaBonuses = DEFAULT_META_BONUS_S
       totalTalentLevels * 48 +
       artifacts.powerScore +
       runes.powerScore +
+      beasts.powerScore +
       codex.totalStars * 36 +
       (codex.pinnedSpell ? 65 : 0)
   );
@@ -313,7 +331,7 @@ export function computeAllMetaBonuses(out: AllMetaBonuses = DEFAULT_META_BONUS_S
   out.bonusFreeForges = sect.bonusFreeForges;
   out.bonusFreeRerolls = sect.bonusFreeRerolls;
 
-  out.critChanceBonus = artifacts.critChanceBonus;
+  out.critChanceBonus = Number((artifacts.critChanceBonus + beasts.critChanceBonus).toFixed(4));
   out.critDamageBonus = artifacts.critDamageBonus;
   out.towerDamageMult = artifacts.towerDamageMult;
   out.moveSpeedMult = artifacts.moveSpeedMult;
@@ -323,7 +341,7 @@ export function computeAllMetaBonuses(out: AllMetaBonuses = DEFAULT_META_BONUS_S
   out.causalInstakillChance = runes.causalInstakillChance;
   out.runeCooldownReduction = runes.cooldownReduction;
   out.startingUltCharge = runes.startingUltCharge;
-  out.xpPickupBonus = runes.xpPickupBonus;
+  out.xpPickupBonus = Number((runes.xpPickupBonus + beasts.xpPickupBonus).toFixed(4));
   out.startWithLightning = runes.startWithLightning;
   out.stoneGainBonus = runes.stoneGainBonus;
 
@@ -333,6 +351,12 @@ export function computeAllMetaBonuses(out: AllMetaBonuses = DEFAULT_META_BONUS_S
   out.pinnedEchoChance = codex.pinnedEchoChance;
   out.codexCount = codex.codexCount;
   out.codexTotalStars = codex.totalStars;
+
+  out.primaryBeastId = beasts.primaryBeastId;
+  out.primaryBeastStar = beasts.primaryBeastStar;
+  out.beastShieldBreakBonus = beasts.shieldBreakBonus;
+  out.beastGateDmgReduction = beasts.gateDmgReduction;
+  out.beastPowerScore = beasts.powerScore;
 
   out.combatPower = combatPower;
   return out;
@@ -657,6 +681,7 @@ class CommercialProgressionStore {
       staminaPatrol.getRedDotCount(undefined, nowMs) +
       artifactStore.getRedDotCount() +
       runeStore.getRedDotCount(nowMs) +
+      beastStore.getRedDotCount(nowMs) +
       dungeonStore.getRedDotCount(nowMs) +
       this.getSevenDaySnapshot(nowMs).unclaimedCount +
       this.getAdMilestoneSnapshot(nowMs).unclaimedCount

@@ -50,7 +50,9 @@ import { TOWER_CATALOG } from './content/towers';
 import { rollUpgrades } from './content/upgrades';
 import { AutoMoveOutput, autoPilot } from './core/autoPilot';
 import { CAUSAL_RULE_BITS, CausalEventSlot, CausalScheduler } from './core/causalScheduler';
+import { spellCodex } from './core/codex';
 import { compendium } from './core/compendium';
+import { createSeededRng } from './core/seedCodec';
 import {
   ElementalFieldEngine,
   FIELD_CENTER_X,
@@ -78,6 +80,7 @@ import { sectMeta } from './core/sectMeta';
 import { MinionSpatialGrid } from './core/spatialGrid';
 import { computeScaledCooldown, executeSpellSpec } from './core/spellRegistry';
 import {
+  ActiveBeastHud,
   ActiveBondInfo,
   ActiveEncounterHud,
   BossSecretCounterId,
@@ -119,7 +122,16 @@ import {
 } from './core/types';
 import { VfxBudgetDirector } from './core/vfxBudgetDirector';
 import { artifactStore } from './meta/artifacts';
-import { MINE_DURATION_SEC, dungeonStore, getTowerFloorSpec } from './meta/dungeons';
+import { BEAST_SPECS } from './meta/beasts';
+import {
+  BOSS_TRIAL_DURATION_SEC,
+  MINE_DURATION_SEC,
+  WEEKLY_TRIAL_DURATION_SEC,
+  WeeklyTrialSpec,
+  dungeonStore,
+  getTowerFloorSpec,
+  getWeeklyTrialSpec,
+} from './meta/dungeons';
 import { AllMetaBonuses, computeAllMetaBonuses } from './meta/progression';
 import { UpgradeJackpotResult, rollUpgradeJackpot } from './meta/retentionHooks';
 import {
@@ -182,6 +194,11 @@ import {
   createFastMinionIceGeometry,
   createFastMinionIceMaterial,
 } from './render/instancedPools';
+import {
+  QiankunPortalVisual,
+  SpiritBeastVisual,
+  createPrismMirrorVisual,
+} from './render/companionsAndPortals';
 import {
   createElementalFieldGroundShaderMaterial,
   createFresnelShieldShaderMaterial,
@@ -355,6 +372,8 @@ interface Projectile {
   icdGroup: IcdGroup;
   gaugeUnits: number;
   isRingBurst: boolean;
+  prismSplitDone: boolean;
+  portalWarped: boolean;
 }
 
 interface DebrisShard {
@@ -715,6 +734,8 @@ export class Xianxia3DEngine {
   private dashGhosts: DashGhostInstancedPool;
   private beamPool: DynamicBeamPool;
   private shockwavePool: InstancedShockwavePool;
+  private beastVisual: SpiritBeastVisual;
+  private portalVisual: QiankunPortalVisual;
   private elementalField = new ElementalFieldEngine();
   private vfxBudget = new VfxBudgetDirector();
   private icdTracker = new ElementalIcdTracker();
@@ -800,6 +821,20 @@ export class Xianxia3DEngine {
   private pendingChestJackpotBonusCards: UpgradeSpec[] = [];
   private pendingChestJackpotExtraRolls = 0;
   private activeRollForceHighRarity = false;
+  // Round 14: Guardian Spirit Beast, Space-Geometry Portals & Competitive Trials
+  private beastCooldownLeft = 0;
+  private beastReadyFlashLeft = 0;
+  private readonly beastPosScratch = { x: 0, y: 2, z: 0 };
+  private portalsUnlocked = false;
+  private readonly portalEntryX = -3.2;
+  private readonly portalEntryZ = 0;
+  private readonly portalExitX = 10.5;
+  private readonly portalExitZ = -3.8;
+  private bossTrialDamage = 0;
+  private weeklySpec: WeeklyTrialSpec | null = null;
+  private weeklyRng: (() => number) | null = null;
+  private weeklyAffixLabels: string[] = [];
+  private weeklyBossSpawned = false;
   private unsubFeelTelemetry: (() => void) | null = null;
   private endlessMode = false;
   private onTitleScreen = false;
@@ -1073,6 +1108,8 @@ export class Xianxia3DEngine {
     this.scene.add(this.beamPool.mesh);
     this.shockwavePool = new InstancedShockwavePool();
     this.scene.add(this.shockwavePool.mesh);
+    this.beastVisual = new SpiritBeastVisual(this.scene);
+    this.portalVisual = new QiankunPortalVisual(this.scene);
 
     // Single-DrawCall 288-cell GPU Five-Element Spirit Field Ground Overlay (replaces all frost_patch meshes!)
     this.fieldGroundMat = createElementalFieldGroundShaderMaterial(
@@ -1227,6 +1264,8 @@ export class Xianxia3DEngine {
       icdGroup: 'standard_3hit',
       gaugeUnits: WEAK_GAUGE_UNITS,
       isRingBurst: false,
+      prismSplitDone: false,
+      portalWarped: false,
     }));
   }
 
@@ -1263,7 +1302,7 @@ export class Xianxia3DEngine {
     this.startNewRun();
   }
 
-  public startDungeon(mode: 'mine' | 'tower', floor?: number): void {
+  public startDungeon(mode: 'mine' | 'tower' | 'boss_trial' | 'weekly_trial', floor?: number): void {
     this.runMode = mode;
     this.endlessMode = false;
     this.onTitleScreen = false;
@@ -1272,6 +1311,13 @@ export class Xianxia3DEngine {
       this.towerFloor = Math.max(1, Math.floor(floor ?? snap.towerNextFloor));
       const spec = getTowerFloorSpec(this.towerFloor);
       this.dungeonTimerLeft = spec.durationSec;
+    } else if (mode === 'boss_trial') {
+      this.towerFloor = 0;
+      this.dungeonTimerLeft = BOSS_TRIAL_DURATION_SEC;
+    } else if (mode === 'weekly_trial') {
+      this.towerFloor = 0;
+      this.weeklySpec = getWeeklyTrialSpec();
+      this.dungeonTimerLeft = WEEKLY_TRIAL_DURATION_SEC;
     } else {
       this.towerFloor = 0;
       this.dungeonTimerLeft = MINE_DURATION_SEC;
@@ -1344,6 +1390,8 @@ export class Xianxia3DEngine {
       p.hitIdCount = 0;
       p.hoverTimer = 0;
       p.bossOrbitTimer = 0;
+      p.prismSplitDone = false;
+      p.portalWarped = false;
     });
     this.corpseBombs = [];
     this.pops = [];
@@ -1445,6 +1493,17 @@ export class Xianxia3DEngine {
     this.pendingChestJackpotBonusCards = [];
     this.pendingChestJackpotExtraRolls = 0;
     this.activeRollForceHighRarity = false;
+    this.portalsUnlocked = false;
+    this.portalVisual.setVisible(false);
+    this.bossTrialDamage = 0;
+    this.weeklyBossSpawned = false;
+    this.weeklyRng = null;
+    this.weeklyAffixLabels = [];
+    this.beastReadyFlashLeft = 0;
+    this.beastVisual.setBeast(mb.primaryBeastId);
+    this.beastCooldownLeft = mb.primaryBeastId
+      ? Math.max(1.8, BEAST_SPECS[mb.primaryBeastId].activeIntervalSec * 0.45)
+      : 0;
     if (this.runMode === 'mine') {
       this.dungeonTimerLeft = MINE_DURATION_SEC;
       this.towerElitesToSpawn = 0;
@@ -1454,6 +1513,19 @@ export class Xianxia3DEngine {
       const tSpec = getTowerFloorSpec(Math.max(1, this.towerFloor));
       this.dungeonTimerLeft = tSpec.durationSec;
       this.towerElitesToSpawn = tSpec.eliteCount;
+      this.towerElitesKilled = 0;
+      this.towerBossSpawned = false;
+    } else if (this.runMode === 'boss_trial') {
+      this.dungeonTimerLeft = BOSS_TRIAL_DURATION_SEC;
+      this.towerElitesToSpawn = 0;
+      this.towerElitesKilled = 0;
+      this.towerBossSpawned = false;
+    } else if (this.runMode === 'weekly_trial') {
+      this.weeklySpec = getWeeklyTrialSpec();
+      this.weeklyRng = createSeededRng(this.weeklySpec.seed);
+      this.weeklyAffixLabels = this.weeklySpec.affixes.map((a) => `${a.icon} ${a.name}`);
+      this.dungeonTimerLeft = this.weeklySpec.durationSec;
+      this.towerElitesToSpawn = 0;
       this.towerElitesKilled = 0;
       this.towerBossSpawned = false;
     } else {
@@ -1491,8 +1563,12 @@ export class Xianxia3DEngine {
     this.triTowerMastery = false;
     this.swordFrostResonance = false;
     this.maxCorpseDepth = 3;
-    this.reactionDamageMult = mb.reactionDamageMult;
-    this.realmCdMult = mb.cooldownMult;
+    const weeklyDmgMult = this.runMode === 'weekly_trial' && this.weeklySpec ? this.weeklySpec.combinedPlayerDamageMult : 1.0;
+    const weeklyCdMult = this.runMode === 'weekly_trial' && this.weeklySpec ? this.weeklySpec.combinedPlayerCooldownMult : 1.0;
+    const weeklyCausalMult = this.runMode === 'weekly_trial' && this.weeklySpec ? this.weeklySpec.combinedCausalBonusMult : 1.0;
+    this.globalDamageMult = mb.damageMult * weeklyDmgMult;
+    this.reactionDamageMult = mb.reactionDamageMult * weeklyCausalMult;
+    this.realmCdMult = mb.cooldownMult * weeklyCdMult;
     this.towerAssistCooldown = 0;
     this.elementalField.clear();
 
@@ -1501,23 +1577,42 @@ export class Xianxia3DEngine {
       compendium.recordSpellUnlock('lightning');
     }
 
-    // Mortal opening: slot 1 unlocked (+ lightning if Rune '先手天雷' equipped); dungeon modes unlock Ice+Thunder immediately!
+    // Mortal opening: slot 1 unlocked (+ lightning if Rune '先手天雷' equipped); dungeon/trial modes unlock core kit immediately!
     const isDungeon = this.runMode !== 'stage';
+    const isHighKit = this.runMode === 'tower' || this.runMode === 'boss_trial' || this.runMode === 'weekly_trial';
     this.spellSlots = [
       this.makeSlot('sword', this.cloneSpec(BUILTIN_SPELLS.sword), 0.15, true),
       this.makeSlot('ice', this.cloneSpec(BUILTIN_SPELLS.ice), 0.85, isDungeon),
       this.makeSlot('lightning', this.cloneSpec(BUILTIN_SPELLS.lightning), 1.6, Boolean(mb.startWithLightning) || isDungeon),
-      this.makeSlot('vortex', this.cloneSpec(BUILTIN_SPELLS.vortex), 2.4, this.runMode === 'tower'),
+      this.makeSlot('vortex', this.cloneSpec(BUILTIN_SPELLS.vortex), 2.4, isHighKit),
     ];
     if (isDungeon) {
-      this.level = this.runMode === 'tower' ? 3 : 2;
+      this.level = this.runMode === 'boss_trial' ? 4 : isHighKit ? 3 : 2;
       this.xpNext = XP_TABLE[Math.min(XP_TABLE.length - 1, this.level - 1)];
-      this.orbitSwordCount = 4;
+      this.orbitSwordCount = this.runMode === 'boss_trial' ? 6 : 4;
       this.syncOrbitSwords();
+      if (this.runMode === 'boss_trial') {
+        for (const sl of this.spellSlots) {
+          sl.level = 3;
+        }
+        this.recomputeAllSlotCooldowns();
+      }
     }
-    this.customSpell = mb.pinnedSpell ? this.cloneSpec(mb.pinnedSpell) : null;
-    if (this.customSpell) {
-      this.spellSlots.push(this.makeSlot('custom', this.cloneSpec(this.customSpell), 0.4, true));
+
+    // Check shared Jade Scroll trial spell FIRST (before pinned Codex spell)!
+    const pendingTrial = spellCodex.consumePendingTrialSpell();
+    if (pendingTrial) {
+      this.customSpell = this.cloneSpec(pendingTrial.spell);
+      const trialSlot = this.makeSlot('custom', this.cloneSpec(this.customSpell), 0.3, true);
+      trialSlot.level = 2;
+      trialSlot.maxCooldown = computeScaledCooldown(trialSlot.spec, 2, false, this.realmCdMult);
+      this.spellSlots.push(trialSlot);
+      this.events.onToast(`📜 偷学玉简神通《${pendingTrial.spell.name}》已载入本局免费试玩！`);
+    } else {
+      this.customSpell = mb.pinnedSpell ? this.cloneSpec(mb.pinnedSpell) : null;
+      if (this.customSpell) {
+        this.spellSlots.push(this.makeSlot('custom', this.cloneSpec(this.customSpell), 0.4, true));
+      }
     }
     this.recomputeDualResonances();
 
@@ -1529,24 +1624,57 @@ export class Xianxia3DEngine {
         ? this.currentStageId
         : this.runMode === 'mine'
           ? 'dungeon_mine'
-          : `dungeon_tower_${this.towerFloor}`;
-    feelTelemetry.startRun(runStageKey, this.runMode);
+          : this.runMode === 'boss_trial'
+            ? 'dungeon_boss_trial'
+            : this.runMode === 'weekly_trial'
+              ? `dungeon_weekly_${this.weeklySpec?.weekKey ?? 'cur'}`
+              : `dungeon_tower_${this.towerFloor}`;
+    const feelMode: 'stage' | 'mine' | 'tower' =
+      this.runMode === 'stage' || this.runMode === 'mine' || this.runMode === 'tower' ? this.runMode : 'tower';
+    feelTelemetry.startRun(runStageKey, feelMode);
 
     analytics.track('stage_start', {
       stage_id: runStageKey,
       auto_pilot: this.autoPilotEnabled,
     });
 
-    // Opening wave: dense imps in mine, elite squad in tower, sparse 20 demons in stage!
-    const initCount = this.runMode === 'mine' ? 38 : this.runMode === 'tower' ? 16 : 20;
+    // Opening wave tailored to active RunMode!
+    const rng = this.runMode === 'weekly_trial' && this.weeklyRng ? this.weeklyRng : Math.random;
+    const initCount =
+      this.runMode === 'mine'
+        ? 38
+        : this.runMode === 'boss_trial'
+          ? 8
+          : this.runMode === 'tower'
+            ? 16
+            : 20;
     for (let i = 0; i < initCount; i++) {
-      this.spawnMinion(6 + Math.random() * 22, (Math.random() - 0.5) * 20);
+      this.spawnMinion(6 + rng() * 22, (rng() - 0.5) * 20);
     }
-    if (this.runMode === 'tower' && this.towerElitesToSpawn > 0) {
+    if (this.runMode === 'boss_trial') {
+      this.spawnBoss('flame_lord');
+      if (this.boss) {
+        this.boss.maxHp = 999999999;
+        this.boss.hp = 999999999;
+        this.boss.x = 14.5;
+        this.boss.visual.root.position.set(14.5, 0, 0);
+      }
+      this.addPop(this.heroX, 3.8, this.heroZ, '👹 妖王试炼 · 120 秒倾泻极致伤害冲榜!', '#fb7185', 1.34, 'boss_counter');
+    } else if (this.runMode === 'weekly_trial') {
+      this.addPop(
+        this.heroX,
+        3.8,
+        this.heroZ,
+        `⚡ 天劫周赛 · ${this.weeklyAffixLabels.join(' · ')}`,
+        '#c084fc',
+        1.32,
+        'synergy'
+      );
+    } else if (this.runMode === 'tower' && this.towerElitesToSpawn > 0) {
       const initialElites = Math.min(2, this.towerElitesToSpawn);
       for (let e = 0; e < initialElites; e++) {
         this.towerElitesToSpawn -= 1;
-        this.spawnMinion(18 + e * 3, (e === 0 ? -4.5 : 4.5), true);
+        this.spawnMinion(18 + e * 3, e === 0 ? -4.5 : 4.5, true);
       }
       this.addPop(this.heroX, 3.6, this.heroZ, `🗼 通天剑塔 · 第 ${this.towerFloor} 层开战!`, '#fde047', 1.32, 'synergy');
     } else if (this.runMode === 'mine') {
@@ -1798,6 +1926,10 @@ export class Xianxia3DEngine {
     }
 
     this.appliedMetaBonuses = next;
+    this.beastVisual.setBeast(next.primaryBeastId);
+    if (next.primaryBeastId && this.beastCooldownLeft <= 0) {
+      this.beastCooldownLeft = BEAST_SPECS[next.primaryBeastId].activeIntervalSec * 0.5;
+    }
     this.pushHud();
   }
 
@@ -2205,7 +2337,7 @@ export class Xianxia3DEngine {
       if (!shifted) break;
     }
 
-    const visual = createTowerVisual(spec);
+    const visual = kind === 'prism_mirror' ? createPrismMirrorVisual(spec) : createTowerVisual(spec);
     visual.root.position.set(tx, 0, tz);
     this.scene.add(visual.root);
 
@@ -2425,6 +2557,7 @@ export class Xianxia3DEngine {
       synergyCounts: { ...this.synergyCounts },
       triTowerActivated: this.triTowerActivated,
       ascendStacks,
+      portalsUnlocked: this.portalsUnlocked,
     };
   }
 
@@ -2508,6 +2641,13 @@ export class Xianxia3DEngine {
       },
       enableMyriadEcho: () => {
         this.myriadEchoEnabled = true;
+      },
+      enableQiankunPortals: () => {
+        this.portalsUnlocked = true;
+        this.portalVisual.setVisible(true, this.portalEntryX, this.portalEntryZ, this.portalExitX, this.portalExitZ);
+        this.spawnShockwave(this.portalEntryX, this.portalEntryZ, 5.2, 0x38e8d8);
+        this.spawnShockwave(this.portalExitX, this.portalExitZ, 5.2, 0xfde047);
+        this.addPop(this.heroX, 3.8, this.heroZ, '🌀 乾坤折跃门开启 · 穿门剑伤+45%!', '#38e8d8', 1.32, 'synergy');
       },
       unlockSlot: (slotKey) => {
         const slot = this.spellSlots.find((s) => s.slotKey === slotKey);
@@ -3523,6 +3663,8 @@ export class Xianxia3DEngine {
     this.dashGhosts.dispose();
     this.beamPool.dispose();
     this.shockwavePool.dispose();
+    this.beastVisual.dispose();
+    this.portalVisual.dispose();
     this.elementalField.dispose();
     this.fieldGroundMesh.geometry.dispose();
     this.fieldGroundMat.dispose();
@@ -3617,6 +3759,12 @@ export class Xianxia3DEngine {
       const tSpec = getTowerFloorSpec(Math.max(1, this.towerFloor));
       hpMult = tSpec.enemyHpMult;
       speedMult = tSpec.enemySpeedMult;
+    } else if (this.runMode === 'boss_trial') {
+      hpMult = 0.85;
+      speedMult = 0.95;
+    } else if (this.runMode === 'weekly_trial' && this.weeklySpec) {
+      hpMult = this.weeklySpec.combinedEnemyHpMult;
+      speedMult = this.weeklySpec.combinedEnemySpeedMult;
     }
     const waveScale = (1 + (this.wave - 1) * 0.34) * hpMult;
 
@@ -3803,6 +3951,8 @@ export class Xianxia3DEngine {
     slot.icdGroup = opts.icdGroup ?? (opts.isMega ? 'zero_icd' : 'standard_3hit');
     slot.gaugeUnits = opts.gaugeUnits ?? (opts.isMega ? STRONG_GAUGE_UNITS : WEAK_GAUGE_UNITS);
     slot.isRingBurst = Boolean(opts.isRingBurst);
+    slot.prismSplitDone = false;
+    slot.portalWarped = false;
 
     const allowRibbon = !slot.isChild || this.vfxBudget.getState().allowChildRibbons;
     if (allowRibbon) {
@@ -5123,8 +5273,10 @@ export class Xianxia3DEngine {
     }
 
     if (b.shield > 0) {
-      // Dual-Weight Boss Shield (DOC-05 §6.4): 70% Gauge/Reaction mechanism shred + 30% raw dmg!
-      const sbMult = this.shieldBreakMult * (1 + this.dualResonanceBonuses.armorPenBonus);
+      // Dual-Weight Boss Shield (DOC-05 §6.4): 70% Gauge/Reaction mechanism shred + 30% raw dmg (+ Beast Aura!)
+      const sbMult =
+        this.shieldBreakMult *
+        (1 + this.dualResonanceBonuses.armorPenBonus + this.appliedMetaBonuses.beastShieldBreakBonus);
       let shieldDmg = computeBossShieldDamage(
         baseDamage,
         gaugeUnits,
@@ -5240,7 +5392,19 @@ export class Xianxia3DEngine {
       finalDmg = Math.round(finalDmg * critMult);
     }
 
-    // Per-hit burst cap (<=4% maxHp) + smooth adaptive tenacity so multi-hit shotguns create a tense 8-15s Boss duel
+    // Per-hit burst cap (<=4% maxHp in regular fights; uncapped raw DPS tracking in 妖王试炼!)
+    if (this.runMode === 'boss_trial') {
+      this.bossTrialDamage += finalDmg;
+      b.hitFlash = 0.06;
+      b.hp = Math.max(b.maxHp * 0.5, b.hp - finalDmg);
+      feelTelemetry.recordBossDamageSource(isCounter || isReaction, finalDmg);
+      this.lastBossCtx = { bossId: b.spec.id, bossName: b.spec.name, bossHpPctLeft: 1.0 };
+      if (isBossCrit && Math.random() < 0.35) {
+        this.addPop(b.x + (Math.random() - 0.5) * 2.2, 5.7, b.z, `⚡会心 ${finalDmg}!`, '#fde047', 1.18);
+      }
+      return;
+    }
+
     finalDmg = Math.min(finalDmg, Math.round(b.maxHp * 0.04));
     if (b.recentHpDmg > b.maxHp * 0.085) {
       finalDmg = Math.max(6, Math.round(finalDmg * 0.14));
@@ -5360,6 +5524,8 @@ export class Xianxia3DEngine {
 
       if (this.runMode === 'tower') {
         this.checkTowerFloorCompletion();
+      } else if (this.runMode === 'weekly_trial') {
+        this.completeDungeonVictory();
       } else if (!this.endlessMode && defeatedWave >= stage.totalWaves) {
         const gateRatio = this.gateHp / Math.max(1, this.gateMaxHp);
         const stars = gateRatio >= 0.8 ? 3 : gateRatio >= 0.45 ? 2 : 1;
@@ -5546,6 +5712,65 @@ export class Xianxia3DEngine {
         runMode: 'tower',
         towerFloorCleared: this.towerFloor,
         blueprintsEarned: res.blueprintsGained,
+      });
+    } else if (this.runMode === 'boss_trial') {
+      const res = dungeonStore.recordBossTrialCompletion(this.bossTrialDamage);
+      feelTelemetry.finishRun('win', {
+        wave: this.wave,
+        avgFps: this.perfStats.fps,
+        p99Ms: this.perfStats.p99FrameMs,
+        kills: this.kills,
+        maxCausalCombo: this.maxCausalComboThisRun,
+        stageIdOverride: 'dungeon_boss_trial',
+      });
+      this.pushHud();
+      this.events.onVictory?.({
+        stageId: 'dungeon_boss_trial',
+        stageName: `👹 妖王试炼 · ${res.rankTier}`,
+        stars: res.rankTier === '天尊榜' || res.rankTier === '天阶' ? 3 : res.rankTier === '地阶' ? 2 : 1,
+        kills: this.kills,
+        wave: this.wave,
+        realmName: this.getRealmName(),
+        bossKills: this.bossKillsThisRun,
+        maxCausalCombo: this.maxCausalComboThisRun,
+        earnedStones: res.stonesGained,
+        firstClearBonus: 0,
+        nextStageId: null,
+        nextStageTeaser: null,
+        runMode: 'boss_trial',
+        blueprintsEarned: res.blueprintsGained,
+        bossTrialDamage: res.totalDamage,
+        bossTrialRank: res.rankTier,
+        talismansEarned: res.talismansGained,
+      });
+    } else if (this.runMode === 'weekly_trial') {
+      const elapsedSec = Math.max(1, this.elapsed - this.runStartElapsed);
+      const res = dungeonStore.recordWeeklyTrialCompletion(elapsedSec, this.maxCausalComboThisRun, true);
+      feelTelemetry.finishRun('win', {
+        wave: this.wave,
+        avgFps: this.perfStats.fps,
+        p99Ms: this.perfStats.p99FrameMs,
+        kills: this.kills,
+        maxCausalCombo: this.maxCausalComboThisRun,
+        stageIdOverride: `dungeon_weekly_${res.weekKey}`,
+      });
+      this.pushHud();
+      this.events.onVictory?.({
+        stageId: `dungeon_weekly_${res.weekKey}`,
+        stageName: `⚡ 天劫周赛 · 破劫通关`,
+        stars: 3,
+        kills: this.kills,
+        wave: this.wave,
+        realmName: this.getRealmName(),
+        bossKills: this.bossKillsThisRun,
+        maxCausalCombo: this.maxCausalComboThisRun,
+        earnedStones: res.stonesGained,
+        firstClearBonus: 0,
+        nextStageId: null,
+        nextStageTeaser: null,
+        runMode: 'weekly_trial',
+        weeklyScore: res.score,
+        talismansEarned: res.talismansGained,
       });
     }
   }
@@ -6042,6 +6267,49 @@ export class Xianxia3DEngine {
         this.spawnMinion();
       }
       this.checkTowerFloorCompletion();
+    } else if (this.runMode === 'boss_trial') {
+      this.dungeonTimerLeft = Math.max(0, this.dungeonTimerLeft - dt);
+      if (this.dungeonTimerLeft <= 0) {
+        this.completeDungeonVictory();
+        return;
+      }
+      // Keep immortal training Boss centered & cycling shields cleanly for 120s DPS race
+      if (this.boss && this.boss.alive) {
+        this.boss.x = Math.max(10.5, this.boss.x);
+        if (this.boss.shield <= 0 && this.boss.stunTimer <= 0) {
+          this.boss.shield = this.boss.maxShield;
+          this.boss.visual.shieldMesh.visible = true;
+          this.spawnShockwave(this.boss.x, this.boss.z, 6.2, 0xfde047);
+        }
+      }
+      this.updateFieldEvents(dt);
+      const activeCount = this.minions.reduce((acc, m) => acc + (m.alive ? 1 : 0), 0);
+      this.spawnAccum += dt * (activeCount < 28 ? 6.5 : 1.5);
+      while (this.spawnAccum >= 1) {
+        this.spawnAccum -= 1;
+        this.spawnMinion();
+      }
+    } else if (this.runMode === 'weekly_trial') {
+      this.dungeonTimerLeft = Math.max(0, this.dungeonTimerLeft - dt);
+      if (this.dungeonTimerLeft <= 0) {
+        this.completeDungeonVictory();
+        return;
+      }
+      this.waveTimer += dt;
+      const rng = this.weeklyRng ?? Math.random;
+      if (!this.weeklyBossSpawned && this.dungeonTimerLeft <= 65) {
+        this.weeklyBossSpawned = true;
+        const bossPool = ['flame_lord', 'ancient_treant', 'iron_golem', 'abyss_dragon', 'sword_fiend'];
+        const pick = bossPool[Math.floor(rng() * bossPool.length) % bossPool.length];
+        this.spawnBoss(pick);
+      }
+      this.updateFieldEvents(dt);
+      const activeCount = this.minions.reduce((acc, m) => acc + (m.alive ? 1 : 0), 0);
+      this.spawnAccum += dt * (activeCount < 110 ? 24 : 5);
+      while (this.spawnAccum >= 1) {
+        this.spawnAccum -= 1;
+        this.spawnMinion(ARENA_BOUNDS.spawnX + rng() * 4.5, (rng() - 0.5) * 22);
+      }
     } else {
       const stageSpec = getStageSpec(this.currentStageId);
       const waveSpec = getStageWaveSpec(this.currentStageId, this.wave);
@@ -6307,6 +6575,9 @@ export class Xianxia3DEngine {
       }
     }
 
+    // 4b. Guardian Spirit Beast Companion 3D Follow & Active Skill Cooldown!
+    this.updateSpiritBeast(dt);
+
     // 5. Auto-Cast All Unlocked Equipped Spells (Domain +45%, Perfect Dash +35%, Thunder Pylon +35%, Ultimate ×2.0!)
     const cdTickRate =
       (this.inDomainBuff ? 1.45 : 1.0) *
@@ -6363,6 +6634,31 @@ export class Xianxia3DEngine {
           });
           if (this.boss && this.boss.alive && Math.hypot(this.boss.x - tw.x, this.boss.z - tw.z) <= spec.range) {
             this.damageBoss(dmg * 1.5, 'water');
+          }
+        } else if (tw.kind === 'prism_mirror') {
+          const target = this.findNearestEnemy(tw.x, tw.z, spec.range);
+          const baseAng = target ? Math.atan2(target.z - tw.z, target.x - tw.x) : 0;
+          const prismEls: readonly [ElementType, number, number][] = [
+            ['water', 0x38bdf8, -0.26],
+            ['fire', 0xf97316, 0],
+            ['thunder', 0xc084fc, 0.26],
+          ];
+          this.spawnShockwave(tw.x, tw.z, 3.6, 0x38e8d8);
+          for (const [pEl, pHex, off] of prismEls) {
+            const ang = baseAng + off;
+            this.spawnProjectile({
+              x: tw.x + Math.cos(ang) * 0.8,
+              z: tw.z + Math.sin(ang) * 0.8,
+              vx: Math.cos(ang) * 34,
+              vz: Math.sin(ang) * 34,
+              damage: Math.round(dmg * 0.88),
+              element: pEl,
+              pierce: 4,
+              scale: 1.04,
+              colorHex: pHex,
+              trajectory: 'homing',
+              isChild: true,
+            });
           }
         } else {
           const target = this.findNearestEnemy(tw.x, tw.z, spec.range);
@@ -6619,6 +6915,82 @@ export class Xianxia3DEngine {
 
       p.x += p.vx * dt;
       p.z += p.vz * dt;
+
+      // Space-Geometry #1: 「🪞 太极分光镜」 Prism Mirror Refraction (splits passing sword into 3 chromatic beams!)
+      if (!p.prismSplitDone && !p.isChild && this.towers.length > 0) {
+        for (let t = 0; t < this.towers.length; t++) {
+          const tw = this.towers[t];
+          if (tw.kind !== 'prism_mirror') continue;
+          const tdx = p.x - tw.x;
+          const tdz = p.z - tw.z;
+          if (tdx * tdx + tdz * tdz <= 2.15 * 2.15) {
+            p.prismSplitDone = true;
+            const curAng = Math.atan2(p.vz, p.vx);
+            const splitSpecs: readonly [ElementType, number, number][] = [
+              ['water', 0x38bdf8, -0.34],
+              ['fire', 0xf97316, 0],
+              ['thunder', 0xc084fc, 0.34],
+            ];
+            this.spawnShockwave(tw.x, tw.z, 3.0, 0x38e8d8);
+            for (const [sEl, sHex, off] of splitSpecs) {
+              const ang = curAng + off;
+              this.beamPool.spawnTether(
+                tw.x,
+                1.4,
+                tw.z,
+                tw.x + Math.cos(ang) * 4.5,
+                1.1,
+                tw.z + Math.sin(ang) * 4.5,
+                sHex,
+                0.5,
+                0.24,
+                0.22
+              );
+              this.spawnProjectile({
+                x: tw.x + Math.cos(ang) * 0.9,
+                z: tw.z + Math.sin(ang) * 0.9,
+                vx: Math.cos(ang) * Math.max(30, p.speed),
+                vz: Math.sin(ang) * Math.max(30, p.speed),
+                damage: Math.round(p.damage * 0.65),
+                element: sEl,
+                pierce: Math.max(2, p.pierceLeft),
+                scale: Math.max(0.85, p.scale * 0.92),
+                colorHex: sHex,
+                trajectory: 'homing',
+                isChild: true,
+              });
+            }
+            break;
+          }
+        }
+      }
+
+      // Space-Geometry #2: 「🌀 乾坤折跃门」 Spatial Warp Amplification (+45% dmg, +2 pierce, double enchant!)
+      if (this.portalsUnlocked && !p.portalWarped && !p.isChild) {
+        const pdx = p.x - this.portalEntryX;
+        const pdz = p.z - this.portalEntryZ;
+        if (pdx * pdx + pdz * pdz <= 2.35 * 2.35) {
+          p.portalWarped = true;
+          this.swordRibbons.detachRibbon(p.ribbonId);
+          p.x = this.portalExitX;
+          p.z = this.portalExitZ;
+          p.damage = Math.round(p.damage * 1.45);
+          p.pierceLeft += 2;
+          p.scale *= 1.18;
+          p.fireInfused = true;
+          p.frostInfused = true;
+          p.color.setHex(0xfde047);
+          const nearT = this.findNearestEnemy(p.x, p.z, 26);
+          if (nearT) {
+            const wAng = Math.atan2(nearT.z - p.z, nearT.x - p.x);
+            p.vx = Math.cos(wAng) * Math.max(32, p.speed);
+            p.vz = Math.sin(wAng) * Math.max(32, p.speed);
+          }
+          p.ribbonId = this.swordRibbons.startRibbon(p.x, p.y, p.z, 0xfde047, 0.34 * p.scale);
+          this.portalVisual.pulseWarp();
+          this.spawnShockwave(this.portalExitX, this.portalExitZ, 3.4, 0xfde047);
+        }
+      }
 
       // Deterministic Elemental Priority Enchant (Fire > Ice > Thunder > Poison; Fire+Ice -> Vaporize Pair!)
       const fs = this.elementalField.sampleAt(p.x, p.z);
@@ -7535,7 +7907,11 @@ export class Xianxia3DEngine {
           }
           continue;
         }
-        this.gateHp = Math.max(0, this.gateHp - m.gateDamage);
+        const gateDmgScale =
+          Math.max(0.25, 1 - this.appliedMetaBonuses.beastGateDmgReduction) *
+          (this.runMode === 'boss_trial' ? 0.3 : 1.0);
+        const appliedGateDmg = Math.max(1, Math.round(m.gateDamage * gateDmgScale));
+        this.gateHp = Math.max(this.runMode === 'boss_trial' ? 1 : 0, this.gateHp - appliedGateDmg);
         this.gateFlash = 1.0;
         this.triggerShake(0.15, 0.38);
         this.spawnDebrisBurst(ARENA_BOUNDS.gateX + 0.5, 1.1, m.z, 0xff5a5a, 4);
@@ -7604,7 +7980,10 @@ export class Xianxia3DEngine {
             this.bossGateShieldGrace = 1.25;
             b.x = Math.min(ARENA_BOUNDS.maxX - 2, b.x + 3.2);
           } else {
-            this.gateHp = Math.max(0, this.gateHp - 8 * dt);
+            const bossGateScale =
+              Math.max(0.25, 1 - this.appliedMetaBonuses.beastGateDmgReduction) *
+              (this.runMode === 'boss_trial' ? 0.25 : 1.0);
+            this.gateHp = Math.max(this.runMode === 'boss_trial' ? 1 : 0, this.gateHp - 8 * bossGateScale * dt);
             this.gateFlash = 0.7;
             if (this.gateHp <= 0) {
               this.triggerDefeat();
@@ -7784,6 +8163,107 @@ export class Xianxia3DEngine {
     this.castSeals.update(dt);
     this.beamPool.update(dt);
     this.shockwavePool.update(dt);
+    this.portalVisual.update(dt);
+  }
+
+  /** Round 14: Guardian Spirit Beast 3D Companion follow & signature active skill cadence! */
+  private updateSpiritBeast(dt: number): void {
+    this.beastVisual.update(dt, this.heroX, this.heroZ);
+    const beastId = this.appliedMetaBonuses.primaryBeastId;
+    if (!beastId) return;
+
+    if (this.beastReadyFlashLeft > 0) {
+      this.beastReadyFlashLeft = Math.max(0, this.beastReadyFlashLeft - dt);
+    }
+    this.beastCooldownLeft -= dt;
+    if (this.beastCooldownLeft > 0) return;
+
+    const spec = BEAST_SPECS[beastId];
+    const star = Math.max(1, this.appliedMetaBonuses.primaryBeastStar);
+    const starScale = 1 + (star - 1) * 0.22;
+    this.beastCooldownLeft = Math.max(3.5, spec.activeIntervalSec * (1 - (star - 1) * 0.06));
+    this.beastReadyFlashLeft = 0.75;
+    this.beastVisual.triggerCastPulse();
+    this.beastVisual.getWorldPosition(this.beastPosScratch);
+
+    const bx = this.beastPosScratch.x;
+    const bz = this.beastPosScratch.z;
+    const baseDmg = Math.round((62 + this.level * 15) * this.getEffectiveDamageMult() * starScale);
+    const nearest = this.findNearestEnemy(this.heroX, this.heroZ, 26);
+    const tx = nearest ? nearest.x : Math.min(20, this.heroX + 10);
+    const tz = nearest ? nearest.z : this.heroZ;
+
+    if (beastId === 'ice_tiger') {
+      this.elementalField.paintCircle('water', tx, tz, 5.6, 1.0);
+      this.spawnShockwave(tx, tz, 6.2, 0x38bdf8);
+      this.beamPool.spawnTether(bx, 2.0, bz, tx, 1.2, tz, 0x67e8f9, 1.2, 0.36, 0.32);
+      this.minionGrid.queryRadius(tx, tz, 6.2, (i) => {
+        const m = this.minions[i];
+        if (m.alive && !m.dying && Math.hypot(m.x - tx, m.z - tz) <= 6.2) {
+          this.damageMinion(i, baseDmg, 'water', 4.5, 2.0, []);
+        }
+      });
+      if (this.boss && this.boss.alive && Math.hypot(this.boss.x - tx, this.boss.z - tz) <= 8.5) {
+        this.damageBoss(Math.round(baseDmg * 1.45), 'water', 0, STRONG_GAUGE_UNITS * 1.6, true);
+      }
+      this.addPop(bx, 3.2, bz, `${spec.icon} ${spec.name} · ${spec.activeName}!`, spec.accent, 1.15, 'synergy');
+    } else if (beastId === 'thunder_roc') {
+      this.execLightningChain({
+        originX: bx,
+        originZ: bz,
+        maxTargets: 4 + Math.min(3, star - 1),
+        damage: Math.round(baseDmg * 1.15),
+        element: 'thunder',
+        colorHex: 0xc084fc,
+        range: 24,
+        level: Math.max(2, star),
+        branchCount: 2,
+      });
+      this.addPop(bx, 3.2, bz, `${spec.icon} ${spec.name} · ${spec.activeName}!`, spec.accent, 1.15, 'synergy');
+    } else if (beastId === 'flame_phoenix') {
+      this.elementalField.paintCircle('fire', tx, tz, 5.2, 1.0);
+      this.spawnShockwave(tx, tz, 6.6, 0xf97316);
+      this.flipbookExplosions.spawnExplosion(tx, 1.3, tz, 5.8, 0xff6b2c, 0.42);
+      this.gateHp = Math.min(this.gateMaxHp, this.gateHp + Math.max(1, Math.round(this.gateMaxHp * 0.04)));
+      this.minionGrid.queryRadius(tx, tz, 6.4, (i) => {
+        const m = this.minions[i];
+        if (m.alive && !m.dying && Math.hypot(m.x - tx, m.z - tz) <= 6.4) {
+          this.damageMinion(i, Math.round(baseDmg * 1.1), 'fire', 5.2, 2.4, []);
+        }
+      });
+      if (this.boss && this.boss.alive && Math.hypot(this.boss.x - tx, this.boss.z - tz) <= 8.5) {
+        this.damageBoss(Math.round(baseDmg * 1.3), 'fire', 0, STRONG_GAUGE_UNITS, true);
+      }
+      this.addPop(bx, 3.2, bz, `${spec.icon} ${spec.name} · 护阵回春 +4%!`, spec.accent, 1.15, 'synergy');
+    } else if (beastId === 'wood_tortoise') {
+      this.elementalField.paintCircle('wood', tx, tz, 5.2, 0.95);
+      this.spawnShockwave(tx, tz, 5.6, 0x4ade80);
+      this.spawnBloomSeed(tx - 1.4, tz + 1.1);
+      this.spawnBloomSeed(tx + 1.4, tz - 1.1);
+      this.minionGrid.queryRadius(tx, tz, 5.6, (i) => {
+        const m = this.minions[i];
+        if (m.alive && !m.dying && Math.hypot(m.x - tx, m.z - tz) <= 5.6) {
+          this.damageMinion(i, Math.round(baseDmg * 0.85), 'wood', 3.0, 1.4, []);
+        }
+      });
+      this.addPop(bx, 3.2, bz, `${spec.icon} ${spec.name} · 催生双灵丹!`, spec.accent, 1.15, 'synergy');
+    }
+  }
+
+  private getActiveBeastHud(): ActiveBeastHud | null {
+    const beastId = this.appliedMetaBonuses.primaryBeastId;
+    if (!beastId) return null;
+    const spec = BEAST_SPECS[beastId];
+    const star = Math.max(1, this.appliedMetaBonuses.primaryBeastStar);
+    const maxCd = Math.max(3.5, spec.activeIntervalSec * (1 - (star - 1) * 0.06));
+    return {
+      id: beastId,
+      name: spec.name,
+      icon: spec.icon,
+      star,
+      cooldownRatio: Math.max(0, Math.min(1, this.beastCooldownLeft / maxCd)),
+      readyFlash: this.beastReadyFlashLeft > 0,
+    };
   }
 
   /** DOC-06 §2.2: 6-Realm Double-Edged Terrain Causal Mechanics (0 extra DrawCalls!). */
@@ -8129,7 +8609,11 @@ export class Xianxia3DEngine {
     this.paused = true;
     // Free-entry Sword Tower defeat does not award main-stage consolation stones or pollute bestWave
     let totalEarned = 0;
-    if (this.runMode === 'stage') {
+    if (this.runMode === 'weekly_trial') {
+      const elapsedSec = Math.max(1, this.elapsed - this.runStartElapsed);
+      const wRes = dungeonStore.recordWeeklyTrialCompletion(elapsedSec, this.maxCausalComboThisRun, false);
+      totalEarned = wRes.stonesGained;
+    } else if (this.runMode === 'stage') {
       const runRes = sectMeta.recordRun(
         this.kills,
         this.wave,
@@ -8163,7 +8647,11 @@ export class Xianxia3DEngine {
           ? `dungeon_tower_${this.towerFloor}`
           : this.runMode === 'mine'
             ? 'dungeon_mine'
-            : this.currentStageId,
+            : this.runMode === 'boss_trial'
+              ? 'dungeon_boss_trial'
+              : this.runMode === 'weekly_trial'
+                ? `dungeon_weekly_${this.weeklySpec?.weekKey ?? 'cur'}`
+                : this.currentStageId,
     });
     this.pushHud();
     this.events.onGameOver(
@@ -8661,11 +9149,19 @@ export class Xianxia3DEngine {
           ? '⛏️ 灵脉矿洞 · 护山免伤狂掘'
           : this.runMode === 'tower'
             ? `🗼 通天剑塔 · 第 ${this.towerFloor} 层`
-            : stage.terrainTitle,
+            : this.runMode === 'boss_trial'
+              ? '👹 妖王试炼 · 120 秒极致伤害冲榜'
+              : this.runMode === 'weekly_trial'
+                ? `⚡ 天劫周赛 · ${this.weeklySpec?.label ?? '本周同种试炼'}`
+                : stage.terrainTitle,
       activeEncounter: this.getActiveEncounterHud(),
       activeForkLabel: this.activeForkLabel,
       dungeonTimerLeft: this.runMode !== 'stage' ? Math.ceil(this.dungeonTimerLeft) : undefined,
       towerFloor: this.runMode === 'tower' ? this.towerFloor : undefined,
+      activeBeast: this.getActiveBeastHud(),
+      bossTrialDamage: this.runMode === 'boss_trial' ? Math.round(this.bossTrialDamage) : undefined,
+      weeklyAffixLabels: this.runMode === 'weekly_trial' ? [...this.weeklyAffixLabels] : undefined,
+      portalActive: this.portalsUnlocked,
       spiritStones: sectMeta.getProfile().spiritStones,
       bossKillsThisRun: this.bossKillsThisRun,
       stageId: stage.id,

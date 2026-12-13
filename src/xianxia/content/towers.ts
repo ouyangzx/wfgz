@@ -41,6 +41,23 @@ export const TOWER_CATALOG: Record<TowerKind, TowerSpec> = {
     colorHex: 0xffcf56,
     description: '高速向前方齐发穿透飞剑群，自动收割漏网妖潮',
   },
+  prism_mirror: {
+    kind: 'prism_mirror',
+    name: '太极分光镜',
+    icon: '🪞',
+    element: 'void',
+    duration: 28,
+    fireInterval: 1.55,
+    range: 14.5,
+    baseDamage: 34,
+    colorHex: 0x38e8d8,
+    description: '折射穿镜飞剑与神雷，分裂为冰、火、雷三色分光灵束扫射全场并高频触发元素因果',
+  },
 };
 
-export const TOWER_ORDER: TowerKind[] = ['thunder_pagoda', 'frost_altar', 'sword_monolith'];
+export const TOWER_ORDER: TowerKind[] = [
+  'thunder_pagoda',
+  'frost_altar',
+  'sword_monolith',
+  'prism_mirror',
+];

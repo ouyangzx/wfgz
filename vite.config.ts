@@ -11,5 +11,20 @@ export default defineConfig({
     outDir: 'dist',
     assetsInlineLimit: 4096,
     minify: 'esbuild',
+    chunkSizeWarningLimit: 750,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const norm = id.replace(/\\/g, '/');
+          if (norm.includes('node_modules/three')) {
+            return 'vendor-three';
+          }
+          if (norm.includes('/src/xianxia/meta/') || norm.includes('/src/platform/')) {
+            return 'game-meta';
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

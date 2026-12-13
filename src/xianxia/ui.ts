@@ -35,6 +35,7 @@ import {
   getMistyClue,
 } from './core/compendium';
 import { feelTelemetry } from './core/feelTelemetry';
+import { encodeSpellSeed } from './core/seedCodec';
 import { SECT_TALENTS, SectTalentId, sectMeta } from './core/sectMeta';
 import {
   ARCHETYPE_LABELS,
@@ -44,6 +45,7 @@ import {
   ElementType,
   GameHudSnapshot,
   QualityPreset,
+  RunMode,
   SKILL_ROLE_LABELS,
   SkillBranchId,
   SkillBranchSpec,
@@ -58,6 +60,7 @@ import {
   VictorySummaryInfo,
 } from './core/types';
 import { artifactStore } from './meta/artifacts';
+import { beastStore } from './meta/beasts';
 import { TOWER_MAX_FLOOR, dungeonStore } from './meta/dungeons';
 import { progression } from './meta/progression';
 import {
@@ -75,7 +78,7 @@ export type VictoryModalInfo = VictorySummaryInfo;
 
 export interface UiHandlers {
   onStartStage: (stageId: string) => void;
-  onStartDungeon?: (mode: 'mine' | 'tower', floor?: number) => void;
+  onStartDungeon?: (mode: 'mine' | 'tower' | 'boss_trial' | 'weekly_trial', floor?: number) => void;
   onApplyStageFork?: (forkId: StageForkId) => void;
   getLastBossContext?: () => { bossId?: string; bossName?: string; bossHpPctLeft?: number };
   onCastSlot: (slotKey: string) => void;
@@ -101,7 +104,7 @@ export interface UiHandlers {
   onSetQualityPreset: (preset: QualityPreset) => void;
   getQualityPreset: () => QualityPreset;
   getCurrentStageId: () => string;
-  getRunMode?: () => 'stage' | 'mine' | 'tower';
+  getRunMode?: () => RunMode;
   getTowerFloor?: () => number;
   getLevel: () => number;
   getFreeForgesLeft: () => number;
@@ -177,6 +180,7 @@ const TOWER_SHORT_NAMES: Record<TowerKind, string> = {
   thunder_pagoda: '引雷塔',
   frost_altar: '寒冰坛',
   sword_monolith: '剑残碑',
+  prism_mirror: '太极分光镜',
 };
 
 const CARRIER_SHORT_LABELS: Record<SpellSpec['carrier'], string> = {
@@ -457,6 +461,17 @@ export class XianxiaUiController {
             </div>
           </div>
 
+          <div class="hud-beast-pill jade-panel hidden" id="hud-beast-pill">
+            <span class="beast-pill-icon" id="hud-beast-icon">❄️</span>
+            <div class="beast-pill-meta">
+              <div class="beast-pill-top">
+                <strong id="hud-beast-name">玄冰白虎</strong>
+                <span class="beast-pill-star" id="hud-beast-star">★</span>
+              </div>
+              <div class="beast-pill-cd-track"><div class="beast-pill-cd-fill" id="hud-beast-cd-fill"></div></div>
+            </div>
+          </div>
+
           <div class="causal-hud-bar jade-panel hidden" id="hud-causal-bar">
             <div class="causal-combo-row hidden" id="hud-causal-combo-row">
               <span class="causal-combo-pill" id="hud-causal-combo">⛓️ 因果 ×0</span>
@@ -477,6 +492,8 @@ export class XianxiaUiController {
           <div class="hud-mode-strip hidden" id="hud-mode-strip">
             <span class="hud-terrain-chip hidden" id="hud-terrain-chip"></span>
             <span class="hud-fork-chip hidden" id="hud-fork-chip"></span>
+            <span class="hud-weekly-chip hidden" id="hud-weekly-chip"></span>
+            <span class="hud-portal-chip hidden" id="hud-portal-chip">🌀 乾坤折跃门已开</span>
           </div>
           <div class="buff-pill-row hidden" id="hud-buff-row">
             <div class="buff-pill ultimate-buff-pill hidden" id="hud-ultimate-buff">✨ 剑仙真身 · 12剑 · 调息减半 · 伤+40%</div>
@@ -785,9 +802,11 @@ export class XianxiaUiController {
       const patrolDots = staminaPatrol.getRedDotCount();
       const runeDots = runeStore.getRedDotCount();
       const artifactDots = artifactStore.getRedDotCount();
+      const beastDots = beastStore.getRedDotCount();
       const dungeonDots = dungeonStore.getRedDotCount();
       const sevenDayDots = progression.getSevenDaySnapshot().unclaimedCount;
       const topZeigGoal = computeZeigarnikGoals()[0];
+      const pendingTrial = spellCodex.getPendingTrialSpell();
       const maxUnlockedIdx = Math.min(STAGE_CATALOG.length - 1, profile.unlockedStageIndex ?? 0);
 
       // Ensure selected stage is unlocked
@@ -860,6 +879,12 @@ export class XianxiaUiController {
 
           ${this.renderZeigarnikBannerHtml(topZeigGoal)}
 
+          ${
+            pendingTrial
+              ? `<div class="start-trial-pill" id="start-trial-pill"><span>📜 待试玩偷学神通：<strong>《${pendingTrial.spell.name}》</strong>${pendingTrial.inviter ? `（道友「${pendingTrial.inviter}」传道）` : ''}</span><small>开战自动免费载入</small></div>`
+              : ''
+          }
+
           <div class="stage-cards-grid">${stageCardsHtml}</div>
 
           <div class="start-actions-bar">
@@ -874,6 +899,7 @@ export class XianxiaUiController {
               <button class="start-nav-btn" id="btn-start-codex">📚 宗门藏经阁 (${spellCodex.list().length})</button>
             </div>
             <div class="start-commercial-nav">
+              <button class="start-comm-btn" data-comm-tab="beasts">🐾 护法灵兽${renderDot(beastDots)}</button>
               <button class="start-comm-btn" data-comm-tab="artifacts">🗡️ 本命法宝${renderDot(artifactDots)}</button>
               <button class="start-comm-btn" data-comm-tab="dungeons">🏯 秘境试炼${renderDot(dungeonDots)}</button>
               <button class="start-comm-btn" data-comm-tab="patrol">⛰️ 洞府闭关${renderDot(patrolDots)}</button>
@@ -987,6 +1013,13 @@ export class XianxiaUiController {
     } else if (hud.runMode === 'tower') {
       const secLeft = Math.max(0, Math.ceil(hud.dungeonTimerLeft ?? 0));
       waveEl.textContent = `🗼 通天剑塔 · 第 ${hud.towerFloor ?? 1} 层 · 剩余 ${secLeft}秒`;
+    } else if (hud.runMode === 'boss_trial') {
+      const secLeft = Math.max(0, Math.ceil(hud.dungeonTimerLeft ?? 0));
+      const dmgVal = Math.round(hud.bossTrialDamage ?? 0).toLocaleString();
+      waveEl.textContent = `👹 妖王试炼 · 累计伤害 ${dmgVal} · 剩余 ${secLeft}秒`;
+    } else if (hud.runMode === 'weekly_trial') {
+      const secLeft = Math.max(0, Math.ceil(hud.dungeonTimerLeft ?? 0));
+      waveEl.textContent = `⚡ 天劫周赛 · 剩余 ${secLeft}秒 · 冲刺周榜`;
     } else {
       waveEl.textContent = `${stageShort} · ${wavePart} · ${statusPart}`;
     }
@@ -995,14 +1028,46 @@ export class XianxiaUiController {
     const modeStrip = q('#hud-mode-strip');
     const terrainChip = q('#hud-terrain-chip');
     const forkChip = q('#hud-fork-chip');
+    const weeklyChip = q('#hud-weekly-chip');
+    const portalChip = q('#hud-portal-chip');
     const terrainTxt = hud.terrainTitle?.trim() || '';
     const forkTxt = hud.activeForkLabel?.trim() || '';
+    const weeklyTxt = hud.weeklyAffixLabels?.length ? `⚡ ${hud.weeklyAffixLabels.join(' · ')}` : '';
+    const portalOn = Boolean(hud.portalActive);
     if (modeStrip && terrainChip && forkChip) {
       terrainChip.classList.toggle('hidden', !terrainTxt);
       if (terrainTxt) terrainChip.textContent = terrainTxt;
       forkChip.classList.toggle('hidden', !forkTxt);
       if (forkTxt) forkChip.textContent = `🧭 ${forkTxt}`;
-      modeStrip.classList.toggle('hidden', !terrainTxt && !forkTxt);
+      if (weeklyChip) {
+        weeklyChip.classList.toggle('hidden', !weeklyTxt);
+        if (weeklyTxt) weeklyChip.textContent = weeklyTxt;
+      }
+      if (portalChip) {
+        portalChip.classList.toggle('hidden', !portalOn);
+      }
+      modeStrip.classList.toggle('hidden', !terrainTxt && !forkTxt && !weeklyTxt && !portalOn);
+    }
+
+    const beastPill = q('#hud-beast-pill');
+    if (beastPill) {
+      const b = hud.activeBeast;
+      beastPill.classList.toggle('hidden', !b);
+      if (b) {
+        const bIcon = q('#hud-beast-icon');
+        const bName = q('#hud-beast-name');
+        const bStar = q('#hud-beast-star');
+        const bFill = q('#hud-beast-cd-fill');
+        if (bIcon && bIcon.textContent !== b.icon) bIcon.textContent = b.icon;
+        if (bName && bName.textContent !== b.name) bName.textContent = b.name;
+        const starStr = '★'.repeat(Math.max(1, Math.min(5, b.star)));
+        if (bStar && bStar.textContent !== starStr) bStar.textContent = starStr;
+        if (bFill) {
+          const readyPct = Math.round((1 - Math.max(0, Math.min(1, b.cooldownRatio))) * 100);
+          bFill.style.width = `${readyPct}%`;
+        }
+        beastPill.classList.toggle('is-casting', Boolean(b.readyFlash));
+      }
     }
 
     const ultLeft = hud.ultimateActiveLeft ?? 0;
@@ -2117,6 +2182,7 @@ export class XianxiaUiController {
       const savedList = spellCodex.list();
       const spellArtSrc = getSpellArtUrl(sp);
       const carrierLabel = CARRIER_SHORT_LABELS[sp.carrier] ?? sp.carrier;
+      const jadeCode = encodeSpellSeed(sp);
 
       const elementOrbs = SELECTABLE_ELEMENTS.map((el) => {
         const m = ELEMENT_META[el];
@@ -2271,6 +2337,10 @@ export class XianxiaUiController {
                         pMeta.cssColor
                       )}</div>`
                 }
+                <div class="jade-code-strip">
+                  <span class="jade-code-label">📜 玉简真言码 <strong id="forge-jade-code">${jadeCode}</strong></span>
+                  <button type="button" class="btn-mini-jade" id="btn-copy-jade-code">📋 复制玉简码</button>
+                </div>
                 <div class="scroll-actions">
                   ${
                     !isTitleMode && equippedCustom
@@ -2489,6 +2559,29 @@ export class XianxiaUiController {
           const meta = CORE_SLOT_META.find((c) => c.key === slotKey);
           this.showToast(`💎 已将《${current.name}》炼化为魂核灌注至【${meta?.name ?? slotKey}】！`);
         });
+      });
+
+      this.modalWrap.querySelector('#btn-copy-jade-code')?.addEventListener('click', async () => {
+        const current = this.lastForgedPreview!;
+        const code = encodeSpellSeed(current);
+        const shareText = `《万法归宗》传道玉简【${current.rank ?? '天阶神通'}】《${current.name}》真言码：${code}（打开宗门藏经阁粘贴即可免费偷学试玩！）`;
+        try {
+          if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(shareText);
+          } else {
+            await platform.shareSpellScroll({
+              spellName: current.name,
+              rank: current.rank ?? '天阶神通',
+              verdict: shareText,
+              realm: this.lastHud?.realmName ?? '炼气一层',
+              kills: this.lastHud?.kills ?? 0,
+              shareSpellCode: code,
+            });
+          }
+        } catch {
+          // ignore clipboard denial in headless contexts
+        }
+        this.showToast(`📋 已复制 12 位玉简码 ${code}！发给道友即可免费偷学！`);
       });
 
       this.modalWrap.querySelector('#btn-share-spell')?.addEventListener('click', () => {
@@ -2984,6 +3077,7 @@ export class XianxiaUiController {
   }): void {
     const profile = sectMeta.getProfile();
     const activeSpell = opts.spell ?? this.lastHud?.customSpell ?? this.lastForgedPreview ?? spellCodex.list()[0] ?? null;
+    const posterJadeCode = activeSpell ? encodeSpellSeed(activeSpell) : '';
     const posterKills = Math.max(opts.kills, 0);
     const posterWave = Math.max(opts.wave, 1);
     const posterCombo = Math.max(opts.maxCausalCombo ?? this.lastHud?.causalCombo ?? 0, profile.bestCausalCombo);
@@ -3003,6 +3097,11 @@ export class XianxiaUiController {
         <div class="poster-canvas-wrap">
           <canvas id="share-poster-canvas" width="720" height="420" class="poster-canvas"></canvas>
         </div>
+        ${
+          posterJadeCode
+            ? `<div class="jade-code-strip poster-jade-strip"><span class="jade-code-label">📜 12位传道玉简码 <strong>${posterJadeCode}</strong></span><button type="button" class="btn-mini-jade" id="btn-copy-poster-jade">📋 复制玉简码</button></div>`
+            : ''
+        }
         <div class="poster-actions">
           ${opts.onBack ? `<button class="btn-outline" id="btn-poster-back">← 返回</button>` : ''}
           <button class="btn-outline" id="btn-copy-poster-text">📋 复制炫耀文案</button>
@@ -3048,6 +3147,19 @@ export class XianxiaUiController {
       }
     });
 
+    this.modalWrap.querySelector('#btn-copy-poster-jade')?.addEventListener('click', async () => {
+      if (!posterJadeCode) return;
+      const shareText = `《万法归宗》传道玉简《${activeSpell?.name ?? '万法归宗'}》真言码：${posterJadeCode}（打开藏经阁输入即可偷学试玩！）`;
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(shareText);
+        }
+      } catch {
+        // ignore clipboard denial
+      }
+      this.showToast(`📋 已复制玉简真言码 ${posterJadeCode}！`);
+    });
+
     this.modalWrap.querySelector('#btn-copy-poster-text')?.addEventListener('click', async () => {
       const res = await platform.shareSpellScroll({
         spellName: activeSpell?.name ?? '万剑归宗',
@@ -3057,6 +3169,7 @@ export class XianxiaUiController {
           `闯至第 ${posterWave} 波，最高因果连锁 ×${posterCombo}，狂斩 ${posterKills} 只妖魔！`,
         realm: opts.realmName,
         kills: posterKills,
+        ...(posterJadeCode ? { shareSpellCode: posterJadeCode } : {}),
       });
       this.showToast(res.shared ? '📋 炫耀战绩文案已复制，快发去群里挑战好友！' : '📋 已生成玉简分享文案');
     });
@@ -3403,14 +3516,45 @@ export class XianxiaUiController {
       const teaser = info.nextStageTeaser ?? null;
       const topZeig = computeZeigarnikGoals()[0];
       const bpEarned = info.blueprintsEarned ?? 0;
-      const isDungeon = info.runMode === 'mine' || info.runMode === 'tower';
+      const talismansEarned = info.talismansEarned ?? 0;
+      const isDungeon =
+        info.runMode === 'mine' ||
+        info.runMode === 'tower' ||
+        info.runMode === 'boss_trial' ||
+        info.runMode === 'weekly_trial';
       const titleLine =
         info.runMode === 'mine'
           ? '⛏️ 灵脉矿洞满载而归'
           : info.runMode === 'tower'
             ? `🗼 通天剑塔 · 第 ${info.towerFloorCleared ?? 1} 层通关`
-            : `🏆 渡劫通关 · ${info.stageName}`;
+            : info.runMode === 'boss_trial'
+              ? '👹 妖王试炼 · 伤害评定圆满'
+              : info.runMode === 'weekly_trial'
+                ? '⚡ 天劫周赛 · 周榜成绩结算'
+                : `🏆 渡劫通关 · ${info.stageName}`;
       this.commercialUi?.refreshMountedStaminaPill();
+
+      const kpiHtml =
+        info.runMode === 'boss_trial'
+          ? `
+            <div><small>累计总伤</small><strong>${Math.round(info.bossTrialDamage ?? 0).toLocaleString()}</strong></div>
+            <div><small>评定段位</small><strong>${info.bossTrialRank ?? '凡阶'}</strong></div>
+            <div><small>最高因果</small><strong>×${info.maxCausalCombo}</strong></div>
+            <div><small>斩获灵石</small><strong class="stone-val">+💎 ${shownStones}</strong></div>
+          `
+          : info.runMode === 'weekly_trial'
+            ? `
+            <div><small>周赛积分</small><strong>${Math.round(info.weeklyScore ?? 0).toLocaleString()}</strong></div>
+            <div><small>本局斩妖</small><strong>${info.kills}</strong></div>
+            <div><small>最高因果</small><strong>×${info.maxCausalCombo}</strong></div>
+            <div><small>斩获灵石</small><strong class="stone-val">+💎 ${shownStones}</strong></div>
+          `
+            : `
+            <div><small>本局斩妖</small><strong>${info.kills}</strong></div>
+            <div><small>斩杀大妖</small><strong>${info.bossKills} 尊</strong></div>
+            <div><small>最高因果</small><strong>×${info.maxCausalCombo}</strong></div>
+            <div><small>斩获灵石</small><strong class="stone-val">+💎 ${shownStones}</strong></div>
+          `;
 
       this.modalWrap.classList.add('active');
       this.modalWrap.classList.remove('is-start-backdrop');
@@ -3421,14 +3565,13 @@ export class XianxiaUiController {
           <h2>${titleLine}</h2>
           <p class="modal-sub">
             成就境界 <strong>${info.realmName}</strong>
+            ${info.bossTrialRank ? ` · <span class="first-clear-badge">🏅 ${info.bossTrialRank}</span>` : ''}
             ${info.firstClearBonus > 0 ? ` · <span class="first-clear-badge">🎉 首通礼包 +💎${info.firstClearBonus}</span>` : ''}
             ${bpEarned > 0 ? ` · <span class="first-clear-badge">📐 图纸 +${bpEarned}</span>` : ''}
+            ${talismansEarned > 0 ? ` · <span class="first-clear-badge">🧧 祈愿符 +${talismansEarned}</span>` : ''}
           </p>
           <div class="settlement-kpis">
-            <div><small>本局斩妖</small><strong>${info.kills}</strong></div>
-            <div><small>斩杀大妖</small><strong>${info.bossKills} 尊</strong></div>
-            <div><small>最高因果</small><strong>×${info.maxCausalCombo}</strong></div>
-            <div><small>斩获灵石</small><strong class="stone-val">+💎 ${shownStones}</strong></div>
+            ${kpiHtml}
           </div>
 
           ${
@@ -3473,6 +3616,11 @@ export class XianxiaUiController {
                 : ''
             }
             ${
+              info.runMode === 'weekly_trial'
+                ? `<button class="btn-gold pulse-btn" id="btn-victory-weekly-retry">⚡ 再冲本周天劫周赛</button>`
+                : ''
+            }
+            ${
               !isDungeon
                 ? `<button class="btn-gold victory-endless-btn" id="btn-victory-endless">🔥 继续无尽试炼（第六波起）</button>`
                 : ''
@@ -3499,6 +3647,10 @@ export class XianxiaUiController {
         if (nextFloor <= TOWER_MAX_FLOOR) {
           this.handlers.onStartDungeon?.('tower', nextFloor);
         }
+      });
+
+      this.modalWrap.querySelector('#btn-victory-weekly-retry')?.addEventListener('click', () => {
+        this.handlers.onStartDungeon?.('weekly_trial');
       });
 
       this.modalWrap.querySelector('#btn-victory-double')?.addEventListener('click', async () => {
@@ -3716,7 +3868,14 @@ export class XianxiaUiController {
           this.showToast(`🗼 再次挑战通天剑塔 第 ${towerFloor} 层！`);
           return;
         }
-        if (runMode === 'mine') {
+        if (runMode === 'weekly_trial') {
+          this.resetRunUiCaches();
+          this.closeModal(false);
+          this.handlers.onStartDungeon?.('weekly_trial');
+          this.showToast('⚡ 再战本周天劫周赛冲榜！');
+          return;
+        }
+        if (runMode === 'mine' || runMode === 'boss_trial') {
           this.openStartScreen();
           return;
         }

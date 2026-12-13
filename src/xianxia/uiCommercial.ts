@@ -10,6 +10,7 @@ import { getMonetizationConfig, getMonetizationMode, isAdFreeCardActive, isIapEn
 import { sfx } from './audio';
 import { ELEMENT_META } from './content/elements';
 import {
+  CODEX_HYBRIDIZE_STONE_COST,
   CODEX_MAX_STAR_LEVEL,
   getCodexStarDamageMult,
   getCodexStarEchoChance,
@@ -19,14 +20,30 @@ import {
 } from './core/codex';
 import { feelTelemetry } from './core/feelTelemetry';
 import { sectMeta } from './core/sectMeta';
+import { buildShareUrl, decodeSpellSeed, encodeSpellSeed } from './core/seedCodec';
 import {
   ARTIFACT_MAX_LEVEL,
   ArtifactSlotId,
   artifactStore,
 } from './meta/artifacts';
 import {
+  BEAST_ASSIST_AURA_RATIO,
+  BEAST_BOND_TIERS,
+  BEAST_GACHA_ODDS,
+  BEAST_MAX_ASSISTS,
+  BEAST_MAX_STAR,
+  BEAST_PITY_HEAVEN,
+  BEAST_PITY_HONGMENG,
+  BEAST_SPECS,
+  BEAST_UNLOCK_SHARDS,
+  BeastId,
+  beastStore,
+} from './meta/beasts';
+import {
+  BOSS_TRIAL_DURATION_SEC,
   MINE_DURATION_SEC,
   TOWER_FLOOR_DURATION_SEC,
+  WEEKLY_TRIAL_DURATION_SEC,
   dungeonStore,
 } from './meta/dungeons';
 import { computeAllMetaBonuses, progression } from './meta/progression';
@@ -55,6 +72,7 @@ import {
 export type CommercialHubTab =
   | 'patrol'
   | 'artifacts'
+  | 'beasts'
   | 'runes'
   | 'dungeons'
   | 'seven_day'
@@ -70,7 +88,7 @@ export interface CommercialUiCallbacks {
   onCloseModal?: () => void;
   onPauseChange?: (paused: boolean) => void;
   onEquipCodexSpell?: (spellId: string) => void;
-  onStartDungeon?: (mode: 'mine' | 'tower', floor?: number) => void;
+  onStartDungeon?: (mode: 'mine' | 'tower' | 'boss_trial' | 'weekly_trial', floor?: number) => void;
   getHighestClearedStage?: () => number;
 }
 
@@ -151,6 +169,10 @@ export class CommercialUiController {
   private activeTab: CommercialHubTab = 'patrol';
   private selectedRuneSlot: RuneSlotId | 'all' = 'all';
   private showOddsPanel = false;
+  private showBeastOddsPanel = false;
+  private lastBeastPullSummary = '';
+  private hybridSpellIdA = '';
+  private hybridSpellIdB = '';
   private modalOpen = false;
   private closeCallbackOverride: (() => void) | null = null;
   private liveTimer: number | null = null;
@@ -400,6 +422,10 @@ export class CommercialUiController {
     this.openCommercialHubModal('artifacts', onClose);
   }
 
+  public openBeastsModal(onClose?: () => void): void {
+    this.openCommercialHubModal('beasts', onClose);
+  }
+
   public openRuneWorkshopModal(onClose?: () => void): void {
     this.openCommercialHubModal('runes', onClose);
   }
@@ -500,9 +526,11 @@ export class CommercialUiController {
   private renderHub(): void {
     const availStones = artifactStore.getAvailableSpiritStones();
     const runeSnap = runeStore.getSnapshot();
+    const beastSnap = beastStore.getSnapshot();
     const blueprints = artifactStore.getBlueprints();
     const patrolDots = staminaPatrol.getRedDotCount(this.resolveHighestStage());
     const artifactDots = artifactStore.getRedDotCount();
+    const beastDots = beastStore.getRedDotCount();
     const runeDots = runeStore.getRedDotCount();
     const dungeonDots = dungeonStore.getRedDotCount();
     const sevenDots = progression.getSevenDaySnapshot().unclaimedCount;
@@ -512,6 +540,7 @@ export class CommercialUiController {
     const tabs: Array<{ id: CommercialHubTab; icon: string; label: string; dot: number }> = [
       { id: 'patrol', icon: '⛰️', label: '洞府闭关', dot: patrolDots },
       { id: 'artifacts', icon: '🗡️', label: '本命法宝', dot: artifactDots },
+      { id: 'beasts', icon: '🐾', label: '护法灵兽', dot: beastDots },
       { id: 'runes', icon: '🔮', label: '灵脉道纹', dot: runeDots },
       { id: 'dungeons', icon: '🏯', label: '秘境试炼', dot: dungeonDots },
       { id: 'seven_day', icon: '🎁', label: '七日飞升', dot: sevenDots },
@@ -539,6 +568,9 @@ export class CommercialUiController {
         break;
       case 'artifacts':
         bodyHtml = this.buildArtifactsTabHtml();
+        break;
+      case 'beasts':
+        bodyHtml = this.buildBeastsTabHtml();
         break;
       case 'runes':
         bodyHtml = this.buildRunesTabHtml();
@@ -575,6 +607,7 @@ export class CommercialUiController {
           <div class="comm-resource-strip">
             <span class="comm-res-chip">💎 灵石 <strong>${availStones}</strong></span>
             <span class="comm-res-chip">📐 图纸 <strong>${blueprints}</strong></span>
+            <span class="comm-res-chip">🧧 祈愿符 <strong>${beastSnap.talismans}</strong></span>
             <span class="comm-res-chip">🧩 碎片 <strong>${runeSnap.runeShards}</strong></span>
             <span class="comm-res-chip">💧 洗髓露 <strong>${runeSnap.reforgeDew}</strong></span>
             ${this.renderStaminaPillHtml()}
@@ -909,17 +942,117 @@ export class CommercialUiController {
     `;
   }
 
-  // -------------------- Tab 5: 本命神通藏经阁 --------------------
+  // -------------------- Tab 5: 本命神通藏经阁（含双神通杂交炼丹 & 玉简偷学） --------------------
 
   private buildCodexTabHtml(): string {
     const entries = spellCodex.list();
     const pinnedId = spellCodex.getPinnedId();
     const fragments = spellCodex.getStarFragments();
     const bonuses = spellCodex.getCodexMetaBonuses();
+    const availStones = artifactStore.getAvailableSpiritStones();
+    const pendingTrial = spellCodex.getPendingTrialSpell();
+    const preachMerits = spellCodex.getPreachMeritCount();
+    const canAdHybrid = platform.canShowAd('ai_forge_spell').allowed;
+
+    // Ensure hybrid dropdown selections point to two distinct valid entries when available
+    if (entries.length >= 2) {
+      if (!entries.some((e) => e.id === this.hybridSpellIdA)) {
+        this.hybridSpellIdA = entries[0].id;
+      }
+      if (!entries.some((e) => e.id === this.hybridSpellIdB) || this.hybridSpellIdB === this.hybridSpellIdA) {
+        const other = entries.find((e) => e.id !== this.hybridSpellIdA);
+        this.hybridSpellIdB = other ? other.id : '';
+      }
+    } else {
+      this.hybridSpellIdA = entries[0]?.id ?? '';
+      this.hybridSpellIdB = '';
+    }
+
+    const canHybridBase = entries.length >= 2 && this.hybridSpellIdA !== '' && this.hybridSpellIdB !== '' && this.hybridSpellIdA !== this.hybridSpellIdB;
+    const canHybridStones = canHybridBase && availStones >= CODEX_HYBRIDIZE_STONE_COST;
+
+    const optionsA = entries
+      .map(
+        (e) =>
+          `<option value="${escapeHtml(e.id)}" ${e.id === this.hybridSpellIdA ? 'selected' : ''}>${ELEMENT_META[e.primary].icon} 《${escapeHtml(e.name)}》(${renderStars(e.starLevel, 5)})</option>`
+      )
+      .join('');
+    const optionsB = entries
+      .map(
+        (e) =>
+          `<option value="${escapeHtml(e.id)}" ${e.id === this.hybridSpellIdB ? 'selected' : ''}>${ELEMENT_META[e.primary].icon} 《${escapeHtml(e.name)}》(${renderStars(e.starLevel, 5)})</option>`
+      )
+      .join('');
+
+    const alchemyHtml = `
+      <div class="comm-card comm-alchemy-card">
+        <div class="comm-card-head">
+          <div>
+            <h3>🔥 双神通杂交炼丹炉</h3>
+            <p class="comm-sub">取主脉神通之载体与轨迹，融副脉神通之属性与因果触发，开炉异变高阶「天阶神通」乃至「鸿蒙仙法」（原双神通均保留）！</p>
+          </div>
+          <span class="comm-rate-badge">鸿蒙异变率 28%+</span>
+        </div>
+        ${
+          entries.length < 2
+            ? `<div class="comm-merge-empty">藏经阁收录至少两门自创神通后，即可开启双神通杂交炼丹！</div>`
+            : `
+              <div class="comm-alchemy-row">
+                <label class="comm-alchemy-field">
+                  <span>主脉载体（承形与轨）</span>
+                  <select id="comm-hybrid-a" class="comm-select">${optionsA}</select>
+                </label>
+                <span class="comm-alchemy-plus">☯️ 融合</span>
+                <label class="comm-alchemy-field">
+                  <span>副脉融灵（承属与因）</span>
+                  <select id="comm-hybrid-b" class="comm-select">${optionsB}</select>
+                </label>
+              </div>
+              <div class="comm-alchemy-actions">
+                <button type="button" class="btn-gold comm-mini-btn" id="btn-comm-hybrid-stones" ${canHybridStones ? '' : 'disabled'}>
+                  🔥 消耗 ${CODEX_HYBRIDIZE_STONE_COST} 灵石开炉炼丹
+                </button>
+                <button type="button" class="btn-outline comm-mini-btn" id="btn-comm-hybrid-ad" ${canHybridBase && canAdHybrid ? '' : 'disabled'}>
+                  📺 观礼免费开炉杂交
+                </button>
+              </div>
+            `
+        }
+      </div>
+    `;
+
+    const pendingBannerHtml = pendingTrial
+      ? `
+        <div class="comm-trial-ready">
+          <div>
+            <strong>✨ 玉简偷学已就绪：《${escapeHtml(pendingTrial.spell.name)}》</strong>
+            <span class="comm-tower-sub">下次出战自动携入试用${pendingTrial.inviter ? ` · 传道者：${escapeHtml(pendingTrial.inviter)}` : ''}</span>
+          </div>
+          <button type="button" class="btn-gold comm-tiny-btn" id="btn-comm-trial-save">📜 永久拓印入阁</button>
+        </div>
+      `
+      : '';
+
+    const seedImportHtml = `
+      <div class="comm-card comm-seed-card">
+        <div class="comm-card-head">
+          <div>
+            <h3>📥 十二位玉简真言码 · 偷学试玩与传道</h3>
+            <p class="comm-sub">输入道友分享的十二位玉简真言码，免耗试玩对方绝世神通并立得传道功德（灵石 +100 · 祈愿符 +1）！</p>
+          </div>
+          <span class="comm-rate-badge">🏅 传道功德 ${preachMerits} 次</span>
+        </div>
+        <div class="comm-seed-row">
+          <input type="text" id="comm-seed-input" class="comm-input" maxlength="24" placeholder="请输入十二位玉简真言码，例如 WF-XXXX-XXXX-XXXX" />
+          <button type="button" class="btn-gold comm-mini-btn" id="btn-comm-seed-import">📥 参悟玉简试玩</button>
+        </div>
+        ${pendingBannerHtml}
+      </div>
+    `;
 
     const listHtml =
       entries.length === 0
-        ? `<div class="comm-empty-box">藏经阁尚未收录自创神通。请在局内开启「悟道创法台」推演专属神通并收入藏经阁，即可在此设为本命神通与淬炼升星！</div>`
+        ? `<div class="comm-empty-box">藏经阁尚未收录自创神通。请在局内开启「悟道创法台」推演专属神通，或在上方输入道友玉简真言码偷学入阁！</div>`
         : `<div class="comm-codex-grid">
             ${entries
               .map((entry) => {
@@ -930,6 +1063,7 @@ export class CommercialUiController {
                 const dmgMult = Math.round((getCodexStarDamageMult(entry.starLevel) - 1) * 100);
                 const echoPct = Math.round(getCodexStarEchoChance(entry.starLevel) * 100);
                 const canStarUp = nextCost !== null && fragments >= nextCost;
+                const jadeCode = encodeSpellSeed(entry);
 
                 return `
                   <div class="comm-codex-card ${isPinned ? 'is-pinned' : ''}" style="--rune-color:${elMeta.cssColor}">
@@ -944,6 +1078,10 @@ export class CommercialUiController {
                     <div class="comm-codex-stats">
                       <span>伤害增幅 +${dmgMult}%</span>
                       <span>${echoPct > 0 ? `双倍回响 ${echoPct}%` : '三星解锁双倍回响'}</span>
+                    </div>
+                    <div class="comm-codex-seed-line">
+                      <span>玉简码：<code>${escapeHtml(jadeCode)}</code></span>
+                      <button type="button" class="btn-outline comm-seed-copy-btn" data-comm-codex-copy="${entry.id}">📋 传道复制</button>
                     </div>
                     <div class="comm-codex-actions">
                       <button type="button" class="${isPinned ? 'btn-gold' : 'btn-outline'} comm-tiny-btn" data-comm-codex-pin="${entry.id}">
@@ -973,6 +1111,10 @@ export class CommercialUiController {
             <span class="comm-res-chip">📜 悟道残页 <strong>${fragments}</strong></span>
             <span class="comm-res-chip">⭐ 藏经总星级 <strong>${bonuses.totalStars}</strong>（全局增伤 +${(bonuses.collectionDamageBonus * 100).toFixed(1)}%）</span>
           </div>
+        </div>
+        <div class="comm-codex-tools-grid">
+          ${alchemyHtml}
+          ${seedImportHtml}
         </div>
         ${listHtml}
       </div>
@@ -1161,14 +1303,205 @@ export class CommercialUiController {
     `;
   }
 
-  // -------------------- Tab 8: 🏯 秘境试炼（灵脉矿洞 + 通天剑塔） --------------------
+  // -------------------- Tab 7B: 🐾 护法灵兽（1主战 + 2助阵 + 40/80保底祈愿） --------------------
+
+  private buildBeastsTabHtml(): string {
+    const snap = beastStore.getSnapshot();
+    const b = snap.bonuses;
+    const canAdPull = snap.adPullsLeft > 0 && platform.canShowAd('free_gacha_daily').allowed;
+    const assistPct = Math.round(BEAST_ASSIST_AURA_RATIO * 100);
+
+    const primarySpec = snap.primaryBeastId ? BEAST_SPECS[snap.primaryBeastId] : null;
+    const primaryState = snap.primaryBeastId
+      ? snap.beasts.find((x) => x.spec.id === snap.primaryBeastId)?.state
+      : null;
+
+    const assistSlotsHtml = Array.from({ length: BEAST_MAX_ASSISTS }, (_, idx) => {
+      const aid = snap.assistBeastIds[idx];
+      if (!aid) {
+        return `
+          <div class="comm-beast-slot is-empty">
+            <span class="comm-beast-slot-tag">助阵位 ${idx === 0 ? '甲' : '乙'}</span>
+            <strong>虚位以待</strong>
+            <small>继承 ${assistPct}% 被动光环</small>
+          </div>
+        `;
+      }
+      const sp = BEAST_SPECS[aid];
+      const st = snap.beasts.find((x) => x.spec.id === aid)?.state;
+      return `
+        <div class="comm-beast-slot is-filled" style="--rune-color:${sp.accent}">
+          <span class="comm-beast-slot-tag">助阵位 ${idx === 0 ? '甲' : '乙'}（${assistPct}%光环）</span>
+          <strong>${sp.icon} ${sp.name} ${renderStars(st?.starLevel ?? 1, BEAST_MAX_STAR)}</strong>
+          <small>${sp.auraName}</small>
+        </div>
+      `;
+    }).join('');
+
+    const oddsHtml = this.showBeastOddsPanel
+      ? `
+        <div class="comm-odds-box">
+          <div class="comm-odds-title">📜 灵兽祈愿祭坛公示概率（含四十/八十双保底）</div>
+          <div class="comm-odds-row">
+            ${BEAST_GACHA_ODDS.map((o) => `<span style="color:${o.color}">${o.label} ${o.pctLabel}</span>`).join('')}
+          </div>
+          <div class="comm-odds-pity">
+            保底法则：首次祈愿必得玄冰白虎护道；每 ${BEAST_PITY_HEAVEN} 次祈愿必出天阶整兽及以上（还差 ${snap.pityToHeaven} 抽）；每 ${BEAST_PITY_HONGMENG} 次必出鸿蒙圣兽（还差 ${snap.pityToHongmeng} 抽）；重复整兽自动转为升星精魄，集齐 ${BEAST_UNLOCK_SHARDS} 精魄亦可直接唤醒。
+          </div>
+        </div>
+      `
+      : '';
+
+    const lastPullHtml = this.lastBeastPullSummary
+      ? `<div class="comm-beast-pull-banner">${escapeHtml(this.lastBeastPullSummary)}</div>`
+      : '';
+
+    const bondChipsHtml = BEAST_BOND_TIERS.map((tier) => {
+      const lit = b.ownedCount >= tier.requiredOwned;
+      return `<span class="comm-affix-chip ${lit ? 'lit' : ''}" title="${escapeHtml(tier.desc)}">${lit ? '✨' : '🔒'} ${tier.name}（${Math.min(b.ownedCount, tier.requiredOwned)}/${tier.requiredOwned}）</span>`;
+    }).join('');
+
+    const cardsHtml = snap.beasts
+      .map((entry) => {
+        const sp = entry.spec;
+        const st = entry.state;
+        const tierColor = sp.tier === 'hongmeng' ? '#fb923c' : '#c084fc';
+        const statusBadge = entry.isPrimary
+          ? '⭐ 主战出战中'
+          : entry.isAssist
+            ? '🛡️ 助阵共鸣中'
+            : st.owned
+              ? '已契约待命'
+              : '未契约';
+        const starUpLabel = !st.owned
+          ? st.shards >= BEAST_UNLOCK_SHARDS
+            ? `✨ 精魄唤醒 (${st.shards}/${BEAST_UNLOCK_SHARDS})`
+            : `精魄进度 ${st.shards}/${BEAST_UNLOCK_SHARDS}`
+          : entry.nextStarCost === null
+            ? '🌟 五星圆满'
+            : `✨ 升星 (${st.shards}/${entry.nextStarCost}精魄)`;
+
+        return `
+          <div class="comm-beast-card ${entry.isPrimary ? 'is-primary' : entry.isAssist ? 'is-assist' : ''} ${st.owned ? '' : 'is-locked'}" style="--rune-color:${sp.accent};--rune-bg:${sp.bgTint}">
+            <div class="comm-artifact-top">
+              <div class="comm-artifact-name">
+                <span class="comm-beast-icon">${sp.icon}</span>
+                <div>
+                  <strong>${sp.name} <span class="comm-beast-sub-title">· ${sp.title}</span></strong>
+                  <small class="comm-star-row">${st.owned ? renderStars(st.starLevel, BEAST_MAX_STAR) : '尚未结契'}</small>
+                </div>
+              </div>
+              <span class="comm-quality-badge" style="color:${tierColor};border-color:${tierColor}">${sp.tierLabel}</span>
+            </div>
+
+            <div class="comm-beast-status-row">
+              <span>状态：<strong>${statusBadge}</strong></span>
+              <span>精魄：<strong>${st.shards}</strong></span>
+            </div>
+
+            <div class="comm-artifact-bonus">✦ 光环·${sp.auraName}：${entry.auraText}</div>
+            <p class="comm-rune-desc">⚡ 主动神通·${sp.activeName}：${sp.activeDesc}</p>
+
+            <div class="comm-beast-actions">
+              <button type="button" class="${entry.isPrimary ? 'btn-gold' : 'btn-outline'} comm-tiny-btn" data-comm-beast-primary="${sp.id}" ${st.owned ? '' : 'disabled'}>
+                ${entry.isPrimary ? '⭐ 主战中' : '设为主战'}
+              </button>
+              <button type="button" class="${entry.isAssist ? 'btn-gold' : 'btn-outline'} comm-tiny-btn" data-comm-beast-assist="${sp.id}" ${st.owned && !entry.isPrimary ? '' : 'disabled'}>
+                ${entry.isAssist ? '卸下助阵' : '设为助阵'}
+              </button>
+              <button type="button" class="${entry.canStarUp ? 'btn-gold' : 'btn-outline'} comm-tiny-btn" data-comm-beast-star="${sp.id}" ${entry.canStarUp ? '' : 'disabled'}>
+                ${starUpLabel}
+              </button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    return `
+      <div class="comm-beasts-wrap">
+        <div class="comm-seven-banner">
+          <div>
+            <h3>🐾 四方护法灵兽 · 一主战双助阵</h3>
+            <p class="comm-sub">主战灵兽随行出战并周期施放本命神通（100% 光环）；双助阵灵兽后台共鸣（${assistPct}% 光环），全员计入四象图鉴羁绊！</p>
+          </div>
+          <div class="comm-codex-kpis">
+            <span class="comm-res-chip">🧧 灵兽祈愿符 <strong>${snap.talismans}</strong></span>
+            <span class="comm-res-chip">🐾 灵兽战力 <strong>+${b.powerScore}</strong></span>
+          </div>
+        </div>
+
+        <div class="comm-beast-lineup">
+          <div class="comm-beast-slot comm-beast-slot-primary ${primarySpec ? 'is-filled' : 'is-empty'}" style="${primarySpec ? `--rune-color:${primarySpec.accent}` : ''}">
+            <span class="comm-beast-slot-tag">主战灵兽位（100%光环 + 主动神通）</span>
+            <strong>${primarySpec ? `${primarySpec.icon} ${primarySpec.name} ${renderStars(primaryState?.starLevel ?? 1, BEAST_MAX_STAR)}` : '尚未派遣主战灵兽'}</strong>
+            <small>${primarySpec ? `${primarySpec.activeName} · 每 ${primarySpec.activeIntervalSec} 秒释放` : '消耗下方祈愿符立得护法圣兽'}</small>
+          </div>
+          ${assistSlotsHtml}
+        </div>
+
+        <div class="comm-card comm-chest-bar">
+          <div class="comm-card-head">
+            <div>
+              <h3>🎋 灵兽祈愿祭坛</h3>
+              <p class="comm-sub">距天阶小保底还差 <strong>${snap.pityToHeaven}</strong> 抽 · 距鸿蒙大保底还差 <strong>${snap.pityToHongmeng}</strong> 抽（累计已祈愿 ${snap.totalPulls} 次）</p>
+            </div>
+            <button type="button" class="btn-outline comm-tiny-btn" id="btn-comm-beast-odds">
+              ${this.showBeastOddsPanel ? '收起概率公示' : '📜 概率与保底公示'}
+            </button>
+          </div>
+          <div class="comm-chest-actions">
+            <button type="button" class="btn-gold comm-mini-btn" id="btn-comm-beast-pull-free" ${snap.freePullsLeft > 0 ? '' : 'disabled'}>
+              🎁 每日免费祈愿 (${snap.freePullsLeft}/${snap.freePullsMax})
+            </button>
+            <button type="button" class="btn-outline comm-mini-btn" id="btn-comm-beast-pull-ad" ${canAdPull ? '' : 'disabled'}>
+              📺 观礼祈愿 (${snap.adPullsLeft}/${snap.adPullsMax})
+            </button>
+            <button type="button" class="btn-gold comm-mini-btn" id="btn-comm-beast-pull-1" ${snap.talismans >= 1 ? '' : 'disabled'}>
+              🧧 祈愿单抽 (消耗1符)
+            </button>
+            <button type="button" class="btn-gold comm-mini-btn" id="btn-comm-beast-pull-10" ${snap.talismans >= 10 ? '' : 'disabled'}>
+              ✨ 祈愿十连 (消耗10符)
+            </button>
+          </div>
+          ${oddsHtml}
+          ${lastPullHtml}
+        </div>
+
+        <div class="comm-affix-summary">
+          ${bondChipsHtml}
+          <span class="comm-affix-chip ${b.damageMultBonus > 0 ? 'lit' : ''}">🔥 灵兽全伤 +${Math.round(b.damageMultBonus * 100)}%</span>
+          <span class="comm-affix-chip ${b.critChanceBonus > 0 ? 'lit' : ''}">⚡ 灵兽暴击 +${(b.critChanceBonus * 100).toFixed(1)}%</span>
+          <span class="comm-affix-chip ${b.shieldBreakBonus > 0 ? 'lit' : ''}">❄️ 大妖破盾 +${Math.round(b.shieldBreakBonus * 100)}%</span>
+          <span class="comm-affix-chip ${b.gateDmgReduction > 0 ? 'lit' : ''}">🌿 护山减伤 +${Math.round(b.gateDmgReduction * 100)}%</span>
+        </div>
+
+        <div class="comm-beast-grid">${cardsHtml}</div>
+      </div>
+    `;
+  }
+
+  // -------------------- Tab 8: 🏯 秘境试炼（矿洞 + 剑塔 + 妖王试炼 + 天劫周赛） --------------------
 
   private buildDungeonsTabHtml(): string {
     const snap = dungeonStore.getSnapshot();
     const canAdMine = snap.mineAdLeft > 0 && platform.canShowAd('free_gacha_daily').allowed;
     const canAdSweep = snap.towerHighestFloor > 0 && snap.towerAdSweepLeft > 0 && platform.canShowAd('patrol_fast_claim').allowed;
+    const canAdBossTrial = snap.bossTrialAdLeft > 0 && platform.canShowAd('patrol_fast_claim').allowed;
     const nextFloor = snap.towerNextSpec;
+    const weekly = snap.weeklySpec;
     const hasLauncher = Boolean(this.callbacks.onStartDungeon);
+
+    const weeklyAffixesHtml = weekly.affixes
+      .map(
+        (af) => `
+          <div class="comm-weekly-affix">
+            <strong>${af.icon} ${af.name}</strong>
+            <span>${af.desc}</span>
+          </div>
+        `
+      )
+      .join('');
 
     return `
       <div class="comm-dungeons-layout">
@@ -1252,6 +1585,64 @@ export class CommercialUiController {
                 }
               </button>
             </div>
+          </div>
+        </div>
+
+        <div class="comm-card comm-dungeon-card">
+          <div class="comm-card-head">
+            <div>
+              <h3>👹 妖王试炼 · 两分钟极速输出榜</h3>
+              <p class="comm-sub">限时 ${BOSS_TRIAL_DURATION_SEC} 秒全力轰击不灭太古妖王！按总伤评定「凡/玄/地/天/天尊榜」段位，狂掉洗髓露与灵兽祈愿符。</p>
+            </div>
+            <span class="comm-rate-badge">段位 · ${snap.bossTrialBestRank}</span>
+          </div>
+
+          <div class="comm-dungeon-meta">
+            <span>⚔️ 历史最高总伤：<strong>${snap.bossTrialBestDamage.toLocaleString()}</strong></span>
+            <span>🎁 段位产出：<strong>💧 洗髓露 + 🧧 灵兽祈愿符 + 📐 法宝图纸</strong></span>
+            <span>📅 今日免费剩余：<strong>${snap.bossTrialFreeLeft}/${snap.bossTrialFreeMax} 次</strong></span>
+          </div>
+
+          <div class="comm-fast-btns">
+            <button type="button" class="btn-gold comm-action-full" id="btn-comm-boss-trial-free" ${snap.bossTrialFreeLeft > 0 ? '' : 'disabled'}>
+              ${
+                snap.bossTrialFreeLeft > 0
+                  ? `👹 免费入场 · 挑战妖王试炼（剩余 ${snap.bossTrialFreeLeft}/${snap.bossTrialFreeMax} 次）`
+                  : '今日免费妖王试炼次数已用完'
+              }
+            </button>
+            <button type="button" class="btn-outline comm-action-full" id="btn-comm-boss-trial-ad" ${canAdBossTrial ? '' : 'disabled'}>
+              ${
+                canAdBossTrial
+                  ? `📺 观礼加试妖王试炼（今日剩余 ${snap.bossTrialAdLeft}/${snap.bossTrialAdMax} 次）`
+                  : '今日观礼加试妖王试炼已用尽'
+              }
+            </button>
+          </div>
+        </div>
+
+        <div class="comm-card comm-dungeon-card">
+          <div class="comm-card-head">
+            <div>
+              <h3>⚡ 天劫周赛 · 同源双词缀公平冲榜</h3>
+              <p class="comm-sub">${weekly.label}（限时 ${WEEKLY_TRIAL_DURATION_SEC} 秒）！全服共享本周天道推演种子与双词缀，冲刺极速通关与高因果连携！</p>
+            </div>
+            <span class="comm-rate-badge">${snap.weeklyClearedThisWeek ? '✅ 本周已首通' : '🎁 首通双倍符'}</span>
+          </div>
+
+          <div class="comm-weekly-affix-list">
+            ${weeklyAffixesHtml}
+          </div>
+
+          <div class="comm-dungeon-meta">
+            <span>🏆 本周最高积分：<strong>${snap.weeklyBestScore.toLocaleString()}</strong></span>
+            <span>🧧 产出：<strong>灵兽祈愿符 + 灵石（今日带奖剩余 ${snap.weeklyRewardClaimsLeft}/${snap.weeklyRewardClaimsMax} 次）</strong></span>
+          </div>
+
+          <div class="comm-fast-btns">
+            <button type="button" class="btn-gold comm-action-full" id="btn-comm-weekly-trial-start">
+              ⚡ 开启本周天劫周赛（免费不限次冲榜）
+            </button>
           </div>
         </div>
       </div>
@@ -1598,7 +1989,121 @@ export class CommercialUiController {
       });
     });
 
-    // Codex tab actions
+    // Codex tab actions (Hybrid alchemy + Jade seed import + Pin/Star/Salvage/Copy)
+    this.modalWrap.querySelector('#comm-hybrid-a')?.addEventListener('change', (e) => {
+      const sel = e.target as HTMLSelectElement;
+      this.hybridSpellIdA = sel.value;
+      if (this.hybridSpellIdA === this.hybridSpellIdB) {
+        const other = spellCodex.list().find((s) => s.id !== this.hybridSpellIdA);
+        this.hybridSpellIdB = other ? other.id : '';
+      }
+      this.renderHub();
+    });
+
+    this.modalWrap.querySelector('#comm-hybrid-b')?.addEventListener('change', (e) => {
+      const sel = e.target as HTMLSelectElement;
+      this.hybridSpellIdB = sel.value;
+      this.renderHub();
+    });
+
+    const executeHybridize = (freeViaAd: boolean) => {
+      const res = spellCodex.hybridizeSpells(this.hybridSpellIdA, this.hybridSpellIdB, freeViaAd);
+      if (!res.ok || !res.spell) {
+        const msg =
+          res.reason === 'same_spell'
+            ? '请选择两门不同的自创神通进行杂交炼丹'
+            : res.reason === 'insufficient_stones'
+              ? `宗门灵石不足 ${CODEX_HYBRIDIZE_STONE_COST}，可选择观礼免费开炉`
+              : '未找到所选神通，请刷新后重试';
+        this.callbacks.onShowToast(msg);
+        return;
+      }
+      sfx.playBreakthrough();
+      platform.vibrate('heavy');
+      this.notifyBonusChanged();
+      this.callbacks.onShowToast(
+        res.isHongmeng
+          ? `🌟 丹成鸿蒙！异变出【鸿蒙仙法】《${res.spell.name}》（${res.spell.serialCode}）！`
+          : `🔥 开炉大成！炼成【${res.spell.rank ?? '天阶神通'}】《${res.spell.name}》（${res.spell.serialCode}）！`
+      );
+      this.renderHub();
+    };
+
+    this.modalWrap.querySelector('#btn-comm-hybrid-stones')?.addEventListener('click', () => {
+      executeHybridize(false);
+    });
+
+    this.modalWrap.querySelector('#btn-comm-hybrid-ad')?.addEventListener('click', async () => {
+      const ok = await this.watchCommercialAd('ai_forge_spell', '观礼免费开启双神通杂交炼丹炉');
+      if (!ok) {
+        this.callbacks.onShowToast('未完成观礼，暂未开启杂交炼丹炉');
+        return;
+      }
+      executeHybridize(true);
+    });
+
+    this.modalWrap.querySelector('#btn-comm-seed-import')?.addEventListener('click', () => {
+      const input = this.modalWrap.querySelector('#comm-seed-input') as HTMLInputElement | null;
+      const raw = input?.value?.trim() ?? '';
+      const decoded = decodeSpellSeed(raw, 3);
+      if (!decoded.ok) {
+        this.callbacks.onShowToast(`⚠️ ${decoded.error}`);
+        return;
+      }
+      spellCodex.setPendingTrialSpell(decoded.spell, '道友玉简传道', decoded.code);
+      const merit = spellCodex.recordPreachSuccess('jade_scroll_manual');
+      sfx.playBreakthrough();
+      platform.vibrate('medium');
+      this.notifyBonusChanged();
+      this.callbacks.onShowToast(
+        `📥 参悟成功！《${decoded.spell.name}》已装入下局试玩，传道功德 +1（💎+${merit.stonesGained} · 🧧+${merit.talismansGained}）`
+      );
+      this.renderHub();
+    });
+
+    this.modalWrap.querySelector('#btn-comm-trial-save')?.addEventListener('click', () => {
+      const pending = spellCodex.getPendingTrialSpell();
+      if (!pending) return;
+      const saved = spellCodex.saveSpell(pending.spell);
+      sfx.playBreakthrough();
+      this.notifyBonusChanged();
+      this.callbacks.onShowToast(`📜 已将偷学神通《${saved.name}》永久拓印入藏经阁！`);
+      this.renderHub();
+    });
+
+    this.modalWrap.querySelectorAll('[data-comm-codex-copy]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.getAttribute('data-comm-codex-copy');
+        if (!id) return;
+        const entry = spellCodex.getEntry(id);
+        if (!entry) return;
+        const share = buildShareUrl(entry);
+        const profile = sectMeta.getProfile();
+        await platform.shareSpellScroll({
+          spellName: entry.name,
+          rank: entry.rank ?? '天阶神通',
+          verdict: `${entry.verdict ?? '自创绝世神通'}（玉简码 ${share.code}）`,
+          realm: `藏经 ${entry.starLevel} 星`,
+          kills: profile.bestKills,
+          shareSpellCode: share.code,
+        });
+        let copiedCode = false;
+        try {
+          if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(share.code);
+            copiedCode = true;
+          }
+        } catch {
+          copiedCode = false;
+        }
+        this.callbacks.onShowToast(
+          copiedCode
+            ? `📋 玉简真言码 ${share.code} 已复制！发给道友即可传道领奖`
+            : `📜 《${entry.name}》玉简码：${share.code}`
+        );
+      });
+    });
+
     this.modalWrap.querySelectorAll('[data-comm-codex-pin]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.getAttribute('data-comm-codex-pin');
@@ -1700,6 +2205,125 @@ export class CommercialUiController {
       });
     });
 
+    // Beasts tab actions
+    this.modalWrap.querySelector('#btn-comm-beast-odds')?.addEventListener('click', () => {
+      this.showBeastOddsPanel = !this.showBeastOddsPanel;
+      this.renderHub();
+    });
+
+    const handleBeastPull = (count: 1 | 10, source: 'talisman' | 'free' | 'ad') => {
+      const res = beastStore.pullBeast(count, source);
+      if (!res.ok) {
+        const msg =
+          res.reason === 'insufficient_talismans'
+            ? `🧧 灵兽祈愿符不足（需 ${count} 张），可通过妖王试炼、天劫周赛或玉简传道获取！`
+            : '今日该祈愿渠道次数已用尽';
+        this.callbacks.onShowToast(msg);
+        this.renderHub();
+        return;
+      }
+      sfx.playBreakthrough();
+      const gotWhole = res.results.some((r) => r.kind === 'new_beast' || r.kind === 'duplicate_beast' || r.autoUnlocked);
+      platform.vibrate(gotWhole ? 'heavy' : 'medium');
+      this.notifyBonusChanged();
+      const summary =
+        res.results.length === 1
+          ? res.results[0].label
+          : `十连祈愿收获：${res.results
+              .slice(0, 3)
+              .map((r) => r.label)
+              .join(' · ')}${res.results.length > 3 ? ` 等共 ${res.results.length} 项` : ''}`;
+      this.lastBeastPullSummary = summary;
+      this.callbacks.onShowToast(summary);
+      this.renderHub();
+    };
+
+    this.modalWrap.querySelector('#btn-comm-beast-pull-free')?.addEventListener('click', () => {
+      handleBeastPull(1, 'free');
+    });
+
+    this.modalWrap.querySelector('#btn-comm-beast-pull-ad')?.addEventListener('click', async () => {
+      const ok = await this.watchCommercialAd('free_gacha_daily', '观礼灵兽祈愿祭坛单抽');
+      if (!ok) {
+        this.callbacks.onShowToast('未完成观礼，暂未祈愿');
+        return;
+      }
+      handleBeastPull(1, 'ad');
+    });
+
+    this.modalWrap.querySelector('#btn-comm-beast-pull-1')?.addEventListener('click', () => {
+      handleBeastPull(1, 'talisman');
+    });
+
+    this.modalWrap.querySelector('#btn-comm-beast-pull-10')?.addEventListener('click', () => {
+      handleBeastPull(10, 'talisman');
+    });
+
+    this.modalWrap.querySelectorAll('[data-comm-beast-primary]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-comm-beast-primary') as BeastId | null;
+        if (!id) return;
+        const res = beastStore.setPrimaryBeast(id);
+        if (!res.ok) {
+          this.callbacks.onShowToast('请先契约该护法灵兽后再派遣主战');
+          return;
+        }
+        platform.vibrate('light');
+        this.notifyBonusChanged();
+        this.callbacks.onShowToast(`⭐ 已派遣【${BEAST_SPECS[id].name}】为主战护法灵兽！`);
+        this.renderHub();
+      });
+    });
+
+    this.modalWrap.querySelectorAll('[data-comm-beast-assist]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-comm-beast-assist') as BeastId | null;
+        if (!id) return;
+        const res = beastStore.toggleAssistBeast(id);
+        if (!res.ok) {
+          const msg =
+            res.reason === 'assist_full'
+              ? `助阵位已满（最多 ${BEAST_MAX_ASSISTS} 只），请先卸下一只助阵灵兽`
+              : res.reason === 'is_primary'
+                ? '当前主战灵兽无需重复设为助阵'
+                : '请先契约该灵兽';
+          this.callbacks.onShowToast(msg);
+          return;
+        }
+        platform.vibrate('light');
+        this.notifyBonusChanged();
+        this.callbacks.onShowToast(
+          res.assisted
+            ? `🛡️ 【${BEAST_SPECS[id].name}】已入助阵位，被动光环即时生效！`
+            : `已将【${BEAST_SPECS[id].name}】移出助阵位`
+        );
+        this.renderHub();
+      });
+    });
+
+    this.modalWrap.querySelectorAll('[data-comm-beast-star]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-comm-beast-star') as BeastId | null;
+        if (!id) return;
+        const res = beastStore.starUpBeast(id);
+        if (!res.ok) {
+          this.callbacks.onShowToast(
+            res.reason === 'max_star' ? '🌟 该护法灵兽已臻五星圆满！' : '灵兽精魄不足，可通过祈愿祭坛继续收集'
+          );
+          return;
+        }
+        sfx.playBreakthrough();
+        platform.vibrate('heavy');
+        this.notifyBonusChanged();
+        this.callbacks.onShowToast(
+          res.newStarLevel === 1
+            ? `✨ 精魄圆满！成功唤醒护法灵兽【${BEAST_SPECS[id].name}】！`
+            : `🌟 【${BEAST_SPECS[id].name}】突破至 ${res.newStarLevel} 星！光环威能大涨！`
+        );
+        this.renderHub();
+      });
+    });
+
     // Dungeons tab actions
     this.modalWrap.querySelector('#btn-comm-mine-free')?.addEventListener('click', () => {
       const entry = dungeonStore.consumeMineEntry('free');
@@ -1785,6 +2409,53 @@ export class CommercialUiController {
         `🗼 观礼扫荡圆满！灵石 +${res.stonesGained} · 图纸 +${res.blueprintsGained} · 碎片 +${res.runeShardsGained}`
       );
       this.renderHub();
+    });
+
+    this.modalWrap.querySelector('#btn-comm-boss-trial-free')?.addEventListener('click', () => {
+      const entry = dungeonStore.consumeBossTrialEntry('free');
+      if (!entry.ok) {
+        this.callbacks.onShowToast('今日免费妖王试炼次数已用完');
+        return;
+      }
+      this.notifyBonusChanged();
+      if (this.callbacks.onStartDungeon) {
+        this.closeCurrentModal();
+        this.callbacks.onStartDungeon('boss_trial');
+      } else {
+        this.callbacks.onShowToast('👹 妖王试炼已就绪，主战场接入后即可开战！');
+        this.renderHub();
+      }
+    });
+
+    this.modalWrap.querySelector('#btn-comm-boss-trial-ad')?.addEventListener('click', async () => {
+      const ok = await this.watchCommercialAd('patrol_fast_claim', '观礼额外挑战妖王试炼');
+      if (!ok) {
+        this.callbacks.onShowToast('未完成观礼，暂未开启额外妖王试炼');
+        return;
+      }
+      const entry = dungeonStore.consumeBossTrialEntry('ad');
+      if (!entry.ok) {
+        this.callbacks.onShowToast('今日观礼妖王试炼次数已达上限');
+        this.renderHub();
+        return;
+      }
+      this.notifyBonusChanged();
+      if (this.callbacks.onStartDungeon) {
+        this.closeCurrentModal();
+        this.callbacks.onStartDungeon('boss_trial');
+      } else {
+        this.callbacks.onShowToast('👹 观礼妖王试炼已就绪！');
+        this.renderHub();
+      }
+    });
+
+    this.modalWrap.querySelector('#btn-comm-weekly-trial-start')?.addEventListener('click', () => {
+      if (this.callbacks.onStartDungeon) {
+        this.closeCurrentModal();
+        this.callbacks.onStartDungeon('weekly_trial');
+      } else {
+        this.callbacks.onShowToast('⚡ 本周天劫周赛已就绪，主战场接入后即可公平冲榜！');
+      }
     });
 
     // Feel diagnosis tab actions

@@ -58,7 +58,18 @@ export type StatusEffectType =
   | 'conductive'
   | 'fragile';
 
-export type TowerKind = 'thunder_pagoda' | 'frost_altar' | 'sword_monolith';
+export type TowerKind = 'thunder_pagoda' | 'frost_altar' | 'sword_monolith' | 'prism_mirror';
+
+export type BeastId = 'ice_tiger' | 'thunder_roc' | 'flame_phoenix' | 'wood_tortoise';
+
+export interface ActiveBeastHud {
+  id: BeastId;
+  name: string;
+  icon: string;
+  star: number;
+  cooldownRatio: number;
+  readyFlash: boolean;
+}
 
 export type QualityPreset = 'high' | 'medium' | 'eco';
 
@@ -264,7 +275,7 @@ export interface BossSecretCounterSpec {
   rewardStones: number;
 }
 
-export type RunMode = 'stage' | 'mine' | 'tower';
+export type RunMode = 'stage' | 'mine' | 'tower' | 'boss_trial' | 'weekly_trial';
 
 export interface ActiveEncounterHud {
   id: DynamicEncounterId;
@@ -305,6 +316,10 @@ export interface VictorySummaryInfo {
   runMode?: RunMode;
   towerFloorCleared?: number;
   blueprintsEarned?: number;
+  bossTrialDamage?: number;
+  bossTrialRank?: string;
+  weeklyScore?: number;
+  talismansEarned?: number;
 }
 
 export interface StageSpec {
@@ -557,6 +572,7 @@ export interface UpgradeBuildState {
   synergyCounts?: Partial<Record<CausalSynergyId, number>>;
   triTowerActivated?: boolean;
   ascendStacks?: Record<string, number>;
+  portalsUnlocked?: boolean;
 }
 
 export interface UpgradeSpec {
@@ -606,6 +622,7 @@ export interface UpgradeApplyContext {
   activateFusion?: (fusionId: FusionRecipeId) => void;
   grantTranscensionAffix?: (affix: TranscensionAffixId) => void;
   enableMyriadEcho?: () => void;
+  enableQiankunPortals?: () => void;
 }
 
 export interface BossHudInfo {
@@ -705,6 +722,10 @@ export interface GameHudSnapshot {
   activeForkLabel?: string | null;
   dungeonTimerLeft?: number;
   towerFloor?: number;
+  activeBeast?: ActiveBeastHud | null;
+  bossTrialDamage?: number;
+  weeklyAffixLabels?: string[];
+  portalActive?: boolean;
   perfStats?: {
     fps: number;
     frameMs: number;
