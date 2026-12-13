@@ -1,0 +1,6749 @@
+import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { devourForgeSpell, extractSoulCore, formatSoulCoreLabel } from './ai/spellProvider';
+import { sfx } from './audio';
+import { ELEMENT_META, doesCounter, getWeaknessElement } from './content/elements';
+import {
+  BOSS_CATALOG,
+  STAGE_CATALOG,
+  WAVE_TARGET_LEVELS,
+  XP_TABLE,
+  getStageSpec,
+  getStageWaveSpec,
+  pickWeightedArchetype,
+} from './content/enemies';
+import {
+  computeCausalDamageMult,
+  getCausalTierForCombo,
+  getCausalTierLevel,
+  getFusionSpec,
+  toActiveFusionInfo,
+} from './content/fusions';
+import { ELEMENTAL_REACTIONS } from './content/reactions';
+import {
+  BUILTIN_SPELLS,
+  SKILL_BRANCHES,
+  formatNextMilestone,
+  getBranchSpec,
+  getLv4Imprint,
+  getSpellEvolvedTier,
+} from './content/spells';
+import { TOWER_CATALOG } from './content/towers';
+import { rollUpgrades } from './content/upgrades';
+import { AutoMoveOutput, autoPilot } from './core/autoPilot';
+import { compendium } from './core/compendium';
+import {
+  ElementalFieldEngine,
+  FIELD_CENTER_X,
+  FIELD_CENTER_Z,
+  FIELD_DEPTH,
+  FIELD_WIDTH,
+  FieldReactionId,
+} from './core/elementalField';
+import { GameEventBus } from './core/eventBus';
+import { sectMeta } from './core/sectMeta';
+import { MinionSpatialGrid } from './core/spatialGrid';
+import { computeScaledCooldown, executeSpellSpec } from './core/spellRegistry';
+import {
+  ActiveBondInfo,
+  BossSpec,
+  CausalFeedEntry,
+  CausalSynergyId,
+  CausalTierLevel,
+  CausalTierSpec,
+  CombatContext,
+  CoreSlotKey,
+  CursedOathId,
+  ElementType,
+  ElementalReactionSpec,
+  EquippedSpellSlot,
+  FieldEventHud,
+  FusionRecipeId,
+  GameHudSnapshot,
+  QualityPreset,
+  REALM_NAMES,
+  SkillBranchId,
+  SkillBranchSpec,
+  SoulCoreInfusion,
+  SpellSlotHud,
+  SpellSpec,
+  SpellTrigger,
+  TowerKind,
+  TrajectoryBehavior,
+  TranscensionAffixId,
+  UpgradeBuildState,
+  UpgradeSpec,
+} from './core/types';
+import { AllMetaBonuses, computeAllMetaBonuses } from './meta/progression';
+import {
+  ARENA_BOUNDS,
+  BossVisual,
+  DioramaHandles,
+  HeroVisual,
+  TowerVisual,
+  buildXianxiaDiorama,
+  createBossVisual,
+  createHeroVisual,
+  createTowerVisual,
+} from './scene';
+import {
+  CastSealSystem,
+  DragonRibbonTrail,
+  DynamicBeamPool,
+  FlipbookExplosionSystem,
+  GlowBurstSystem,
+  InstancedShockwavePool,
+  SlashArcSystem,
+  SwordRibbonSystem,
+  TowerLaserVisual,
+  TriTowerArrayVisual,
+  buildBlackHoleMesh,
+  buildBossTelegraphRings,
+  buildFlameVortexMesh,
+  buildFrostWaveMesh,
+  buildGlacialEruptionMesh,
+  buildGrandSwordMesh,
+  buildIceDragonMesh,
+  buildImpactDecalMesh,
+  buildMeteorEffectMesh,
+  buildQiNodeMesh,
+  buildSkySwordRainMesh,
+  buildSwordDomainMesh,
+  buildTowerLaserFence,
+  buildTreasureChestMesh,
+  buildTriTowerArrayMesh,
+  createFlyingSwordGeometry,
+  disposeVfxObject,
+  getCachedFrostIceTexture,
+  updateBlackHoleMesh,
+  updateFlameVortexMesh,
+  updateFrostWaveMesh,
+  updateGlacialEruptionMesh,
+  updateGrandSwordMesh,
+  updateIceDragonMesh,
+  updateImpactDecalMesh,
+  updateMeteorEffectMesh,
+  updateQiNodeMesh,
+  updateSkySwordRainMesh,
+  updateSwordDomainMesh,
+  updateTowerLaserFence,
+  updateTreasureChestMesh,
+  updateTriTowerArrayMesh,
+} from './render/vfx';
+import {
+  createElementalFieldGroundShaderMaterial,
+  createFresnelShieldShaderMaterial,
+  createMinionSpriteInstancedMaterial,
+} from './render/shaders';
+import { loadSpriteTexture } from './render/textures';
+import { analytics } from '../platform/analytics';
+import { platform } from '../platform/minigame';
+
+export interface VictorySummaryInfo {
+  stageId: string;
+  stageName: string;
+  stars: number;
+  kills: number;
+  wave: number;
+  realmName: string;
+  bossKills: number;
+  maxCausalCombo: number;
+  earnedStones: number;
+  firstClearBonus: number;
+  nextStageId: string | null;
+}
+
+export interface EngineEvents {
+  onHudUpdate: (hud: GameHudSnapshot) => void;
+  onLevelUpChoices: (choices: UpgradeSpec[], realmName: string, buildState: UpgradeBuildState) => void;
+  onBranchEvolution?: (slotKey: CoreSlotKey, branches: [SkillBranchSpec, SkillBranchSpec]) => void;
+  onVictory?: (info: VictorySummaryInfo) => void;
+  onBossAppear: (bossName: string, bossElement: ElementType, weakness: ElementType, traitHint: string) => void;
+  onGameOver: (
+    kills: number,
+    wave: number,
+    realmName: string,
+    bossKills?: number,
+    maxCausalCombo?: number,
+    earnedStones?: number
+  ) => void;
+  onToast: (msg: string) => void;
+}
+
+interface ActiveFieldEvent {
+  kind: 'qi_node' | 'chest';
+  x: number;
+  z: number;
+  radius: number;
+  progress: number;
+  timeLeft: number;
+  maxTime: number;
+  mesh: THREE.Group;
+}
+
+interface Minion {
+  alive: boolean;
+  archetypeId: string;
+  isElite: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  hp: number;
+  maxHp: number;
+  speed: number;
+  scale: number;
+  xpValue: number;
+  gateDamage: number;
+  element: ElementType;
+  hitFlash: number;
+  freezeTimer: number;
+  burnTimer: number;
+  shockTimer: number;
+  poisonTimer: number;
+  conductiveTimer: number;
+  fragileTimer: number;
+  squash: number;
+  spinVel: number;
+  rotY: number;
+  rotX: number;
+  dying: boolean;
+  dieTimer: number;
+  uvOffsetX: number;
+  uvOffsetY: number;
+  color: THREE.Color;
+  hornColor: THREE.Color;
+}
+
+interface BossState {
+  alive: boolean;
+  spec: BossSpec;
+  weakness: ElementType;
+  phase: 1 | 2;
+  x: number;
+  z: number;
+  hp: number;
+  maxHp: number;
+  shield: number;
+  maxShield: number;
+  hitFlash: number;
+  stunTimer: number;
+  burnAntiHealTimer: number;
+  attackTimer: number;
+  recentHpDmg: number;
+  recentShieldDmg: number;
+  visual: BossVisual;
+  fresnelShieldMat: THREE.ShaderMaterial | null;
+}
+
+interface ActiveTower {
+  kind: TowerKind;
+  x: number;
+  z: number;
+  lifeLeft: number;
+  fireTimer: number;
+  visual: TowerVisual;
+}
+
+interface TowerLaserLink {
+  aIdx: number;
+  bIdx: number;
+  visual: TowerLaserVisual;
+  tickTimer: number;
+}
+
+interface TriTowerArrayInstance {
+  aIdx: number;
+  bIdx: number;
+  cIdx: number;
+  visual: TriTowerArrayVisual;
+  tickTimer: number;
+  sparkTimer: number;
+}
+
+interface Projectile {
+  alive: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vz: number;
+  speed: number;
+  damage: number;
+  element: ElementType;
+  pierceLeft: number;
+  life: number;
+  age: number;
+  scale: number;
+  color: THREE.Color;
+  hitSet: Set<number>;
+  trajectory: TrajectoryBehavior;
+  returning: boolean;
+  triggers: SpellTrigger[];
+  isChild: boolean;
+  isMega: boolean;
+  fireInfused: boolean;
+  frostInfused: boolean;
+  steamBurstDone: boolean;
+  ribbonId: number;
+}
+
+interface DebrisShard {
+  alive: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rx: number;
+  ry: number;
+  vrx: number;
+  vry: number;
+  scale: number;
+  life: number;
+  maxLife: number;
+  color: THREE.Color;
+}
+
+interface XpGem {
+  alive: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  value: number;
+  life: number;
+  magnetized: boolean;
+}
+
+interface ActiveAreaEffect {
+  kind:
+    | 'vortex'
+    | 'black_hole'
+    | 'frost_wave'
+    | 'ice_dragon'
+    | 'sword_domain'
+    | 'meteor'
+    | 'impact_decal'
+    | 'grand_sword'
+    | 'sky_sword_rain'
+    | 'glacial_eruption';
+  x: number;
+  z: number;
+  baseZ?: number;
+  vx: number;
+  vz: number;
+  radius: number;
+  damage: number;
+  element: ElementType;
+  life: number;
+  maxLife: number;
+  tickTimer: number;
+  trailTimer?: number;
+  vfxTimer?: number;
+  level?: number;
+  branch?: SkillBranchId;
+  phaseOffset?: number;
+  frostDuration?: number;
+  meteorTimer?: number;
+  angle?: number;
+  primaryHex?: number;
+  hitSet?: Set<number>;
+  bossErupted?: boolean;
+  mesh: THREE.Object3D;
+  segments?: THREE.Object3D[];
+  dragonRibbon?: DragonRibbonTrail;
+  triggers: SpellTrigger[];
+  triggered?: boolean;
+  empowered?: boolean; // e.g., Black Hole devoured a Fire Tornado!
+}
+
+interface CorpseBomb {
+  x: number;
+  z: number;
+  delay: number;
+  damage: number;
+  element: ElementType;
+  depth: number;
+}
+
+interface DeferredCausalEvent {
+  reactionId: FieldReactionId;
+  cx: number;
+  cz: number;
+  radius: number;
+  affectedCells: number;
+  damage: number;
+  element: ElementType;
+  arcPointCount: number;
+  arcPoints: { x: number; z: number }[];
+}
+
+const MAX_DEFERRED_CAUSAL = 24;
+const REACTION_BY_ID = new Map<string, ElementalReactionSpec>(
+  ELEMENTAL_REACTIONS.map((spec) => [spec.id, spec])
+);
+
+interface BossTelegraph {
+  x: number;
+  z: number;
+  radius: number;
+  timer: number;
+  duration: number;
+  outerRing: THREE.Mesh;
+  fillDisc: THREE.Mesh;
+}
+
+interface FloatingPop {
+  worldX: number;
+  worldY: number;
+  worldZ: number;
+  text: string;
+  color: string;
+  scale: number;
+  life: number;
+  maxLife: number;
+  vy: number;
+  tier: 'normal' | 'reaction' | 'synergy' | 'boss_counter';
+  createdAt: number;
+  numValue?: number;
+  reactionKey?: string;
+  reactionCount?: number;
+}
+
+const MAX_MINIONS = 600;
+const MAX_DEBRIS = 520;
+const MAX_XP = 420;
+const MAX_PROJECTILES = 340;
+const MAX_ACTIVE_TOWERS = 5;
+
+function distPointToSegment(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
+  const abx = bx - ax;
+  const abz = bz - az;
+  const lenSq = abx * abx + abz * abz;
+  if (lenSq < 0.001) return Math.hypot(px - ax, pz - az);
+  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / lenSq));
+  return Math.hypot(px - (ax + t * abx), pz - (az + t * abz));
+}
+
+export class Xianxia3DEngine {
+  public readonly bus = new GameEventBus();
+
+  private hudCanvas: HTMLCanvasElement;
+  private hudCtx: CanvasRenderingContext2D;
+  private events: EngineEvents;
+
+  private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer;
+  private bloomPass: UnrealBloomPass;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private baseCamPos = new THREE.Vector3(-6.2, 41.5, 34.5);
+  private camLookAt = new THREE.Vector3(-0.6, 0.2, 0.4);
+  private diorama: DioramaHandles;
+  private heroVisual: HeroVisual;
+
+  private minionSpriteMesh: THREE.InstancedMesh;
+  private minionUvOffsets: Float32Array;
+  private minionTints: Float32Array;
+  private minionFlashes: Float32Array;
+  private minionSquashes: Float32Array;
+  private minionUvAttr: THREE.InstancedBufferAttribute;
+  private minionTintAttr: THREE.InstancedBufferAttribute;
+  private minionFlashAttr: THREE.InstancedBufferAttribute;
+  private minionSquashAttr: THREE.InstancedBufferAttribute;
+  private minionShadowMesh: THREE.InstancedMesh;
+  private minionIceMesh: THREE.InstancedMesh;
+  private minionIceMat: THREE.ShaderMaterial;
+  private debrisMesh: THREE.InstancedMesh;
+  private xpMesh: THREE.InstancedMesh;
+  private projMesh: THREE.InstancedMesh;
+  private glowBursts: GlowBurstSystem;
+  private slashArcs: SlashArcSystem;
+  private flipbookExplosions: FlipbookExplosionSystem;
+  private swordRibbons: SwordRibbonSystem;
+  private castSeals: CastSealSystem;
+  private beamPool: DynamicBeamPool;
+  private shockwavePool: InstancedShockwavePool;
+  private elementalField = new ElementalFieldEngine();
+  private fieldGroundMesh: THREE.Mesh;
+  private fieldGroundMat: THREE.ShaderMaterial;
+  private heroDomainSparkTimer = 0;
+
+  private minions: Minion[] = [];
+  private minionGrid = new MinionSpatialGrid(MAX_MINIONS, 3.5, -24, 34, -16, 16);
+  private debris: DebrisShard[] = [];
+  private xpGems: XpGem[] = [];
+  private projectiles: Projectile[] = [];
+  private areaEffects: ActiveAreaEffect[] = [];
+  private corpseBombs: CorpseBomb[] = [];
+  private deferredCausalPool: DeferredCausalEvent[] = Array.from({ length: MAX_DEFERRED_CAUSAL }, () => ({
+    reactionId: 'superconduct_shatter',
+    cx: 0,
+    cz: 0,
+    radius: 4,
+    affectedCells: 0,
+    damage: 0,
+    element: 'thunder',
+    arcPointCount: 0,
+    arcPoints: Array.from({ length: 6 }, () => ({ x: 0, z: 0 })),
+  }));
+  private deferredCausalHead = 0;
+  private deferredCausalCount = 0;
+  private telegraphs: BossTelegraph[] = [];
+  private fieldEvents: ActiveFieldEvent[] = [];
+  private towers: ActiveTower[] = [];
+  private towerLinks: TowerLaserLink[] = [];
+  private triTowerArrays: TriTowerArrayInstance[] = [];
+  private pops: FloatingPop[] = [];
+  private dashGhosts: { mesh: THREE.Mesh; life: number }[] = [];
+
+  private dummy = new THREE.Object3D();
+  private projVec = new THREE.Vector3();
+
+  // Hero & Sanctuary State
+  private heroX = -11.5;
+  private heroZ = 0;
+  private heroVx = 0;
+  private heroVz = 0;
+  private heroFacingX = 1;
+  private heroHp = 100;
+  private heroMaxHp = 100;
+  private gateHp = 100;
+  private gateMaxHp = 100;
+  private gateFlash = 0;
+  private heroInvuln = 0;
+  private dashTimer = 0;
+  private dashCooldown = 0;
+  private dashDirX = 1;
+  private dashDirZ = 0;
+  private dashStartX = 0;
+  private dashStartZ = 0;
+  private dashGhostAccum = 0;
+  private dashElement: ElementType | null = null;
+  private perfectDashBuffLeft = 0;
+  private perfectDashTriggeredThisDash = false;
+  private inDomainBuff = false;
+
+  // Progression, Stage & Wave State
+  private currentStageId = STAGE_CATALOG[0].id;
+  private endlessMode = false;
+  private onTitleScreen = false;
+  private level = 1;
+  private xp = 0;
+  private xpNext = XP_TABLE[0];
+  private kills = 0;
+  private wave = 1;
+  private waveTimer = 0;
+  private spawnAccum = 0;
+  private burstTimer = 10.0;
+  private boss: BossState | null = null;
+  private bossSpawnedForWave = 0;
+  private waveEliteSpawned = 0;
+  private waveQiNodeSpawned = 0;
+  private globalDamageMult = 1.0;
+
+  // Ultimate Charge, Branch Evolution, Fusions & Cursed Oaths
+  private ultimateCharge = 0;
+  private ultimateActiveLeft = 0;
+  private pendingBranchQueue: CoreSlotKey[] = [];
+  private activeFusions = new Set<FusionRecipeId>();
+  private synergyCounts: Partial<Record<CausalSynergyId, number>> = {};
+  private triTowerActivated = false;
+  private shieldBreakMult = 1.0;
+  private towerSealed = false;
+  private activeOaths: CursedOathId[] = [];
+  private oathTags: string[] = [];
+  private oathRadiusMult = 1.0;
+  private oathCdMult = 1.0;
+  private oathLastStand = false;
+  // Lv.4 Causal Imprints & 4-Tier Heavenly Phenomenon runtime timers
+  private lv4SwordCdRefundAt = -10;
+  private lv4LightningVolleyCd = 0;
+  private lv4VortexBurnCounter = 0;
+  private causalTierReached: CausalTierLevel = 0;
+  private omniscientElementLeft = 0;
+  private omniscientElement: ElementType | null = null;
+  private fusionSuperconductTimer = 0;
+  private bossGateShieldGrace = 0;
+
+  // Equipped Spells & Towers
+  private spellSlots: EquippedSpellSlot[] = [];
+  private customSpell: SpellSpec | null = null;
+  private freeForgesLeft = 1;
+  private orbitSwordCount = 4;
+  private orbitAngle = 0;
+  private orbitHitCooldown = new Map<number, number>();
+  private towerCharges = 2;
+  private selectedTowerKind: TowerKind = 'thunder_pagoda';
+  private unlockedTowers: TowerKind[] = ['thunder_pagoda'];
+  private pickedUpgradeIds: string[] = [];
+  private freeRerollsLeft = 2;
+
+  // Causal Combo, Synergies & Build Mastery State
+  private causalCombo = 0;
+  private causalDecayTimer = 0;
+  private totalCausalCount = 0;
+  private causalFeed: CausalFeedEntry[] = [];
+  private causalFeedSeq = 0;
+  private lastCausalPopAt = new Map<CausalSynergyId, number>();
+  private lastCausalById = new Map<CausalSynergyId, number>();
+  private lastCausalGlobalAt = -10;
+  private lastEnlightenmentAt = -10;
+  private orbitFireTimer = 0;
+  private orbitFireMastery = false;
+  private orbitFireVisualLit = false;
+  private causalCdRefundSec = 0;
+  private domainEchoMastery = false;
+  private triTowerMastery = false;
+  private swordFrostResonance = false;
+  private maxCorpseDepth = 3;
+  private reactionDamageMult = 1.0;
+  private realmCdMult = 1.0;
+  private towerDurationMult = 1.0;
+  private towerAssistCooldown = 0;
+  private appliedMetaBonuses: AllMetaBonuses = { ...computeAllMetaBonuses() };
+  private gateShieldBlocksLeft = 0;
+  private autoPilotEnabled = false;
+  private readonly autoMoveScratch: AutoMoveOutput = {
+    dx: 0,
+    dz: 0,
+    shouldDash: false,
+    active: false,
+    intent: 'manual',
+  };
+  private unsubMemoryWarning: (() => void) | null = null;
+  private runStartElapsed = 0;
+  private bossSpawnElapsed = 0;
+  private bossKillsThisRun = 0;
+  private maxCausalComboThisRun = 0;
+  private qualityPreset: QualityPreset = 'high';
+
+  // Controls
+  private keys = new Set<string>();
+  private joystick = {
+    active: false,
+    pointerId: -1,
+    originX: 0,
+    originY: 0,
+    currX: 0,
+    currY: 0,
+    dx: 0,
+    dz: 0,
+  };
+
+  // Loop & Juice
+  private rafId = 0;
+  private lastTs = 0;
+  private elapsed = 0;
+  private paused = false;
+  private ended = false;
+  private speed2x = false;
+  private hitStopTimer = 0;
+  private shakeTimer = 0;
+  private shakeMag = 0;
+  private hudSyncTimer = 0;
+  private perfSampleTimer = 0;
+  private perfFrameCount = 0;
+  private perfFrameMsAccum = 0;
+  private frameMsRing = new Float32Array(60);
+  private frameMsRingIdx = 0;
+  private frameMsRingFilled = 0;
+  private frameMsSorted = new Float32Array(60);
+  private perfStats = { fps: 60, frameMs: 16.6, p99FrameMs: 16.6, drawCalls: 0, triangles: 0, activeFieldCells: 0 };
+  private dpr = 1;
+  private viewW = 1280;
+  private viewH = 720;
+
+  constructor(
+    glCanvas: HTMLCanvasElement,
+    hudCanvas: HTMLCanvasElement,
+    events: EngineEvents,
+    autoStart = false
+  ) {
+    this.hudCanvas = hudCanvas;
+    const hctx = hudCanvas.getContext('2d');
+    if (!hctx) throw new Error('2D HUD canvas context unavailable');
+    this.hudCtx = hctx;
+    this.events = events;
+
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: glCanvas,
+      antialias: true,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.info.autoReset = false;
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(35, 16 / 9, 0.5, 180);
+    this.camera.position.copy(this.baseCamPos);
+    this.camera.lookAt(this.camLookAt);
+
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(Math.max(1, Math.floor(1280 * 0.5)), Math.max(1, Math.floor(720 * 0.5))),
+      0.36,
+      0.34,
+      0.85
+    );
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(new OutputPass());
+
+    this.diorama = buildXianxiaDiorama(this.scene);
+    this.heroVisual = createHeroVisual();
+    this.heroVisual.root.position.set(this.heroX, 0, this.heroZ);
+    this.scene.add(this.heroVisual.root);
+
+    // Single-Drawcall 600-Minion HD-2D Illustrated Billboard Sprite Swarm (2x2 atlas)
+    const minionQuadGeo = new THREE.PlaneGeometry(1, 1);
+    minionQuadGeo.translate(0, 0.5, 0);
+    this.minionUvOffsets = new Float32Array(MAX_MINIONS * 2);
+    this.minionTints = new Float32Array(MAX_MINIONS * 3);
+    this.minionFlashes = new Float32Array(MAX_MINIONS);
+    this.minionSquashes = new Float32Array(MAX_MINIONS * 2);
+    this.minionUvAttr = new THREE.InstancedBufferAttribute(this.minionUvOffsets, 2);
+    this.minionUvAttr.setUsage(THREE.DynamicDrawUsage);
+    this.minionTintAttr = new THREE.InstancedBufferAttribute(this.minionTints, 3);
+    this.minionTintAttr.setUsage(THREE.DynamicDrawUsage);
+    this.minionFlashAttr = new THREE.InstancedBufferAttribute(this.minionFlashes, 1);
+    this.minionFlashAttr.setUsage(THREE.DynamicDrawUsage);
+    this.minionSquashAttr = new THREE.InstancedBufferAttribute(this.minionSquashes, 2);
+    this.minionSquashAttr.setUsage(THREE.DynamicDrawUsage);
+    minionQuadGeo.setAttribute('aUvOffset', this.minionUvAttr);
+    minionQuadGeo.setAttribute('aTint', this.minionTintAttr);
+    minionQuadGeo.setAttribute('aFlash', this.minionFlashAttr);
+    minionQuadGeo.setAttribute('aSquash', this.minionSquashAttr);
+
+    const minionAtlasTex = loadSpriteTexture('./assets/sprites/minions_atlas.png');
+    const minionSpriteMat = createMinionSpriteInstancedMaterial(minionAtlasTex);
+    this.minionSpriteMesh = new THREE.InstancedMesh(minionQuadGeo, minionSpriteMat, MAX_MINIONS);
+    this.minionSpriteMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.minionSpriteMesh.frustumCulled = false;
+    this.scene.add(this.minionSpriteMesh);
+
+    const shadowGeo = new THREE.CircleGeometry(0.52, 10);
+    shadowGeo.rotateX(-Math.PI / 2);
+    const shadowMat = new THREE.MeshBasicMaterial({
+      color: 0x050b0e,
+      transparent: true,
+      opacity: 0.46,
+      depthWrite: false,
+    });
+    this.minionShadowMesh = new THREE.InstancedMesh(shadowGeo, shadowMat, MAX_MINIONS);
+    this.minionShadowMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.scene.add(this.minionShadowMesh);
+
+    // Crystalline Hexagonal Fresnel Ice Cages for Frozen Minions
+    const iceBoxGeo = new THREE.OctahedronGeometry(0.86, 1);
+    this.minionIceMat = createFresnelShieldShaderMaterial(0x7ef9ff);
+    this.minionIceMat.uniforms.uOpacity.value = 0.78;
+    this.minionIceMesh = new THREE.InstancedMesh(iceBoxGeo, this.minionIceMat, MAX_MINIONS);
+    this.minionIceMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.scene.add(this.minionIceMesh);
+
+    const debrisGeo = new THREE.TetrahedronGeometry(0.24, 0);
+    const debrisMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    this.debrisMesh = new THREE.InstancedMesh(debrisGeo, debrisMat, MAX_DEBRIS);
+    this.debrisMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.scene.add(this.debrisMesh);
+
+    const xpGeo = new THREE.OctahedronGeometry(0.24, 0);
+    const xpMat = new THREE.MeshBasicMaterial({ color: 0x5ce1e6 });
+    this.xpMesh = new THREE.InstancedMesh(xpGeo, xpMat, MAX_XP);
+    this.xpMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.scene.add(this.xpMesh);
+
+    const projGeo = createFlyingSwordGeometry();
+    const projMat = new THREE.MeshBasicMaterial({ color: 0xffffff, vertexColors: true });
+    this.projMesh = new THREE.InstancedMesh(projGeo, projMat, MAX_PROJECTILES);
+    this.projMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.scene.add(this.projMesh);
+
+    this.glowBursts = new GlowBurstSystem(this.dpr);
+    this.scene.add(this.glowBursts.points);
+    this.slashArcs = new SlashArcSystem();
+    this.scene.add(this.slashArcs.group);
+    this.flipbookExplosions = new FlipbookExplosionSystem();
+    this.scene.add(this.flipbookExplosions.group);
+    this.swordRibbons = new SwordRibbonSystem();
+    this.scene.add(this.swordRibbons.mesh);
+    this.castSeals = new CastSealSystem(12);
+    this.scene.add(this.castSeals.group);
+    this.beamPool = new DynamicBeamPool();
+    this.scene.add(this.beamPool.mesh);
+    this.shockwavePool = new InstancedShockwavePool();
+    this.scene.add(this.shockwavePool.mesh);
+
+    // Single-DrawCall 288-cell GPU Five-Element Spirit Field Ground Overlay (replaces all frost_patch meshes!)
+    this.fieldGroundMat = createElementalFieldGroundShaderMaterial(
+      this.elementalField.texture,
+      getCachedFrostIceTexture()
+    );
+    const fieldGeo = new THREE.PlaneGeometry(FIELD_WIDTH, FIELD_DEPTH);
+    this.fieldGroundMesh = new THREE.Mesh(fieldGeo, this.fieldGroundMat);
+    this.fieldGroundMesh.rotation.x = -Math.PI / 2;
+    this.fieldGroundMesh.position.set(FIELD_CENTER_X, 0.068, FIELD_CENTER_Z);
+    this.fieldGroundMesh.renderOrder = 3;
+    this.scene.add(this.fieldGroundMesh);
+
+    this.initPools();
+    const savedQuality = platform.getStorage<string>('wanfa_quality_preset', 'high');
+    this.qualityPreset = savedQuality === 'eco' || savedQuality === 'medium' ? savedQuality : 'high';
+    this.applyQualitySettings(false);
+    this.resize();
+    this.bindInputs();
+    this.unsubMemoryWarning = platform.onMemoryWarning(() => {
+      if (this.qualityPreset !== 'eco') {
+        this.setQualityPreset('eco');
+        this.events.onToast('📱 检测到内存偏紧，已自动切至「省电画质」保障流畅运行！');
+      }
+    });
+
+    if (autoStart) {
+      this.startStage(this.currentStageId);
+    } else {
+      this.onTitleScreen = true;
+      this.paused = true;
+      this.ended = false;
+      this.orbitSwordCount = 2;
+      this.syncOrbitSwords();
+      this.spellSlots = [
+        this.makeSlot('sword', this.cloneSpec(BUILTIN_SPELLS.sword), 0.15, true),
+        this.makeSlot('ice', this.cloneSpec(BUILTIN_SPELLS.ice), 0.85, false),
+        this.makeSlot('lightning', this.cloneSpec(BUILTIN_SPELLS.lightning), 1.6, false),
+        this.makeSlot('vortex', this.cloneSpec(BUILTIN_SPELLS.vortex), 2.4, false),
+      ];
+      this.pushHud();
+    }
+
+    this.lastTs = performance.now();
+    this.rafId = requestAnimationFrame(this.loop);
+  }
+
+  private initPools(): void {
+    this.minions = Array.from({ length: MAX_MINIONS }, () => ({
+      alive: false,
+      archetypeId: 'crimson_imp',
+      isElite: false,
+      x: 0,
+      y: 0,
+      z: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      hp: 0,
+      maxHp: 1,
+      speed: 2,
+      scale: 0.6,
+      xpValue: 2,
+      gateDamage: 3,
+      element: 'fire',
+      hitFlash: 0,
+      freezeTimer: 0,
+      burnTimer: 0,
+      shockTimer: 0,
+      poisonTimer: 0,
+      conductiveTimer: 0,
+      fragileTimer: 0,
+      squash: 1,
+      spinVel: 0,
+      rotY: 0,
+      rotX: 0,
+      dying: false,
+      dieTimer: 0,
+      uvOffsetX: 0,
+      uvOffsetY: 0.5,
+      color: new THREE.Color(0xb91c1c),
+      hornColor: new THREE.Color(0xffa94d),
+    }));
+
+    this.debris = Array.from({ length: MAX_DEBRIS }, () => ({
+      alive: false,
+      x: 0,
+      y: 0,
+      z: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      rx: 0,
+      ry: 0,
+      vrx: 0,
+      vry: 0,
+      scale: 1,
+      life: 0,
+      maxLife: 0.6,
+      color: new THREE.Color(0xffffff),
+    }));
+
+    this.xpGems = Array.from({ length: MAX_XP }, () => ({
+      alive: false,
+      x: 0,
+      y: 0,
+      z: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      value: 2,
+      life: 0,
+      magnetized: false,
+    }));
+
+    this.projectiles = Array.from({ length: MAX_PROJECTILES }, () => ({
+      alive: false,
+      x: 0,
+      y: 1.0,
+      z: 0,
+      vx: 0,
+      vz: 0,
+      speed: 30,
+      damage: 20,
+      element: 'metal',
+      pierceLeft: 2,
+      life: 0,
+      age: 0,
+      scale: 1,
+      color: new THREE.Color(0xffdf6b),
+      hitSet: new Set<number>(),
+      trajectory: 'straight',
+      returning: false,
+      triggers: [],
+      isChild: false,
+      isMega: false,
+      fireInfused: false,
+      frostInfused: false,
+      steamBurstDone: false,
+      ribbonId: -1,
+    }));
+  }
+
+  public getCurrentStageId(): string {
+    return this.currentStageId;
+  }
+
+  public startStage(stageId: string): void {
+    this.currentStageId = getStageSpec(stageId).id;
+    this.endlessMode = false;
+    this.onTitleScreen = false;
+    this.startNewRun();
+  }
+
+  public continueEndless(): void {
+    if (!this.ended) return;
+    this.endlessMode = true;
+    this.ended = false;
+    this.paused = false;
+    this.wave += 1;
+    this.waveTimer = 0;
+    this.waveEliteSpawned = 0;
+    this.waveQiNodeSpawned = 0;
+    this.heroHp = Math.min(this.heroMaxHp, this.heroHp + Math.round(this.heroMaxHp * 0.35));
+    this.gateHp = Math.min(this.gateMaxHp, this.gateHp + Math.round(this.gateMaxHp * 0.35));
+    sfx.playBreakthrough();
+    this.addPop(this.heroX, 3.6, this.heroZ, '🔥 无尽试炼开启 · 妖潮倍增!', '#fb923c', 1.32, 'synergy');
+    this.events.onToast('🔥 无尽试炼已开启！全图大妖轮番登场，挑战极限波次！');
+    this.pushHud();
+  }
+
+  public startNewRun(): void {
+    this.onTitleScreen = false;
+    this.endlessMode = false;
+    this.clearDynamicMeshes();
+    this.minions.forEach((m) => (m.alive = false));
+    this.debris.forEach((d) => (d.alive = false));
+    this.xpGems.forEach((g) => (g.alive = false));
+    this.projectiles.forEach((p) => {
+      p.alive = false;
+      p.ribbonId = -1;
+    });
+    this.corpseBombs = [];
+    this.pops = [];
+    this.orbitHitCooldown.clear();
+
+    const mb = { ...computeAllMetaBonuses() };
+    this.appliedMetaBonuses = mb;
+    this.gateShieldBlocksLeft = mb.gateShieldBlocks;
+    this.bossGateShieldGrace = 0;
+    this.runStartElapsed = this.elapsed;
+    this.bossSpawnElapsed = this.elapsed;
+    autoPilot.reset();
+    platform.setKeepScreenOn(true);
+
+    this.heroX = -11.5;
+    this.heroZ = 0;
+    this.heroVx = 0;
+    this.heroVz = 0;
+    this.heroMaxHp = 100 + mb.bonusMaxHp;
+    this.heroHp = this.heroMaxHp;
+    this.gateMaxHp = 100 + mb.bonusMaxHp;
+    this.gateHp = this.gateMaxHp;
+    this.gateFlash = 0;
+    this.heroInvuln = 0;
+    this.dashTimer = 0;
+    this.dashCooldown = 0;
+    this.dashElement = null;
+    this.perfectDashBuffLeft = 0;
+    this.perfectDashTriggeredThisDash = false;
+    this.inDomainBuff = false;
+
+    this.level = 1;
+    this.xp = 0;
+    this.xpNext = XP_TABLE[0];
+    this.kills = 0;
+    this.bossKillsThisRun = 0;
+    this.maxCausalComboThisRun = 0;
+    this.wave = 1;
+    this.waveTimer = 0;
+    this.spawnAccum = 0;
+    this.burstTimer = 11.0;
+    this.bossSpawnedForWave = 0;
+    this.waveEliteSpawned = 0;
+    this.waveQiNodeSpawned = 0;
+    this.globalDamageMult = mb.damageMult;
+
+    this.ultimateCharge = Math.min(100, Math.max(0, mb.startingUltCharge));
+    this.ultimateActiveLeft = 0;
+    this.pendingBranchQueue = [];
+    this.activeFusions.clear();
+    this.synergyCounts = {};
+    this.triTowerActivated = false;
+    this.shieldBreakMult = 1.0;
+    this.lv4SwordCdRefundAt = -10;
+    this.lv4LightningVolleyCd = 0;
+    this.lv4VortexBurnCounter = 0;
+    this.causalTierReached = 0;
+    this.omniscientElementLeft = 0;
+    this.omniscientElement = null;
+    this.fusionSuperconductTimer = 0;
+    this.towerSealed = false;
+    this.activeOaths = [];
+    this.oathTags = [];
+    this.oathRadiusMult = 1.0;
+    this.oathCdMult = 1.0;
+    this.oathLastStand = false;
+
+    // Humble mortal opening: 2 orbiting swords, 0 base towers (+Sect Talent), Zero-to-Hero unseal!
+    this.orbitSwordCount = 2;
+    this.syncOrbitSwords();
+    this.towerCharges = mb.bonusTowerCharges;
+    this.towerDurationMult = mb.towerDurationMult;
+    this.selectedTowerKind = 'thunder_pagoda';
+    this.unlockedTowers = mb.bonusTowerCharges > 0 ? ['thunder_pagoda'] : [];
+    this.pickedUpgradeIds = [];
+    this.freeRerollsLeft = 2 + mb.bonusFreeRerolls;
+    this.freeForgesLeft = 1 + mb.bonusFreeForges;
+
+    this.causalCombo = 0;
+    this.causalDecayTimer = 0;
+    this.totalCausalCount = 0;
+    this.causalFeed = [];
+    this.lastCausalPopAt.clear();
+    this.lastCausalById.clear();
+    this.lastCausalGlobalAt = -10;
+    this.lastEnlightenmentAt = -10;
+    this.orbitFireTimer = 0;
+    this.orbitFireMastery = false;
+    this.orbitFireVisualLit = false;
+    this.syncOrbitSwordFireTint(false);
+    this.causalCdRefundSec = 0;
+    this.domainEchoMastery = false;
+    this.triTowerMastery = false;
+    this.swordFrostResonance = false;
+    this.maxCorpseDepth = 3;
+    this.reactionDamageMult = mb.reactionDamageMult;
+    this.realmCdMult = mb.cooldownMult;
+    this.towerAssistCooldown = 0;
+    this.deferredCausalHead = 0;
+    this.deferredCausalCount = 0;
+    this.elementalField.clear();
+
+    compendium.recordSpellUnlock('sword');
+    if (mb.startWithLightning) {
+      compendium.recordSpellUnlock('lightning');
+    }
+
+    // Mortal opening: slot 1 unlocked (+ lightning if Rune '先手天雷' equipped); pinned Codex spell auto-equips!
+    this.spellSlots = [
+      this.makeSlot('sword', this.cloneSpec(BUILTIN_SPELLS.sword), 0.15, true),
+      this.makeSlot('ice', this.cloneSpec(BUILTIN_SPELLS.ice), 0.85, false),
+      this.makeSlot('lightning', this.cloneSpec(BUILTIN_SPELLS.lightning), 1.6, Boolean(mb.startWithLightning)),
+      this.makeSlot('vortex', this.cloneSpec(BUILTIN_SPELLS.vortex), 2.4, false),
+    ];
+    if (!this.customSpell && mb.pinnedSpell) {
+      this.customSpell = this.cloneSpec(mb.pinnedSpell);
+    }
+    if (this.customSpell) {
+      this.spellSlots.push(this.makeSlot('custom', this.cloneSpec(this.customSpell), 0.4, true));
+    }
+
+    this.paused = false;
+    this.ended = false;
+
+    analytics.track('stage_start', {
+      stage_id: this.currentStageId,
+      auto_pilot: this.autoPilotEnabled,
+    });
+
+    // Sparse Wave 1 opening: 20 scattered early demons for crisp weak->godlike growth!
+    for (let i = 0; i < 20; i++) {
+      this.spawnMinion(6 + Math.random() * 22, (Math.random() - 0.5) * 20);
+    }
+    this.rebuildMinionGrid();
+
+    if (mb.startWithLightning) {
+      this.addPop(this.heroX, 3.6, this.heroZ, '⚡ 先手天雷道纹生效 · 雷链已解封!', '#60a5fa', 1.22, 'synergy');
+    } else if (mb.gateShieldBlocks > 0) {
+      this.addPop(this.heroX, 3.6, this.heroZ, `🛡️ 护山玄盾就绪（免疫×${mb.gateShieldBlocks}）`, '#34d399', 1.16, 'synergy');
+    }
+
+    this.pushHud();
+  }
+
+  private cloneSpec(spec: SpellSpec): SpellSpec {
+    return {
+      ...spec,
+      modifiers: [...spec.modifiers],
+      triggers: [...spec.triggers],
+      radar: spec.radar ? { ...spec.radar } : undefined,
+      logicSummary: spec.logicSummary ? { ...spec.logicSummary } : undefined,
+    };
+  }
+
+  private makeSlot(
+    slotKey: string,
+    spec: SpellSpec,
+    initialCd: number,
+    unlocked = true
+  ): EquippedSpellSlot {
+    const maxCd = computeScaledCooldown(spec, 1, false, this.realmCdMult * this.oathCdMult);
+    return { slotKey, spec, level: 1, cooldownLeft: initialCd, maxCooldown: maxCd, unlocked };
+  }
+
+  private clearDynamicMeshes(): void {
+    if (this.boss) {
+      this.scene.remove(this.boss.visual.root);
+      if (this.boss.fresnelShieldMat) this.boss.fresnelShieldMat.dispose();
+      this.boss = null;
+    }
+    for (const ae of this.areaEffects) {
+      this.scene.remove(ae.mesh);
+      disposeVfxObject(ae.mesh);
+      if (ae.dragonRibbon) {
+        this.scene.remove(ae.dragonRibbon.mesh);
+        ae.dragonRibbon.dispose();
+      }
+    }
+    this.areaEffects = [];
+    this.deferredCausalHead = 0;
+    this.deferredCausalCount = 0;
+    for (const tg of this.telegraphs) {
+      this.scene.remove(tg.outerRing);
+      this.scene.remove(tg.fillDisc);
+      disposeVfxObject(tg.outerRing);
+      disposeVfxObject(tg.fillDisc);
+    }
+    this.telegraphs = [];
+    for (const fe of this.fieldEvents) {
+      this.scene.remove(fe.mesh);
+      disposeVfxObject(fe.mesh);
+    }
+    this.fieldEvents = [];
+    for (const tw of this.towers) this.scene.remove(tw.visual.root);
+    this.towers = [];
+    this.clearTowerLinks();
+    for (const dg of this.dashGhosts) {
+      this.scene.remove(dg.mesh);
+      disposeVfxObject(dg.mesh);
+    }
+    this.dashGhosts = [];
+    this.glowBursts.clear();
+    this.slashArcs.clear();
+    this.flipbookExplosions.clear();
+    this.swordRibbons.clear();
+    this.castSeals.clear();
+    this.beamPool.clear();
+    this.shockwavePool.clear();
+    this.elementalField.clear();
+  }
+
+  private clearTowerLinks(): void {
+    for (const lnk of this.towerLinks) {
+      this.scene.remove(lnk.visual.group);
+      disposeVfxObject(lnk.visual.group);
+    }
+    this.towerLinks = [];
+    for (const arr of this.triTowerArrays) {
+      this.scene.remove(arr.visual.group);
+      disposeVfxObject(arr.visual.group);
+    }
+    this.triTowerArrays = [];
+  }
+
+  /**
+   * SYNERGY #4 & #6: Rebuild 3D Glowing Laser Barrier Links (2+ Towers) AND Tri-Tower Immortal-Slaying Arrays (3+ closed loop)!
+   */
+  private rebuildTowerLinks(): void {
+    const hadTriArray = this.triTowerArrays.length > 0;
+    this.clearTowerLinks();
+    const linkedPairs = new Set<string>();
+
+    for (let i = 0; i < this.towers.length; i++) {
+      for (let j = i + 1; j < this.towers.length; j++) {
+        const a = this.towers[i];
+        const b = this.towers[j];
+        const dist = Math.hypot(b.x - a.x, b.z - a.z);
+        if (dist > 19.5) continue;
+
+        linkedPairs.add(`${i}_${j}`);
+        const visual = buildTowerLaserFence(a.x, a.z, b.x, b.z, 0xe879f9);
+        this.scene.add(visual.group);
+        this.towerLinks.push({ aIdx: i, bIdx: j, visual, tickTimer: 0 });
+        this.glowBursts.emitBurst((a.x + b.x) * 0.5, 1.5, (a.z + b.z) * 0.5, 0xe879f9, 10, {
+          speedMin: 3,
+          speedMax: 10,
+          sizeMin: 0.8,
+          sizeMax: 1.4,
+        });
+      }
+    }
+
+    // Detect closed 3-tower triangles for 三塔诛仙大阵!
+    for (let i = 0; i < this.towers.length && this.triTowerArrays.length < 2; i++) {
+      for (let j = i + 1; j < this.towers.length && this.triTowerArrays.length < 2; j++) {
+        if (!linkedPairs.has(`${i}_${j}`)) continue;
+        for (let k = j + 1; k < this.towers.length && this.triTowerArrays.length < 2; k++) {
+          if (!linkedPairs.has(`${i}_${k}`) || !linkedPairs.has(`${j}_${k}`)) continue;
+          const a = this.towers[i];
+          const b = this.towers[j];
+          const c = this.towers[k];
+          const visual = buildTriTowerArrayMesh(a.x, a.z, b.x, b.z, c.x, c.z);
+          this.scene.add(visual.group);
+          this.triTowerArrays.push({ aIdx: i, bIdx: j, cIdx: k, visual, tickTimer: 0, sparkTimer: 0 });
+        }
+      }
+    }
+
+    if (this.triTowerArrays.length > 0 && !hadTriArray) {
+      this.triTowerActivated = true;
+      const first = this.triTowerArrays[0];
+      this.flipbookExplosions.spawnExplosion(first.visual.centerX, 1.8, first.visual.centerZ, 7.2, 0xe879f9, 0.5);
+      this.spawnShockwave(first.visual.centerX, first.visual.centerZ, first.visual.radius, 0xfde047);
+      this.recordCausalTrigger(
+        'tri_tower_array',
+        '三塔诛仙大阵',
+        '🔺⛩️',
+        '#eab308',
+        first.visual.centerX,
+        first.visual.centerZ,
+        true
+      );
+      sfx.playBreakthrough();
+    } else if (this.towerLinks.length > 0) {
+      this.addPop(
+        this.heroX,
+        3.8,
+        this.heroZ,
+        `⚡ 多塔共鸣 · ${this.towerLinks.length}条激光光栅!`,
+        '#e879f9',
+        1.2,
+        'synergy'
+      );
+    }
+  }
+
+  // ==================== PUBLIC CONTROLS ====================
+
+  public setPaused(p: boolean): void {
+    this.paused = p;
+  }
+
+  public setSpeed2x(enabled: boolean): void {
+    this.speed2x = enabled;
+    this.pushHud();
+  }
+
+  public getQualityPreset(): QualityPreset {
+    return this.qualityPreset;
+  }
+
+  public setQualityPreset(preset: QualityPreset): void {
+    if (this.qualityPreset === preset) return;
+    this.qualityPreset = preset;
+    platform.setStorage('wanfa_quality_preset', preset);
+    this.applyQualitySettings(true);
+    this.resize();
+    this.pushHud();
+  }
+
+  private applyQualitySettings(refreshMaterials: boolean): void {
+    const isEco = this.qualityPreset === 'eco';
+    this.renderer.shadowMap.enabled = !isEco;
+    this.renderer.shadowMap.needsUpdate = true;
+
+    this.scene.traverse((obj) => {
+      if (obj instanceof THREE.DirectionalLight) {
+        obj.castShadow = !isEco;
+      } else if (obj instanceof THREE.Points && obj !== this.glowBursts.points) {
+        obj.visible = !isEco;
+      } else if (refreshMaterials && obj instanceof THREE.Mesh) {
+        const mat = obj.material;
+        if (Array.isArray(mat)) {
+          for (const m of mat) m.needsUpdate = true;
+        } else if (mat) {
+          mat.needsUpdate = true;
+        }
+      }
+    });
+  }
+
+  /** Immediately applies Sect Talent / Rune / Codex upgrades purchased mid-run (0-GC cached snapshot)! */
+  public applyLiveSectBonuses(): void {
+    const next = { ...computeAllMetaBonuses() };
+    const prev = this.appliedMetaBonuses;
+
+    const hpDelta = next.bonusMaxHp - prev.bonusMaxHp;
+    if (hpDelta > 0) {
+      this.heroMaxHp += hpDelta;
+      this.heroHp = Math.min(this.heroMaxHp, this.heroHp + hpDelta);
+      this.gateMaxHp += hpDelta;
+      this.gateHp = Math.min(this.gateMaxHp, this.gateHp + hpDelta);
+    }
+
+    if (next.damageMult !== prev.damageMult) {
+      this.globalDamageMult *= next.damageMult / Math.max(0.01, prev.damageMult);
+    }
+    if (next.cooldownMult !== prev.cooldownMult) {
+      this.realmCdMult *= next.cooldownMult / Math.max(0.01, prev.cooldownMult);
+      this.recomputeAllSlotCooldowns();
+    }
+    if (next.reactionDamageMult !== prev.reactionDamageMult) {
+      this.reactionDamageMult *= next.reactionDamageMult / Math.max(0.01, prev.reactionDamageMult);
+    }
+    this.towerDurationMult = next.towerDurationMult;
+    if (next.bonusTowerCharges > prev.bonusTowerCharges && !this.towerSealed) {
+      this.towerCharges += next.bonusTowerCharges - prev.bonusTowerCharges;
+      if (!this.unlockedTowers.includes('thunder_pagoda')) {
+        this.unlockedTowers.push('thunder_pagoda');
+      }
+    }
+    if (next.bonusFreeForges > prev.bonusFreeForges) {
+      this.freeForgesLeft += next.bonusFreeForges - prev.bonusFreeForges;
+    }
+    if (next.bonusFreeRerolls > prev.bonusFreeRerolls) {
+      this.freeRerollsLeft += next.bonusFreeRerolls - prev.bonusFreeRerolls;
+    }
+    if (next.gateShieldBlocks > prev.gateShieldBlocks) {
+      this.gateShieldBlocksLeft += next.gateShieldBlocks - prev.gateShieldBlocks;
+    }
+
+    this.appliedMetaBonuses = next;
+    this.pushHud();
+  }
+
+  private recomputeAllSlotCooldowns(): void {
+    for (const slot of this.spellSlots) {
+      slot.maxCooldown = computeScaledCooldown(
+        slot.spec,
+        slot.level,
+        this.inDomainBuff,
+        this.realmCdMult * this.oathCdMult,
+        slot.branch,
+        slot.ascendStacks ?? 0
+      );
+      slot.cooldownLeft = Math.min(slot.cooldownLeft, slot.maxCooldown);
+    }
+  }
+
+  public getFreeForgesLeft(): number {
+    return this.freeForgesLeft;
+  }
+
+  public consumeFreeForge(): void {
+    if (this.freeForgesLeft > 0) this.freeForgesLeft -= 1;
+  }
+
+  public getLevel(): number {
+    return this.level;
+  }
+
+  public getRealmName(): string {
+    return REALM_NAMES[Math.min(REALM_NAMES.length - 1, this.level - 1)];
+  }
+
+  public getActiveBoss(): BossState | null {
+    return this.boss && this.boss.alive ? this.boss : null;
+  }
+
+  public equipCustomSpell(spell: SpellSpec, preserveLevel = true): void {
+    const existingIdx = this.spellSlots.findIndex((s) => s.slotKey === 'custom');
+    const prevSlot = existingIdx >= 0 ? this.spellSlots[existingIdx] : null;
+    const keptLevel = preserveLevel && prevSlot ? Math.max(1, prevSlot.level) : 1;
+    const keptAscend = preserveLevel && prevSlot ? prevSlot.ascendStacks ?? 0 : 0;
+
+    this.customSpell = this.cloneSpec(spell);
+    const newSlot = this.makeSlot('custom', this.cloneSpec(spell), 0, true);
+    newSlot.level = keptLevel;
+    newSlot.ascendStacks = keptAscend;
+    newSlot.maxCooldown = computeScaledCooldown(
+      newSlot.spec,
+      newSlot.level,
+      this.inDomainBuff,
+      this.realmCdMult * this.oathCdMult,
+      newSlot.branch,
+      keptAscend
+    );
+    if (existingIdx >= 0) {
+      this.spellSlots[existingIdx] = newSlot;
+    } else {
+      this.spellSlots.push(newSlot);
+    }
+    if (spell.triggers.includes('on_dash_cast') && !this.dashElement) {
+      this.dashElement = spell.primary;
+    }
+    analytics.track('ai_forge_equip', {
+      spell_id: spell.id,
+      spell_rank: spell.rank ?? '天阶神通',
+      action: prevSlot ? 'replace' : 'equip',
+    });
+    if (!this.ended && !this.onTitleScreen) {
+      this.castSlot(newSlot);
+    }
+    this.pushHud();
+  }
+
+  public devourCustomSpell(material: SpellSpec): SpellSpec | null {
+    const slot = this.spellSlots.find((s) => s.slotKey === 'custom' && s.unlocked);
+    if (!slot) return null;
+    const evolved = devourForgeSpell(slot.spec, material, this.level);
+    slot.spec = this.cloneSpec(evolved);
+    slot.level += 1;
+    slot.maxCooldown = computeScaledCooldown(
+      slot.spec,
+      slot.level,
+      this.inDomainBuff,
+      this.realmCdMult * this.oathCdMult,
+      slot.branch,
+      slot.ascendStacks ?? 0
+    );
+    slot.cooldownLeft = 0;
+    this.customSpell = this.cloneSpec(evolved);
+
+    sfx.playBreakthrough();
+    platform.vibrate('heavy');
+    if (!this.ended && !this.onTitleScreen) {
+      this.spawnShockwave(this.heroX, this.heroZ, 9.2, 0xfde047);
+      this.castSeals.spawnSeal(this.heroX, this.heroZ, 6.6, 0xfde047, 0.5);
+      this.glowBursts.emitRisingQi(this.heroX, this.heroZ, 4.0, 0xfde047, 26);
+      this.addPop(
+        this.heroX,
+        3.8,
+        this.heroZ,
+        `🔥 吞噬升阶 · 【${evolved.rank ?? '鸿蒙仙法'}】《${evolved.name}》${slot.level}阶!`,
+        '#fde047',
+        1.32,
+        'boss_counter'
+      );
+      this.castSlot(slot);
+    }
+    analytics.track('ai_forge_equip', {
+      spell_id: evolved.id,
+      spell_rank: evolved.rank ?? '创世大道',
+      action: 'devour',
+    });
+    this.pushHud();
+    return evolved;
+  }
+
+  public infuseSoulCoreToSlot(
+    slotKey: 'sword' | 'ice' | 'lightning' | 'vortex',
+    material: SpellSpec
+  ): SoulCoreInfusion | null {
+    const slot = this.spellSlots.find((s) => s.slotKey === slotKey && s.unlocked);
+    if (!slot) return null;
+    const core = extractSoulCore(material);
+    slot.infusedCore = core;
+
+    sfx.playBreakthrough();
+    platform.vibrate('medium');
+    if (!this.ended && !this.onTitleScreen) {
+      const hex = ELEMENT_META[core.element].colorHex;
+      this.spawnShockwave(this.heroX, this.heroZ, 7.6, hex);
+      this.castSeals.spawnSeal(this.heroX, this.heroZ, 5.2, hex, 0.44);
+      this.glowBursts.emitRisingQi(this.heroX, this.heroZ, 3.2, hex, 20);
+      this.addPop(
+        this.heroX,
+        3.6,
+        this.heroZ,
+        `💎 魂核灌注：${slot.spec.name} ← ${formatSoulCoreLabel(core)}`,
+        ELEMENT_META[core.element].cssColor,
+        1.26,
+        'synergy'
+      );
+    }
+    analytics.track('ai_forge_equip', {
+      spell_id: material.id,
+      spell_rank: core.rank,
+      action: 'soul_core',
+    });
+    this.pushHud();
+    return core;
+  }
+
+  public getEquippedCustomSpell(): { spec: SpellSpec; level: number } | null {
+    const slot = this.spellSlots.find((s) => s.slotKey === 'custom' && s.unlocked);
+    if (!slot) return null;
+    return { spec: this.cloneSpec(slot.spec), level: slot.level };
+  }
+
+  public getUnlockedCoreSlotKeys(): Array<'sword' | 'ice' | 'lightning' | 'vortex'> {
+    const coreKeys: Array<'sword' | 'ice' | 'lightning' | 'vortex'> = ['sword', 'ice', 'lightning', 'vortex'];
+    return coreKeys.filter((key) => this.spellSlots.some((s) => s.slotKey === key && s.unlocked));
+  }
+
+  public setAutoPilot(enabled: boolean): void {
+    this.autoPilotEnabled = Boolean(enabled);
+    if (!this.autoPilotEnabled) {
+      autoPilot.reset();
+    }
+    this.pushHud();
+  }
+
+  public isAutoPilotEnabled(): boolean {
+    return this.autoPilotEnabled;
+  }
+
+  public triggerManualSpell(slotKey: string): void {
+    sfx.unlock();
+    if (this.paused || this.ended) return;
+    const slot = this.spellSlots.find((s) => s.slotKey === slotKey);
+    if (slot && slot.unlocked && (slot.cooldownLeft <= 0 || slotKey === 'sword')) {
+      this.castSlot(slot);
+    }
+  }
+
+  public applyBranchEvolution(slotKey: string, branchId: SkillBranchId): void {
+    const slot = this.spellSlots.find((s) => s.slotKey === slotKey);
+    if (!slot) {
+      this.paused = false;
+      this.pushHud();
+      return;
+    }
+    slot.branch = branchId;
+    slot.maxCooldown = computeScaledCooldown(
+      slot.spec,
+      slot.level,
+      this.inDomainBuff,
+      this.realmCdMult * this.oathCdMult,
+      slot.branch,
+      slot.ascendStacks ?? 0
+    );
+    slot.cooldownLeft = Math.min(slot.cooldownLeft, slot.maxCooldown);
+    compendium.recordBranch(branchId);
+    analytics.track('branch_evolve_pick', {
+      stage_id: this.currentStageId,
+      wave: this.wave,
+      slot_key: slotKey,
+      branch_id: branchId,
+    });
+
+    const spec = getBranchSpec(branchId);
+    sfx.playBreakthrough();
+    platform.vibrate('heavy');
+    this.spawnShockwave(this.heroX, this.heroZ, 8.8, 0xfde047);
+    this.castSeals.spawnSeal(this.heroX, this.heroZ, 6.4, 0xfde047, 0.48);
+    this.glowBursts.emitRisingQi(this.heroX, this.heroZ, 3.6, 0xfde047, 22);
+    if (spec) {
+      this.addPop(this.heroX, 3.6, this.heroZ, `☯ 大道定型：${spec.icon}${spec.name}!`, spec.accent, 1.32, 'synergy');
+      this.events.onToast(`☯ ${slot.spec.name}已不可逆演化为【${spec.name}】！`);
+    }
+    this.paused = false;
+    this.pushHud();
+  }
+
+  private addUltimateChargeInternal(delta: number): void {
+    if (this.ultimateActiveLeft > 0) return;
+    const mult = this.oathLastStand ? 1.6 : 1.0;
+    const prev = this.ultimateCharge;
+    this.ultimateCharge = Math.min(100, this.ultimateCharge + delta * mult);
+    if (prev < 100 && this.ultimateCharge >= 100) {
+      this.addPop(this.heroX, 3.5, this.heroZ, '☯ 太极剑心满盈 · 按 Q 释大招!', '#fde047', 1.24, 'synergy');
+    }
+  }
+
+  /** ☯ 太极剑心大招 (Q): 0.18s impact freeze, 3x full-screen Sky Sword Rain, field blast & 6s Sword Immortal Avatar! */
+  public triggerUltimate(): void {
+    sfx.unlock();
+    if (this.paused || this.ended) return;
+    if (this.ultimateCharge < 100) {
+      this.events.onToast(`☯ 太极剑心蓄能 ${Math.floor(this.ultimateCharge)}%，斩妖/因果/踩聚灵阵眼可快速蓄满！`);
+      return;
+    }
+
+    this.ultimateCharge = 0;
+    this.ultimateActiveLeft = 6.0;
+    this.syncOrbitSwords();
+    this.heroInvuln = Math.max(this.heroInvuln, 1.8);
+    this.hitStopTimer = 0.18;
+    this.triggerShake(0.45, 0.96);
+    sfx.playUltimateRelease();
+    platform.vibrate('heavy');
+    const activeEnemies = this.minions.reduce((acc, m) => acc + (m.alive && !m.dying ? 1 : 0), 0);
+    analytics.track('ultimate_cast', {
+      stage_id: this.currentStageId,
+      wave: this.wave,
+      enemy_count: activeEnemies,
+    });
+
+    // Epic radial golden-cyan shockwaves & full-screen XP vacuum
+    this.spawnShockwave(this.heroX, this.heroZ, 12.0, 0xfde047);
+    this.spawnShockwave(this.heroX, this.heroZ, 8.2, 0x7ef9ff);
+    this.castSeals.spawnSeal(this.heroX, this.heroZ, 8.2, 0xfde047, 0.56);
+    this.slashArcs.spawnCrossSlash(this.heroX, 1.4, this.heroZ, 7.2, 0xfde047);
+    this.glowBursts.emitRisingQi(this.heroX, this.heroZ, 5.5, 0xfde047, 30);
+
+    for (let i = 0; i < MAX_XP; i++) {
+      if (this.xpGems[i].alive) this.xpGems[i].magnetized = true;
+    }
+
+    // Full-screen 3-zone Sky Sword Rain barrage
+    const ultDmg = Math.round((85 + this.level * 18) * this.getEffectiveDamageMult() * 1.4);
+    for (const [rx, rz] of [
+      [-1, -3.2],
+      [9, 2.8],
+      [19, -1.2],
+    ]) {
+      this.spawnSkySwordRainEffect({
+        x: rx,
+        z: rz,
+        radius: 6.8,
+        count: 14,
+        damage: ultDmg,
+        element: 'metal',
+        primaryHex: 0xfde047,
+        secondaryHex: 0x7ef9ff,
+        triggers: ['on_kill_explode'],
+      });
+    }
+
+    // Force-detonate up to 3 active pockets of the 288-cell Elemental Spirit Field!
+    for (const [fx, fz] of [
+      [0, 0],
+      [10, -4],
+      [16, 4],
+    ]) {
+      const rx = this.elementalField.tryTriggerFieldReaction(fx, fz, 'void', 7.2);
+      if (rx) {
+        this.enqueueDeferredCausal(rx, ultDmg, 'void');
+      }
+    }
+
+    this.addPop(this.heroX, 3.8, this.heroZ, '☯ 太极剑心 · 剑仙真身降临!', '#fde047', 1.42, 'boss_counter');
+    this.events.onToast('✨ 剑仙真身开启 6 秒：12 护体剑、攻速 ×2、伤害 +40%！');
+    this.pushHud();
+  }
+
+  public triggerDeployTower(): void {
+    sfx.unlock();
+    if (this.paused || this.ended) return;
+    if (this.towerSealed) {
+      this.events.onToast('⚔️ 已立下【孤峰剑意】禁忌誓约，灵塔永久封印！');
+      return;
+    }
+    if (this.towerCharges <= 0) {
+      this.events.onToast('⛩️ 灵塔次数不足！升级选取「🔓 习得引雷灵塔」或宗门心法可获更多灵塔！');
+      return;
+    }
+    if (this.deployTowerAt(this.selectedTowerKind, this.heroX + 1.8, this.heroZ)) {
+      this.towerCharges -= 1;
+      this.pushHud();
+    }
+  }
+
+  public cycleTowerKind(): TowerKind {
+    sfx.unlock();
+    if (this.paused || this.ended) return this.selectedTowerKind;
+    if (this.unlockedTowers.length <= 1) {
+      this.events.onToast('⛩️ 升级解锁「寒冰封魔坛」或「剑意残碑」后可按 R 自由切塔！');
+      return this.selectedTowerKind;
+    }
+    const idx = this.unlockedTowers.indexOf(this.selectedTowerKind);
+    this.selectedTowerKind = this.unlockedTowers[(idx + 1) % this.unlockedTowers.length];
+    const spec = TOWER_CATALOG[this.selectedTowerKind];
+    this.addPop(
+      this.heroX,
+      3.0,
+      this.heroZ,
+      `⇄ 切换：${spec.icon}${spec.name}`,
+      ELEMENT_META[spec.element].cssColor,
+      1.08,
+      'synergy'
+    );
+    this.pushHud();
+    return this.selectedTowerKind;
+  }
+
+  public deployTowerAt(kind: TowerKind, x: number, z: number): boolean {
+    if (this.towerSealed) return false;
+    if (this.towers.length >= MAX_ACTIVE_TOWERS) {
+      const oldest = this.towers.shift();
+      if (oldest) this.scene.remove(oldest.visual.root);
+    }
+    const spec = TOWER_CATALOG[kind];
+    let tx = Math.max(ARENA_BOUNDS.minX + 1, Math.min(ARENA_BOUNDS.maxX - 2, x));
+    let tz = Math.max(ARENA_BOUNDS.minZ + 1, Math.min(ARENA_BOUNDS.maxZ - 1, z));
+
+    // Smart auto-spacing: if player taps E in place, spread towers into a clean laser line (2nd) or equilateral triangle (3rd)!
+    for (let pass = 0; pass < 2; pass++) {
+      let shifted = false;
+      for (const other of this.towers) {
+        const dist = Math.hypot(other.x - tx, other.z - tz);
+        if (dist < 4.8) {
+          if (this.towers.length >= 2 && pass === 0) {
+            const t0 = this.towers[0];
+            const t1 = this.towers[1];
+            const midZ = (t0.z + t1.z) * 0.5;
+            tx = Math.max(ARENA_BOUNDS.minX + 1.5, Math.min(ARENA_BOUNDS.maxX - 2, Math.max(t0.x, t1.x) + 4.8));
+            tz = Math.max(ARENA_BOUNDS.minZ + 1.8, Math.min(ARENA_BOUNDS.maxZ - 1.8, midZ >= 0 ? -5.8 : 5.8));
+          } else {
+            const shiftZ = other.z <= 0 ? 6.2 : -6.2;
+            tz = Math.max(ARENA_BOUNDS.minZ + 1.5, Math.min(ARENA_BOUNDS.maxZ - 1.5, other.z + shiftZ));
+            tx = Math.max(ARENA_BOUNDS.minX + 1.5, Math.min(ARENA_BOUNDS.maxX - 2, other.x + 2.4));
+          }
+          shifted = true;
+        }
+      }
+      if (!shifted) break;
+    }
+
+    const visual = createTowerVisual(spec);
+    visual.root.position.set(tx, 0, tz);
+    this.scene.add(visual.root);
+
+    this.towers.push({
+      kind,
+      x: tx,
+      z: tz,
+      lifeLeft: spec.duration * this.towerDurationMult,
+      fireTimer: 0.25,
+      visual,
+    });
+    this.rebuildTowerLinks();
+
+    sfx.playHeavySlam();
+    platform.vibrate('medium');
+    this.spawnShockwave(tx, tz, 4.4, spec.colorHex);
+    this.addPop(tx, 3.2, tz, `${spec.icon} ${spec.name}落阵!`, ELEMENT_META[spec.element].cssColor, 1.12);
+    this.bus.emit('tower:deployed', { kind, x: tx, z: tz });
+    return true;
+  }
+
+  public triggerDash(): void {
+    sfx.unlock();
+    if (this.paused || this.ended || this.dashCooldown > 0) return;
+    const len = Math.hypot(this.heroVx, this.heroVz);
+    if (len > 0.2) {
+      this.dashDirX = this.heroVx / len;
+      this.dashDirZ = this.heroVz / len;
+    } else {
+      this.dashDirX = this.heroFacingX;
+      this.dashDirZ = 0;
+    }
+    this.dashStartX = this.heroX;
+    this.dashStartZ = this.heroZ;
+    this.dashTimer = 0.22;
+    this.dashCooldown = 1.4;
+    this.heroInvuln = 0.36;
+    this.perfectDashTriggeredThisDash = false;
+
+    // Check Perfect Dash Counter condition at takeoff (inside/skimming Boss red telegraph OR >=3 adjacent demons!)
+    if (this.checkPerfectDashCondition()) {
+      this.activatePerfectDashCounter();
+    } else {
+      sfx.playDash();
+      platform.vibrate('light');
+      this.addPop(this.heroX, 2.5, this.heroZ, '💨 御剑瞬移!', '#7ef9ff', 0.92);
+    }
+  }
+
+  private checkPerfectDashCondition(): boolean {
+    for (const tg of this.telegraphs) {
+      if (Math.hypot(tg.x - this.heroX, tg.z - this.heroZ) <= tg.radius + 2.0) {
+        return true;
+      }
+    }
+    let nearbyCount = 0;
+    this.minionGrid.queryRadius(this.heroX, this.heroZ, 4.2, (idx) => {
+      const m = this.minions[idx];
+      if (m.alive && !m.dying && Math.hypot(m.x - this.heroX, m.z - this.heroZ) <= 4.2) {
+        nearbyCount++;
+        if (nearbyCount >= 2) return true;
+      }
+    });
+    return nearbyCount >= 2;
+  }
+
+  /** ⚡「极限身法 · 剑意反斩」: 0.04s hitstop, 8 homing counter blades, 1.2s invuln, 50% dash CD refund & 3s Surge! */
+  private activatePerfectDashCounter(): void {
+    if (this.perfectDashTriggeredThisDash) return;
+    this.perfectDashTriggeredThisDash = true;
+    this.hitStopTimer = Math.max(this.hitStopTimer, 0.04);
+    this.heroInvuln = Math.max(this.heroInvuln, 1.2);
+    this.dashCooldown = Math.min(this.dashCooldown, 0.7);
+    this.perfectDashBuffLeft = 3.0;
+    this.addUltimateChargeInternal(15);
+
+    sfx.playBreakthrough();
+    platform.vibrate('heavy');
+    this.triggerShake(0.22, 0.52);
+    this.spawnShockwave(this.heroX, this.heroZ, 7.6, 0x7ef9ff);
+    this.spawnShockwave(this.heroX, this.heroZ, 4.8, 0xfde047);
+    this.castSeals.spawnSeal(this.heroX, this.heroZ, 6.0, 0x7ef9ff, 0.44);
+    this.slashArcs.spawnCrossSlash(this.heroX, 1.35, this.heroZ, 5.2, 0x7ef9ff);
+    this.glowBursts.emitBurst(this.heroX, 1.2, this.heroZ, 0x7ef9ff, 18, {
+      speedMin: 6,
+      speedMax: 16,
+      sizeMin: 0.75,
+      sizeMax: 1.4,
+    });
+
+    const counterElem: ElementType = this.dashElement ?? 'metal';
+    const counterDmg = Math.round(
+      (58 + this.level * 14) * this.globalDamageMult * this.getCausalDamageMult() * 1.3
+    );
+    for (let k = 0; k < 8; k++) {
+      const ang = (k / 8) * Math.PI * 2;
+      this.spawnProjectile({
+        x: this.heroX + Math.cos(ang) * 0.9,
+        z: this.heroZ + Math.sin(ang) * 0.9,
+        vx: Math.cos(ang) * 34,
+        vz: Math.sin(ang) * 34,
+        damage: counterDmg,
+        element: counterElem,
+        pierce: 4,
+        scale: 1.24,
+        colorHex: k % 2 === 0 ? 0x7ef9ff : 0xfde047,
+        trajectory: 'homing',
+        triggers: ['on_kill_explode'],
+        isChild: true,
+      });
+    }
+
+    this.addPop(this.heroX, 3.3, this.heroZ, '⚡ 极限闪避 · 剑意反斩!', '#7ef9ff', 1.32, 'synergy');
+    this.pushHud();
+  }
+
+  private triggerDashCompletionEffects(): void {
+    // 1. Check dash element (from Roguelike upgrade or custom spell 'on_dash_cast')
+    const customHasDash = this.customSpell?.triggers.includes('on_dash_cast');
+    const el = this.dashElement ?? (customHasDash ? this.customSpell!.primary : null);
+    if (!el) return;
+
+    const meta = ELEMENT_META[el];
+    const dmg = Math.round((48 + this.level * 12) * this.globalDamageMult);
+
+    // Draw luminous zero-GC 3D elemental beam connecting dash start -> dash end & paint spirit field!
+    const midX = (this.dashStartX + this.heroX) * 0.5;
+    const midZ = (this.dashStartZ + this.heroZ) * 0.5;
+    const linePts = [
+      new THREE.Vector3(this.dashStartX, 1.2, this.dashStartZ),
+      new THREE.Vector3(midX, 1.65, midZ + (Math.random() - 0.5) * 1.4),
+      new THREE.Vector3(this.heroX, 1.2, this.heroZ),
+    ];
+    this.beamPool.spawnPolyline(linePts, meta.colorHex, 0.56, 0.42, true);
+    this.elementalField.paintCircle(el, midX, midZ, 3.0, 0.85);
+    this.elementalField.paintCircle(el, this.heroX, this.heroZ, 3.4, 0.95);
+    this.spawnShockwave(this.heroX, this.heroZ, 4.5, meta.colorHex);
+    this.glowBursts.emitDirectionalSparks(
+      this.heroX,
+      1.1,
+      this.heroZ,
+      this.dashDirX,
+      this.dashDirZ,
+      meta.colorHex,
+      16
+    );
+    this.slashArcs.spawnSlash(
+      this.heroX,
+      1.15,
+      this.heroZ,
+      -Math.atan2(this.dashDirZ, this.dashDirX),
+      4.2,
+      meta.colorHex,
+      0.26
+    );
+
+    const minX = Math.min(this.dashStartX, this.heroX) - 2.6;
+    const maxX = Math.max(this.dashStartX, this.heroX) + 2.6;
+    const minZ = Math.min(this.dashStartZ, this.heroZ) - 2.6;
+    const maxZ = Math.max(this.dashStartZ, this.heroZ) + 2.6;
+    this.minionGrid.queryRect(minX, maxX, minZ, maxZ, (i) => {
+      const m = this.minions[i];
+      if (!m.alive || m.dying) return;
+      if (distPointToSegment(m.x, m.z, this.dashStartX, this.dashStartZ, this.heroX, this.heroZ) <= 2.4) {
+        this.damageMinion(i, dmg, el, 6.0, 3.2, ['on_kill_explode']);
+      }
+    });
+
+    // If custom spell has on_dash_cast, also trigger a bonus cast!
+    if (customHasDash && this.customSpell) {
+      const slot = this.spellSlots.find((s) => s.slotKey === 'custom');
+      if (slot && slot.cooldownLeft < slot.maxCooldown * 0.65) {
+        this.castSlot(slot);
+      }
+    }
+  }
+
+  public getUpgradeBuildState(): UpgradeBuildState {
+    const slotLevels: Record<string, number> = {};
+    const slotTrajectories: Record<string, TrajectoryBehavior> = {};
+    const slotTriggers: Record<string, SpellTrigger[]> = {};
+    const unlockedSlots: string[] = [];
+    const branches: Record<string, SkillBranchId | undefined> = {};
+    const ascendStacks: Record<string, number> = {};
+    for (const slot of this.spellSlots) {
+      slotLevels[slot.slotKey] = slot.level;
+      slotTrajectories[slot.slotKey] = slot.spec.trajectory;
+      slotTriggers[slot.slotKey] = [...slot.spec.triggers];
+      if (slot.unlocked) unlockedSlots.push(slot.slotKey);
+      if (slot.branch) branches[slot.slotKey] = slot.branch;
+      if ((slot.ascendStacks ?? 0) > 0) ascendStacks[slot.slotKey] = slot.ascendStacks ?? 0;
+    }
+    return {
+      level: this.level,
+      slotLevels,
+      slotTrajectories,
+      slotTriggers,
+      pickedUpgradeIds: [...this.pickedUpgradeIds],
+      unlockedTowers: [...this.unlockedTowers],
+      activeTowerCount: this.towers.length,
+      dashElement: this.dashElement,
+      hasCustomSpell: Boolean(this.customSpell),
+      bossWeakness: this.boss && this.boss.alive ? this.boss.weakness : null,
+      causalCount: this.totalCausalCount,
+      unlockedSlots,
+      branches,
+      towerSealed: this.towerSealed,
+      activeOaths: [...this.activeOaths],
+      activeFusions: [...this.activeFusions],
+      synergyCounts: { ...this.synergyCounts },
+      triTowerActivated: this.triTowerActivated,
+      ascendStacks,
+    };
+  }
+
+  private enqueuePendingBranchIfReady(slot: EquippedSpellSlot): void {
+    const k = slot.slotKey;
+    if (
+      (k === 'sword' || k === 'ice' || k === 'lightning' || k === 'vortex') &&
+      slot.level >= 3 &&
+      !slot.branch &&
+      !this.pendingBranchQueue.includes(k)
+    ) {
+      this.pendingBranchQueue.push(k);
+    }
+  }
+
+  public getFreeRerollsLeft(): number {
+    return this.freeRerollsLeft;
+  }
+
+  public rerollUpgrades(excludeIds: string[], consumeFree = true): UpgradeSpec[] {
+    if (consumeFree && this.freeRerollsLeft > 0) {
+      this.freeRerollsLeft -= 1;
+    }
+    const choices = rollUpgrades(this.getUpgradeBuildState(), 3, excludeIds);
+    this.pushHud();
+    return choices;
+  }
+
+  public applyUpgrade(up: UpgradeSpec): void {
+    this.pickedUpgradeIds.push(up.id);
+    analytics.track('level_up_pick', {
+      stage_id: this.currentStageId,
+      wave: this.wave,
+      level: this.level,
+      upgrade_id: up.id,
+    });
+    up.apply({
+      levelUpSlot: (slotKey, delta = 1) => {
+        const slot = this.spellSlots.find((s) => s.slotKey === slotKey);
+        if (slot) {
+          slot.unlocked = true;
+          slot.level += delta;
+          slot.maxCooldown = computeScaledCooldown(
+            slot.spec,
+            slot.level,
+            this.inDomainBuff,
+            this.realmCdMult * this.oathCdMult,
+            slot.branch,
+            slot.ascendStacks ?? 0
+          );
+          // Queue irreversible Lv.3 A/B Branch Evolution modal for core slots (queue supports multi-slot upgrades!)
+          this.enqueuePendingBranchIfReady(slot);
+        }
+      },
+      levelUpSlotIfUnlocked: (slotKey, delta = 1) => {
+        const slot = this.spellSlots.find((s) => s.slotKey === slotKey);
+        if (slot && slot.unlocked) {
+          slot.level += delta;
+          slot.maxCooldown = computeScaledCooldown(
+            slot.spec,
+            slot.level,
+            this.inDomainBuff,
+            this.realmCdMult * this.oathCdMult,
+            slot.branch,
+            slot.ascendStacks ?? 0
+          );
+          this.enqueuePendingBranchIfReady(slot);
+        }
+      },
+      activateFusion: (fusionId) => {
+        this.activateFusionInternal(fusionId);
+      },
+      grantTranscensionAffix: (affix) => {
+        this.applyTranscensionAffixInternal(affix);
+      },
+      unlockSlot: (slotKey) => {
+        const slot = this.spellSlots.find((s) => s.slotKey === slotKey);
+        if (slot && !slot.unlocked) {
+          slot.unlocked = true;
+          slot.cooldownLeft = 0.08;
+          slot.maxCooldown = computeScaledCooldown(
+            slot.spec,
+            slot.level,
+            this.inDomainBuff,
+            this.realmCdMult * this.oathCdMult,
+            slot.branch,
+            slot.ascendStacks ?? 0
+          );
+          compendium.recordSpellUnlock(slotKey);
+          this.addPop(
+            this.heroX,
+            3.5,
+            this.heroZ,
+            `🔓 习得神通：${slot.spec.icon}${slot.spec.name}!`,
+            ELEMENT_META[slot.spec.primary].cssColor,
+            1.28,
+            'synergy'
+          );
+        }
+      },
+      applyCursedOath: (oathId) => {
+        this.applyCursedOathInternal(oathId);
+      },
+      addUltimateCharge: (delta) => {
+        this.addUltimateChargeInternal(delta);
+      },
+      addTriggerToSlot: (slotKey, trigger) => {
+        const slot = this.spellSlots.find((s) => s.slotKey === slotKey);
+        if (slot && !slot.spec.triggers.includes(trigger)) {
+          slot.spec.triggers.push(trigger);
+        }
+      },
+      setSlotTrajectory: (slotKey, traj) => {
+        const slot = this.spellSlots.find((s) => s.slotKey === slotKey);
+        if (slot) slot.spec.trajectory = traj;
+      },
+      addOrbitSwords: (delta) => {
+        this.orbitSwordCount = Math.min(12, this.orbitSwordCount + delta);
+        this.syncOrbitSwords();
+      },
+      grantTurretCharges: (delta) => {
+        if (!this.towerSealed) this.towerCharges += delta;
+      },
+      unlockTowerKind: (kind) => {
+        if (this.towerSealed) return;
+        this.selectedTowerKind = kind;
+        if (!this.unlockedTowers.includes(kind)) {
+          this.unlockedTowers.push(kind);
+        }
+      },
+      healSanctuaryAndHero: (amount) => {
+        this.gateHp = Math.min(this.gateMaxHp, this.gateHp + amount);
+        this.heroHp = Math.min(this.heroMaxHp, this.heroHp + amount);
+      },
+      grantFreeForge: (delta) => {
+        this.freeForgesLeft += delta;
+      },
+      boostGlobalDamage: (mult) => {
+        this.globalDamageMult *= mult;
+      },
+      enableDashElement: (el) => {
+        this.dashElement = el;
+      },
+      enableCausalCdRefund: (sec) => {
+        this.causalCdRefundSec = Math.max(this.causalCdRefundSec, sec);
+      },
+      enableDomainEcho: () => {
+        this.domainEchoMastery = true;
+      },
+      enableTriTowerArray: () => {
+        this.triTowerMastery = true;
+      },
+      enableSwordFrostResonance: () => {
+        this.swordFrostResonance = true;
+      },
+      enableOrbitFireMastery: () => {
+        this.orbitFireMastery = true;
+        this.orbitFireTimer = Math.max(this.orbitFireTimer, 6.0);
+        this.syncOrbitSwordFireTint(true);
+      },
+      increaseCorpseDepth: (delta) => {
+        this.maxCorpseDepth = Math.min(6, this.maxCorpseDepth + delta);
+      },
+      levelUpCustomOrRandom: (delta = 1) => {
+        const customSlot = this.spellSlots.find((s) => s.slotKey === 'custom' && s.unlocked);
+        const unlockedList = this.spellSlots.filter((s) => s.unlocked);
+        const target =
+          customSlot ?? unlockedList[Math.floor(Math.random() * Math.max(1, unlockedList.length))];
+        if (target) {
+          target.level += delta;
+          target.maxCooldown = computeScaledCooldown(
+            target.spec,
+            target.level,
+            this.inDomainBuff,
+            this.realmCdMult * this.oathCdMult,
+            target.branch,
+            target.ascendStacks ?? 0
+          );
+          this.enqueuePendingBranchIfReady(target);
+        }
+      },
+      boostReactionDamage: (mult) => {
+        this.reactionDamageMult *= mult;
+      },
+    });
+    this.pushHud();
+  }
+
+  public reviveWithTribulationClear(): void {
+    this.ended = false;
+    this.paused = false;
+    this.gateHp = this.gateMaxHp;
+    this.heroHp = this.heroMaxHp;
+    this.heroInvuln = 2.0;
+
+    sfx.playShieldBreak();
+    platform.vibrate('heavy');
+    this.triggerShake(0.45, 1.0);
+    this.hitStopTimer = 0.045;
+
+    for (let i = 0; i < MAX_MINIONS; i++) {
+      const m = this.minions[i];
+      if (m.alive && !m.dying) {
+        this.damageMinion(i, 9999, 'thunder', 14, 6.2, []);
+      }
+    }
+    if (this.boss && this.boss.alive) {
+      this.boss.x = Math.min(ARENA_BOUNDS.maxX - 2, this.boss.x + 10);
+      this.damageBoss(this.boss.maxHp * 0.18, this.boss.weakness);
+    }
+    this.addPop(this.heroX, 3.4, this.heroZ, '⚡ 天劫护山 · 满血复活!', '#ffe066', 1.35);
+    this.pushHud();
+  }
+
+  private activateFusionInternal(fusionId: FusionRecipeId): void {
+    if (this.activeFusions.has(fusionId)) return;
+    this.activeFusions.add(fusionId);
+    compendium.recordFusionUnlock(fusionId);
+    const spec = getFusionSpec(fusionId);
+    sfx.playBreakthrough();
+    platform.vibrate('heavy');
+    const fxHex = spec ? ELEMENT_META[spec.element].colorHex : 0xfde047;
+    this.spawnShockwave(this.heroX, this.heroZ, 10.5, fxHex);
+    this.castSeals.spawnSeal(this.heroX, this.heroZ, 7.2, 0xfde047, 0.56);
+    this.glowBursts.emitRisingQi(this.heroX, this.heroZ, 4.5, fxHex, 28);
+    if (spec) {
+      this.addPop(
+        this.heroX,
+        3.9,
+        this.heroZ,
+        `☯ 合道超武飞升：${spec.icon}${spec.name}!`,
+        spec.accent,
+        1.38,
+        'boss_counter'
+      );
+      this.events.onToast(`☯ 双法共鸣！已激活合道超武【${spec.name}】！`);
+    }
+  }
+
+  private applyTranscensionAffixInternal(affix: TranscensionAffixId): void {
+    const maxed = this.spellSlots.filter((s) => s.unlocked && s.level >= 5);
+    const targets = maxed.length > 0 ? maxed : this.spellSlots.filter((s) => s.unlocked);
+    for (const slot of targets) {
+      slot.ascendStacks = (slot.ascendStacks ?? 0) + 1;
+    }
+    if (affix === 'cd_haste') {
+      this.realmCdMult = Math.max(0.45, this.realmCdMult * 0.94);
+    } else if (affix === 'shield_break') {
+      this.shieldBreakMult = Math.min(3.0, this.shieldBreakMult * 1.25);
+    }
+    this.recomputeAllSlotCooldowns();
+    this.addPop(this.heroX, 3.6, this.heroZ, '✦ 化境无极叠层 +1！', '#fde047', 1.26, 'synergy');
+  }
+
+  private applyCursedOathInternal(oathId: CursedOathId): void {
+    if (this.activeOaths.includes(oathId)) return;
+    this.activeOaths.push(oathId);
+    compendium.recordOath(oathId);
+
+    if (oathId === 'blood_sword') {
+      this.globalDamageMult *= 1.55;
+      this.heroMaxHp = Math.max(40, Math.round(this.heroMaxHp * 0.7));
+      this.heroHp = Math.min(this.heroHp, this.heroMaxHp);
+      this.oathTags.push('🩸 血祭剑心');
+      this.addPop(this.heroX, 3.6, this.heroZ, '🩸 誓约【血祭剑心】伤+55% / 血-30%!', '#fb7185', 1.3, 'boss_counter');
+    } else if (oathId === 'lone_blade') {
+      this.towerSealed = true;
+      this.towerCharges = 0;
+      for (const tw of this.towers) this.scene.remove(tw.visual.root);
+      this.towers = [];
+      this.clearTowerLinks();
+      // Matches upgrades.ts spec: +45% cast speed (1 / 1.45 ≈ 0.69) and +4 orbiting swords
+      this.oathCdMult *= 0.69;
+      this.orbitSwordCount = Math.min(12, this.orbitSwordCount + 4);
+      this.syncOrbitSwords();
+      this.oathTags.push('⚔️ 孤峰剑意');
+      this.addPop(this.heroX, 3.6, this.heroZ, '⚔️ 誓约【孤峰剑意】封塔换攻速+45% / 护体剑+4!', '#f59e0b', 1.3, 'boss_counter');
+    } else if (oathId === 'heavy_cast') {
+      this.oathCdMult *= 1.35;
+      this.oathRadiusMult *= 1.45;
+      this.reactionDamageMult *= 1.75;
+      this.oathTags.push('🌋 重器晚成');
+      this.addPop(this.heroX, 3.6, this.heroZ, '🌋 誓约【重器晚成】范围+45% / 因果×1.75!', '#fb923c', 1.3, 'boss_counter');
+    } else if (oathId === 'last_stand') {
+      this.gateHp = Math.max(15, this.gateHp - Math.round(this.gateMaxHp * 0.2));
+      this.gateFlash = 1.0;
+      this.oathLastStand = true;
+      this.addUltimateChargeInternal(35);
+      this.oathTags.push('🔥 背水焚舟');
+      this.addPop(this.heroX, 3.6, this.heroZ, '🔥 誓约【背水焚舟】残阵动态增伤 / 蓄能+60%!', '#f43f5e', 1.3, 'boss_counter');
+    }
+
+    this.recomputeAllSlotCooldowns();
+  }
+
+  private getEffectiveDamageMult(): number {
+    const dashMult = this.perfectDashBuffLeft > 0 ? 1.3 : 1.0;
+    const ultMult = this.ultimateActiveLeft > 0 ? 1.4 : 1.0;
+    const gateRatio = Math.max(0, Math.min(1, this.gateHp / Math.max(1, this.gateMaxHp)));
+    const lastStandMult = this.oathLastStand ? 1 + (1 - gateRatio) * 1.2 : 1.0;
+    return this.globalDamageMult * this.getCausalDamageMult() * dashMult * ultMult * lastStandMult;
+  }
+
+  private syncOrbitSwords(): void {
+    const count = this.ultimateActiveLeft > 0 ? 12 : this.orbitSwordCount;
+    this.heroVisual.orbitSwords.forEach((sw, idx) => {
+      sw.visible = idx < count;
+    });
+  }
+
+  private syncOrbitSwordFireTint(lit: boolean): void {
+    if (this.orbitFireVisualLit === lit) return;
+    this.orbitFireVisualLit = lit;
+    for (const sw of this.heroVisual.orbitSwords) {
+      const mat = sw.material;
+      if (mat instanceof THREE.MeshStandardMaterial) {
+        if (lit) {
+          mat.color.setHex(0xff6b2c);
+          mat.emissive.setHex(0xff3d00);
+          mat.emissiveIntensity = 1.45;
+        } else {
+          mat.color.setHex(0xffe67a);
+          mat.emissive.setHex(0xf59e0b);
+          mat.emissiveIntensity = 1.0;
+        }
+      }
+    }
+  }
+
+  private getCausalDamageMult(): number {
+    return computeCausalDamageMult(this.causalCombo);
+  }
+
+  private spawnCausalTether(
+    x0: number,
+    y0: number,
+    z0: number,
+    x1: number,
+    y1: number,
+    z1: number,
+    colorHex: number,
+    arcHeight = 1.8,
+    duration = 0.34
+  ): void {
+    this.beamPool.spawnTether(x0, y0, z0, x1, y1, z1, colorHex, arcHeight, 0.42, duration);
+  }
+
+  private recordCausalTrigger(
+    synergyId: CausalSynergyId,
+    label: string,
+    icon: string,
+    color: string,
+    x: number,
+    z: number,
+    emitPop = true
+  ): void {
+    // Per-synergy ICD (0.38s) + global minimum cadence (0.16s) prevent AoE multi-hit runaway feedback loops
+    const lastIdAt = this.lastCausalById.get(synergyId) ?? -99;
+    if (this.elapsed - lastIdAt < 0.38 || this.elapsed - this.lastCausalGlobalAt < 0.16) {
+      return;
+    }
+    this.lastCausalById.set(synergyId, this.elapsed);
+    this.lastCausalGlobalAt = this.elapsed;
+
+    this.causalCombo = Math.min(99, this.causalCombo + 1);
+    if (this.causalCombo > this.maxCausalComboThisRun) {
+      this.maxCausalComboThisRun = this.causalCombo;
+    }
+    this.causalDecayTimer = 4.8;
+    this.totalCausalCount += 1;
+    this.synergyCounts[synergyId] = (this.synergyCounts[synergyId] ?? 0) + 1;
+    if (synergyId !== 'elemental_reaction') {
+      compendium.recordCausal(synergyId);
+    }
+    this.addUltimateChargeInternal(3.2);
+
+    // Causal CD Refund upgrade: shaves cooldown cleanly while respecting minimum 0.32s floor
+    if (this.causalCdRefundSec > 0) {
+      for (const slot of this.spellSlots) {
+        if (slot.cooldownLeft > 0.32) {
+          slot.cooldownLeft = Math.max(0.32, slot.cooldownLeft - this.causalCdRefundSec);
+        }
+      }
+    }
+
+    // Push into live Causal Feed (deduplicating rapid identical spam within 0.4s)
+    const lastEntry = this.causalFeed[0];
+    if (lastEntry && lastEntry.label === label && lastEntry.timeLeft > 3.7) {
+      lastEntry.chainStep = this.causalCombo;
+      lastEntry.timeLeft = 4.2;
+    } else {
+      this.causalFeedSeq += 1;
+      this.causalFeed.unshift({
+        id: `cf_${this.causalFeedSeq}`,
+        label,
+        icon,
+        color,
+        chainStep: this.causalCombo,
+        timeLeft: 4.2,
+      });
+      if (this.causalFeed.length > 3) this.causalFeed.pop();
+    }
+
+    this.bus.emit('causal:triggered', {
+      synergyId,
+      label,
+      combo: this.causalCombo,
+      x,
+      z,
+    });
+    sfx.playCausalResonance(this.causalCombo);
+
+    if (emitPop) {
+      const lastTs = this.lastCausalPopAt.get(synergyId) ?? -99;
+      if (this.elapsed - lastTs >= 0.48) {
+        this.lastCausalPopAt.set(synergyId, this.elapsed);
+        this.addPop(x, 2.7, z, `${icon} ${label}!`, color, 1.06, 'synergy');
+      }
+    }
+
+    // 4-Tier Heavenly Phenomenon Ladder (5 灵气涌潮 / 15 法则共鸣 / 30 因果改写 / 50 鸿蒙天劫) — 0 new DrawCalls!
+    const currentTierSpec = getCausalTierForCombo(this.causalCombo);
+    if (currentTierSpec && currentTierSpec.tier > this.causalTierReached) {
+      this.causalTierReached = currentTierSpec.tier;
+      this.lastEnlightenmentAt = this.elapsed;
+      this.triggerCausalTierPhenomenon(currentTierSpec);
+    } else if (this.totalCausalCount % 10 === 0 && this.elapsed - this.lastEnlightenmentAt >= 3.8) {
+      this.lastEnlightenmentAt = this.elapsed;
+      this.triggerEnlightenmentSurge();
+    }
+  }
+
+  private pickComplementaryOmniscientElement(): ElementType {
+    const iceLv = this.getSlotLevel('ice');
+    const vortexLv = this.getSlotLevel('vortex');
+    const thunderLv = this.getSlotLevel('lightning');
+    if (iceLv >= vortexLv && iceLv >= thunderLv) return 'thunder';
+    if (vortexLv >= thunderLv) return 'water';
+    return 'fire';
+  }
+
+  private triggerCausalTierPhenomenon(spec: CausalTierSpec): void {
+    if (spec.tier === 1) {
+      this.triggerEnlightenmentSurge();
+      return;
+    }
+
+    const tierHex = spec.tier === 2 ? 0xc084fc : spec.tier === 3 ? 0xf472b6 : 0xfde047;
+    this.triggerShake(0.28 + spec.tier * 0.05, 0.52 + spec.tier * 0.12);
+    this.spawnShockwave(this.heroX, this.heroZ, 9.0 + spec.tier * 1.4, tierHex);
+    this.castSeals.spawnSeal(this.heroX, this.heroZ, 6.2 + spec.tier * 0.8, tierHex, 0.48);
+    this.glowBursts.emitRisingQi(this.heroX, this.heroZ, 4.5, tierHex, 24);
+    sfx.playBreakthrough();
+    platform.vibrate('heavy');
+
+    for (let i = 0; i < MAX_XP; i++) {
+      if (this.xpGems[i].alive) this.xpGems[i].magnetized = true;
+    }
+
+    if (spec.tier === 2) {
+      // 15 连击「法则共鸣」: Central Elemental Law Pillar + paint field + refresh towers!
+      const domEl = this.pickComplementaryOmniscientElement();
+      const pillarX = 6;
+      const pillarZ = 0;
+      this.beamPool.spawnSkyBolt(pillarX, pillarZ, ELEMENT_META[domEl].colorHex, 0.55);
+      this.castSeals.spawnSeal(pillarX, pillarZ, 7.6, ELEMENT_META[domEl].colorHex, 0.56);
+      this.elementalField.paintCircle(domEl, pillarX, pillarZ, 6.5, 1.0);
+      for (const tw of this.towers) tw.fireTimer = 0.05;
+      this.heroHp = Math.min(this.heroMaxHp, this.heroHp + Math.round(this.heroMaxHp * 0.1));
+      this.gateHp = Math.min(this.gateMaxHp, this.gateHp + Math.round(this.gateMaxHp * 0.1));
+      this.addPop(pillarX, 4.2, pillarZ, `⚡ 法则共鸣 ×${this.causalCombo} · 灵脉光柱!`, spec.color, 1.32, 'boss_counter');
+    } else if (spec.tier === 3) {
+      // 30 连击「因果改写」: 6s 万法通明 dual-element infusion!
+      this.omniscientElementLeft = 6.0;
+      this.omniscientElement = this.pickComplementaryOmniscientElement();
+      const elMeta = ELEMENT_META[this.omniscientElement];
+      this.addPop(
+        this.heroX,
+        4.1,
+        this.heroZ,
+        `☯ 因果改写 ×${this.causalCombo} · 万法通明 (${elMeta.icon}${elMeta.label}附魔 6秒)!`,
+        spec.color,
+        1.36,
+        'boss_counter'
+      );
+      this.events.onToast(`☯ 30连击触发【因果改写 · 万法通明】：6 秒内全法术附带${elMeta.label}灵脉！`);
+    } else if (spec.tier === 4) {
+      // 50 连击「鸿蒙天劫」: Full-screen Heavenly Judgment — clear telegraphs, shred 25% Boss shield, grant 5 stones!
+      for (const tg of this.telegraphs) {
+        this.scene.remove(tg.outerRing);
+        this.scene.remove(tg.fillDisc);
+        disposeVfxObject(tg.outerRing);
+        disposeVfxObject(tg.fillDisc);
+      }
+      this.telegraphs = [];
+
+      const judgeDmg = Math.round((135 + this.level * 22) * this.getEffectiveDamageMult());
+      for (const [bx, bz] of [
+        [0, -4],
+        [8, 0],
+        [16, 4],
+        [12, -5],
+      ]) {
+        this.beamPool.spawnSkyBolt(bx, bz, 0xfde047, 0.55);
+        this.spawnShockwave(bx, bz, 8.2, 0xfde047);
+      }
+      for (let i = 0; i < MAX_MINIONS; i++) {
+        const m = this.minions[i];
+        if (m.alive && !m.dying) {
+          this.damageMinion(i, judgeDmg, 'thunder', 10, 4.8, [], false);
+        }
+      }
+      if (this.boss && this.boss.alive) {
+        if (this.boss.shield > 0) {
+          this.boss.shield = Math.max(0, this.boss.shield - Math.round(this.boss.maxShield * 0.25));
+        }
+        this.damageBoss(Math.round(judgeDmg * 1.4), this.boss.weakness, 0.5);
+      }
+      sectMeta.grantStones(5);
+      this.addPop(
+        this.heroX,
+        4.4,
+        this.heroZ,
+        `🌩️ 鸿蒙天劫 ×${this.causalCombo} · 天道审判 (+5 灵石)!`,
+        spec.color,
+        1.45,
+        'boss_counter'
+      );
+      this.events.onToast('🌩️ 50连击降下【鸿蒙天劫 · 天道审判】！清空红圈、重创大妖护盾并落 +5 灵石！');
+    }
+  }
+
+  private triggerEnlightenmentSurge(): void {
+    this.triggerShake(0.22, 0.42);
+    this.spawnShockwave(this.heroX, this.heroZ, 7.8, 0xfde047);
+    this.flipbookExplosions.spawnExplosion(this.heroX, 1.5, this.heroZ, 5.2, 0xfde047, 0.42);
+    this.glowBursts.emitRisingQi(this.heroX, this.heroZ, 3.4, 0xfde047, 16);
+    this.slashArcs.spawnCrossSlash(this.heroX, 1.4, this.heroZ, 4.2, 0xfde047);
+
+    // Vacuum all XP gems on screen + shave 0.45s off every spell cooldown (keeping a 0.32s floor so no 0-CD spam!)
+    for (let i = 0; i < MAX_XP; i++) {
+      if (this.xpGems[i].alive) this.xpGems[i].magnetized = true;
+    }
+    for (const slot of this.spellSlots) {
+      if (slot.cooldownLeft > 0.32) {
+        slot.cooldownLeft = Math.max(0.32, slot.cooldownLeft - 0.45);
+      }
+    }
+
+    this.addPop(
+      this.heroX,
+      3.8,
+      this.heroZ,
+      `⚡ 天道顿悟 ×${this.causalCombo} · 灵气涌潮!`,
+      '#fde047',
+      1.22,
+      'synergy'
+    );
+  }
+
+  private computeActiveBonds(): ActiveBondInfo[] {
+    const bonds: ActiveBondInfo[] = [];
+    if (this.triTowerArrays.length > 0 || this.triTowerMastery) {
+      bonds.push({
+        id: 'tri_tower_array',
+        icon: '🔺',
+        name: '三塔诛仙阵',
+        tier: this.triTowerMastery ? 2 : 1,
+        desc: this.triTowerArrays.length > 0 ? '紫金三角大阵运转中' : '场立 3 塔成闭环即触发',
+      });
+    }
+    if (this.orbitFireMastery || this.orbitFireTimer > 0) {
+      bonds.push({
+        id: 'orbit_fire',
+        icon: '🔥',
+        name: '护体炎剑',
+        tier: this.orbitFireMastery ? 2 : 1,
+        desc: this.orbitFireMastery ? '炎剑常驻灼烧' : `炎剑燃刃 ${Math.ceil(this.orbitFireTimer)}s`,
+      });
+    }
+    if (this.domainEchoMastery || this.inDomainBuff) {
+      bonds.push({
+        id: 'domain_echo',
+        icon: '☯️',
+        name: '剑域回响',
+        tier: this.domainEchoMastery ? 2 : 1,
+        desc: this.domainEchoMastery ? '阵眼释法必发回响' : '阵眼共鸣 35% 回响',
+      });
+    }
+    if (this.causalCdRefundSec > 0) {
+      bonds.push({
+        id: 'causal_cd_refund',
+        icon: '⏳',
+        name: '因果回溯',
+        tier: 2,
+        desc: `因果返还 -${this.causalCdRefundSec.toFixed(2)}s 冷却`,
+      });
+    }
+    if (this.maxCorpseDepth > 3) {
+      bonds.push({
+        id: 'domino_corpse',
+        icon: '💣',
+        name: '多米诺尸爆',
+        tier: 2,
+        desc: `连环尸爆深度 ×${this.maxCorpseDepth}`,
+      });
+    }
+    if (this.swordFrostResonance) {
+      bonds.push({
+        id: 'sword_frost',
+        icon: '❄️',
+        name: '玄冰剑心',
+        tier: 2,
+        desc: '玄冰剑命中冻结迸发追踪冰棱',
+      });
+    }
+    return bonds;
+  }
+
+  private getSlotLevel(slotKey: string): number {
+    const slot = this.spellSlots.find((s) => s.slotKey === slotKey && s.unlocked);
+    return slot ? slot.level : 0;
+  }
+
+  private fireTowerInstantVolley(tw: ActiveTower, targetX: number, targetZ: number, bonusElement?: ElementType): void {
+    const spec = TOWER_CATALOG[tw.kind];
+    const dmg = Math.round((spec.baseDamage + this.level * 7) * this.getEffectiveDamageMult());
+    const el: ElementType = bonusElement ?? spec.element;
+    const baseAng = Math.atan2(targetZ - tw.z, targetX - tw.x);
+    this.spawnCausalTether(tw.x, 2.7, tw.z, targetX, 1.0, targetZ, ELEMENT_META[el].colorHex, 1.3, 0.26);
+    for (let k = -1; k <= 1; k++) {
+      const ang = baseAng + k * 0.16;
+      this.spawnProjectile({
+        x: tw.x + Math.cos(ang) * 0.7,
+        z: tw.z + Math.sin(ang) * 0.7,
+        vx: Math.cos(ang) * 33,
+        vz: Math.sin(ang) * 33,
+        damage: dmg,
+        element: el,
+        pierce: 4,
+        scale: 1.08,
+        colorHex: ELEMENT_META[el].colorHex,
+        trajectory: 'homing',
+        isChild: true,
+      });
+    }
+  }
+
+  private buildCombatContext(slot?: EquippedSpellSlot): CombatContext {
+    const isCustom = slot?.slotKey === 'custom';
+    const pinnedMult = isCustom ? this.appliedMetaBonuses.pinnedDamageMult : 1.0;
+    return {
+      heroX: this.heroX,
+      heroZ: this.heroZ,
+      level: this.level,
+      globalDamageMult: this.getEffectiveDamageMult() * pinnedMult,
+      inDomainBuff: this.inDomainBuff,
+      branch: slot?.branch,
+      radiusMult: this.oathRadiusMult,
+      isUltimateActive: this.ultimateActiveLeft > 0,
+      infusedCore: slot?.infusedCore,
+      ascendStacks: slot?.ascendStacks ?? 0,
+      activeFusions: [...this.activeFusions],
+      omniscientElement: this.omniscientElementLeft > 0 ? this.omniscientElement : null,
+      findNearestEnemy: (x, z, range) => this.findNearestEnemy(x, z, range),
+      findDensestCluster: () => this.findDensestCluster(),
+      getBossPosition: () => (this.boss && this.boss.alive ? { x: this.boss.x, z: this.boss.z } : null),
+      spawnProjectile: (opts) => this.spawnProjectile(opts),
+      spawnFrostWave: (opts) => this.spawnFrostWaveEffect(opts),
+      spawnIceDragon: (opts) => this.spawnIceDragonEffect(opts),
+      spawnSwordDomain: (opts) => this.spawnSwordDomainEffect(opts),
+      spawnVortex: (opts) => this.spawnVortexEffect(opts),
+      spawnMeteorDrop: (opts) => this.spawnMeteorEffect(opts),
+      castLightningChain: (opts) => this.execLightningChain(opts),
+      deployTower: (kind, x, z) => this.deployTowerAt(kind, x, z),
+      spawnShockwave: (x, z, r, hex) => this.spawnShockwave(x, z, r, hex),
+      spawnCastSlash: (x, z, angle, colorHex, scale = 3.0) => {
+        this.slashArcs.spawnSlash(x, 1.05, z, -angle, scale, colorHex, 0.22);
+        this.castSeals.spawnSeal(x, z, scale * 1.15, colorHex, 0.36);
+        this.glowBursts.emitDirectionalSparks(x, 1.0, z, Math.cos(angle), Math.sin(angle), colorHex, 6, 0.55);
+      },
+      spawnGrandSword: (opts) => this.spawnGrandSwordEffect(opts),
+      spawnSkySwordRain: (opts) => this.spawnSkySwordRainEffect(opts),
+      addPop: (x, y, z, text, color, scale) => this.addPop(x, y, z, text, color, scale),
+      triggerShake: (dur, mag) => this.triggerShake(dur, mag),
+      paintField: (el, x, z, r, str = 0.85) => this.elementalField.paintCircle(el, x, z, r, str),
+      onTowerVolleyCommand: (tx, tz, bonusEl) => {
+        for (const tw of this.towers) {
+          this.fireTowerInstantVolley(tw, tx, tz, bonusEl);
+        }
+      },
+      castRingBarrage: (opts) => {
+        for (let r = 0; r < opts.count; r++) {
+          const ang = (r / Math.max(1, opts.count)) * Math.PI * 2;
+          this.spawnProjectile({
+            x: opts.x + Math.cos(ang) * 1.1,
+            z: opts.z + Math.sin(ang) * 1.1,
+            vx: Math.cos(ang) * 31,
+            vz: Math.sin(ang) * 31,
+            damage: opts.damage,
+            element: opts.element,
+            pierce: 4,
+            scale: 0.96,
+            colorHex: opts.colorHex,
+            trajectory: 'homing',
+            triggers: opts.triggers,
+            isChild: true,
+          });
+        }
+        this.spawnShockwave(opts.x, opts.z, 5.4, opts.colorHex);
+      },
+    };
+  }
+
+  private castSlot(slot: EquippedSpellSlot, isEcho = false): void {
+    if (!slot.unlocked) return;
+    const ctx = this.buildCombatContext(slot);
+    if (slot.spec.isCustom && !isEcho) {
+      this.addPop(
+        this.heroX,
+        3.2,
+        this.heroZ,
+        `✨ ${slot.spec.name}!`,
+        ELEMENT_META[slot.spec.primary].cssColor,
+        1.18,
+        'synergy'
+      );
+      platform.vibrate('medium');
+    }
+    executeSpellSpec(slot.spec, slot.level, ctx);
+
+    if (!isEcho) {
+      slot.maxCooldown = computeScaledCooldown(
+        slot.spec,
+        slot.level,
+        this.inDomainBuff,
+        this.realmCdMult * this.oathCdMult,
+        slot.branch,
+        slot.ascendStacks ?? 0
+      );
+      slot.cooldownLeft = slot.maxCooldown;
+      this.bus.emit('spell:cast', {
+        spellId: slot.spec.id,
+        spellName: slot.spec.name,
+        element: slot.spec.primary,
+      });
+
+      // SYNERGY #7: 剑域回响 (uses getEffectiveDamageMult so Ultimate/Dash/Oaths apply cleanly!)
+      if (
+        this.inDomainBuff &&
+        slot.spec.carrier !== 'sword_domain' &&
+        slot.spec.carrier !== 'deploy_turret'
+      ) {
+        const echoChance = this.domainEchoMastery ? 1.0 : 0.35;
+        if (Math.random() < echoChance) {
+          const domain = this.areaEffects.find((ae) => ae.kind === 'sword_domain');
+          if (domain) {
+            this.spawnCausalTether(domain.x, 1.6, domain.z, this.heroX, 1.35, this.heroZ, 0xfde047, 1.5, 0.36);
+          }
+          const echoDmg = Math.round((28 + this.level * 6 + slot.level * 8) * this.getEffectiveDamageMult());
+          if (slot.spec.primary === 'thunder') {
+            this.execLightningChain({
+              originX: this.heroX,
+              originZ: this.heroZ,
+              maxTargets: this.domainEchoMastery ? 7 : 5,
+              damage: echoDmg,
+              element: 'thunder',
+              colorHex: 0xfde047,
+              range: 18,
+              triggers: slot.spec.triggers,
+              level: slot.level,
+              branchCount: 2,
+            });
+          } else {
+            const target = this.findNearestEnemy(this.heroX, this.heroZ, 30);
+            const baseAng = target ? Math.atan2(target.z - this.heroZ, target.x - this.heroX) : 0;
+            const echoBlades = this.domainEchoMastery ? 6 : 4;
+            for (let b = 0; b < echoBlades; b++) {
+              const frac = b / (echoBlades - 1) - 0.5;
+              const ang = baseAng + frac * 0.65;
+              this.spawnProjectile({
+                x: this.heroX + 0.7,
+                z: this.heroZ,
+                vx: Math.cos(ang) * 33,
+                vz: Math.sin(ang) * 33,
+                damage: echoDmg,
+                element: slot.spec.primary,
+                pierce: 4,
+                scale: 1.08,
+                colorHex: 0xfde047,
+                trajectory: 'homing',
+                triggers: slot.spec.triggers,
+                isChild: true,
+              });
+            }
+          }
+          this.recordCausalTrigger('domain_echo', '剑域回响', '☯️✨', '#fde047', this.heroX, this.heroZ, true);
+        }
+      }
+
+      // Codex Pinned Spell Star Echo Chance + Custom Spell Lv3+ Milestone 「大道连发」
+      const pinnedEcho =
+        slot.slotKey === 'custom' &&
+        this.appliedMetaBonuses.pinnedEchoChance > 0 &&
+        Math.random() < this.appliedMetaBonuses.pinnedEchoChance;
+      if (slot.slotKey === 'custom' && (slot.level >= 3 || pinnedEcho)) {
+        const meta = ELEMENT_META[slot.spec.primary];
+        const bonusCount = slot.level >= 5 ? 8 : 5;
+        const target = ctx.getBossPosition() ?? this.findDensestCluster();
+        const baseAng = Math.atan2(target.z - this.heroZ, target.x - this.heroX);
+        const burstDmg = Math.round(
+          (34 + slot.level * 12) * this.getEffectiveDamageMult() * this.appliedMetaBonuses.pinnedDamageMult
+        );
+        for (let b = 0; b < bonusCount; b++) {
+          const frac = b / Math.max(1, bonusCount - 1) - 0.5;
+          const ang = baseAng + frac * 0.9;
+          this.spawnProjectile({
+            x: this.heroX + 0.8,
+            z: this.heroZ,
+            vx: Math.cos(ang) * 32,
+            vz: Math.sin(ang) * 32,
+            damage: burstDmg,
+            element: slot.spec.primary,
+            pierce: 4,
+            scale: 1.15,
+            colorHex: meta.colorHex,
+            trajectory: 'homing',
+            triggers: slot.spec.triggers,
+            isChild: true,
+          });
+        }
+        this.spawnShockwave(target.x, target.z, 4.8, meta.colorHex);
+      }
+    }
+  }
+
+  // ==================== INPUTS & RESIZE ====================
+
+  private resize = (): void => {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    this.viewW = w;
+    this.viewH = h;
+    const rawDpr = window.devicePixelRatio || 1;
+    const maxDpr = this.qualityPreset === 'eco' ? 1.0 : this.qualityPreset === 'medium' ? 1.35 : 2.0;
+    this.dpr = Math.min(rawDpr, maxDpr);
+
+    this.renderer.setPixelRatio(this.dpr);
+    this.renderer.setSize(w, h, false);
+    this.composer.setPixelRatio(this.dpr);
+    this.composer.setSize(w, h);
+    // Keep UnrealBloomPass at half resolution to slash GPU fragment cost while preserving silky glow
+    const halfW = Math.max(1, Math.floor(w * 0.5));
+    const halfH = Math.max(1, Math.floor(h * 0.5));
+    this.bloomPass.setSize(Math.max(1, Math.floor(w * this.dpr * 0.5)), Math.max(1, Math.floor(h * this.dpr * 0.5)));
+    this.bloomPass.resolution.set(halfW, halfH);
+    this.glowBursts.setPixelRatio(this.dpr);
+
+    this.camera.aspect = w / Math.max(1, h);
+    const isPortrait = this.camera.aspect < 1.0;
+    this.camera.fov = isPortrait ? 44 : 35;
+    const zoomFactor = isPortrait
+      ? Math.min(2.18, 1.48 / Math.max(0.56, this.camera.aspect))
+      : this.camera.aspect < 1.55
+        ? 1.55 / Math.max(0.9, this.camera.aspect)
+        : 1;
+    this.baseCamPos.set(isPortrait ? -3.5 : -6.2, 41.5 * zoomFactor, 34.5 * zoomFactor);
+    this.camLookAt.set(isPortrait ? 1.0 : -0.6, 0.2, 0.4);
+    this.camera.updateProjectionMatrix();
+
+    this.hudCanvas.width = Math.floor(w * this.dpr);
+    this.hudCanvas.height = Math.floor(h * this.dpr);
+    this.hudCanvas.style.width = `${w}px`;
+    this.hudCanvas.style.height = `${h}px`;
+  };
+
+  private bindInputs(): void {
+    window.addEventListener('resize', this.resize);
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    this.hudCanvas.addEventListener('pointerdown', this.onPointerDown);
+    window.addEventListener('pointermove', this.onPointerMove);
+    window.addEventListener('pointerup', this.onPointerUp);
+    window.addEventListener('pointercancel', this.onPointerUp);
+  }
+
+  public destroy(): void {
+    cancelAnimationFrame(this.rafId);
+    platform.setKeepScreenOn(false);
+    this.unsubMemoryWarning?.();
+    this.unsubMemoryWarning = null;
+    window.removeEventListener('resize', this.resize);
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    this.hudCanvas.removeEventListener('pointerdown', this.onPointerDown);
+    window.removeEventListener('pointermove', this.onPointerMove);
+    window.removeEventListener('pointerup', this.onPointerUp);
+    window.removeEventListener('pointercancel', this.onPointerUp);
+    this.clearDynamicMeshes();
+    this.glowBursts.dispose();
+    this.slashArcs.dispose();
+    this.flipbookExplosions.dispose();
+    this.swordRibbons.dispose();
+    this.castSeals.dispose();
+    this.beamPool.dispose();
+    this.shockwavePool.dispose();
+    this.elementalField.dispose();
+    this.fieldGroundMesh.geometry.dispose();
+    this.fieldGroundMat.dispose();
+    this.minionIceMat.dispose();
+    this.composer.dispose();
+    this.renderer.dispose();
+  }
+
+  private onKeyDown = (e: KeyboardEvent): void => {
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    sfx.unlock();
+    const k = e.key.toLowerCase();
+    this.keys.add(k);
+    if (k === ' ' || k === 'shift') {
+      e.preventDefault();
+      this.triggerDash();
+    } else if (k === 'e') {
+      this.triggerDeployTower();
+    } else if (k === 'r') {
+      this.cycleTowerKind();
+    } else if (k === 'q') {
+      this.triggerUltimate();
+    } else if (k === '1') this.triggerManualSpell('sword');
+    else if (k === '2') this.triggerManualSpell('ice');
+    else if (k === '3') this.triggerManualSpell('lightning');
+    else if (k === '4') this.triggerManualSpell('vortex');
+    else if (k === '5') this.triggerManualSpell('custom');
+  };
+
+  private onKeyUp = (e: KeyboardEvent): void => {
+    this.keys.delete(e.key.toLowerCase());
+  };
+
+  private onPointerDown = (e: PointerEvent): void => {
+    sfx.unlock();
+    if (this.paused || this.ended) return;
+    const touchRatio = this.viewW < this.viewH ? 0.92 : 0.85;
+    if (e.clientX <= this.viewW * touchRatio) {
+      this.joystick.active = true;
+      this.joystick.pointerId = e.pointerId;
+      this.joystick.originX = e.clientX;
+      this.joystick.originY = e.clientY;
+      this.joystick.currX = e.clientX;
+      this.joystick.currY = e.clientY;
+      this.joystick.dx = 0;
+      this.joystick.dz = 0;
+    }
+  };
+
+  private onPointerMove = (e: PointerEvent): void => {
+    if (!this.joystick.active || e.pointerId !== this.joystick.pointerId) return;
+    this.joystick.currX = e.clientX;
+    this.joystick.currY = e.clientY;
+    const dx = e.clientX - this.joystick.originX;
+    const dy = e.clientY - this.joystick.originY;
+    const maxR = 54;
+    const dist = Math.hypot(dx, dy);
+    if (dist > 4) {
+      const clamped = Math.min(dist, maxR) / maxR;
+      this.joystick.dx = (dx / dist) * clamped;
+      this.joystick.dz = (dy / dist) * clamped;
+    } else {
+      this.joystick.dx = 0;
+      this.joystick.dz = 0;
+    }
+  };
+
+  private onPointerUp = (e: PointerEvent): void => {
+    if (!this.joystick.active || e.pointerId !== this.joystick.pointerId) return;
+    this.joystick.active = false;
+    this.joystick.dx = 0;
+    this.joystick.dz = 0;
+  };
+
+  // ==================== SPAWNING ====================
+
+  private spawnMinion(x?: number, z?: number, elite = false): void {
+    const slot = this.minions.find((m) => !m.alive);
+    if (!slot) return;
+
+    const arch = pickWeightedArchetype();
+    const stage = getStageSpec(this.currentStageId);
+    const waveScale = (1 + (this.wave - 1) * 0.34) * stage.enemyHpMult;
+
+    slot.alive = true;
+    slot.archetypeId = arch.id;
+    slot.isElite = elite;
+    slot.dying = false;
+    slot.dieTimer = 0;
+    slot.x = x ?? ARENA_BOUNDS.spawnX + Math.random() * 5.0;
+    slot.z = z ?? (Math.random() - 0.5) * 23.8;
+    slot.y = 0;
+    slot.vx = 0;
+    slot.vy = 0;
+    slot.vz = 0;
+    slot.maxHp = Math.round(arch.baseHp * waveScale * (elite ? 8.2 : 1));
+    slot.hp = slot.maxHp;
+    slot.speed =
+      arch.speed *
+      (0.9 + Math.random() * 0.25) *
+      (1 + (this.wave - 1) * 0.04) *
+      stage.enemySpeedMult *
+      (elite ? 0.85 : 1);
+    slot.scale = arch.scale * (elite ? 2.05 : 0.92 + Math.random() * 0.16);
+    slot.xpValue = elite ? arch.xpValue * 6 : arch.xpValue;
+    slot.gateDamage = elite ? arch.gateDamage * 3 : arch.gateDamage;
+    slot.element = arch.element;
+    slot.hitFlash = 0;
+    slot.freezeTimer = 0;
+    slot.burnTimer = 0;
+    slot.shockTimer = 0;
+    slot.poisonTimer = 0;
+    slot.conductiveTimer = 0;
+    slot.fragileTimer = 0;
+    slot.squash = 1;
+    slot.spinVel = 0;
+    slot.rotY = Math.PI + (Math.random() - 0.5) * 0.32;
+    slot.rotX = 0;
+    slot.color.setHex(arch.colorHex);
+    slot.hornColor.setHex(arch.hornColorHex);
+    // Map each archetype to its dedicated quadrant in 2x2 minions_atlas.png
+    if (arch.id === 'shadow_runner') {
+      slot.uvOffsetX = 0.5;
+      slot.uvOffsetY = 0.5;
+    } else if (arch.id === 'venom_crawler') {
+      slot.uvOffsetX = 0.0;
+      slot.uvOffsetY = 0.0;
+    } else if (arch.id === 'crimson_brute') {
+      slot.uvOffsetX = 0.5;
+      slot.uvOffsetY = 0.0;
+    } else {
+      slot.uvOffsetX = 0.0;
+      slot.uvOffsetY = 0.5;
+    }
+  }
+
+  private spawnBoss(bossId: string): void {
+    if (this.boss && this.boss.alive) return;
+    const spec = BOSS_CATALOG[bossId] ?? BOSS_CATALOG.flame_lord;
+    const visual = createBossVisual(spec.element, spec.id);
+    visual.root.position.set(24.5, 0, 0);
+    this.scene.add(visual.root);
+
+    // Upgrade Boss shield dome with our animated hexagonal crystalline Fresnel shield + crack feedback
+    const prevMat = visual.shieldMesh.material;
+    if (prevMat instanceof THREE.Material) prevMat.dispose();
+    const fresnelShieldMat = createFresnelShieldShaderMaterial(ELEMENT_META[spec.element].colorHex);
+    fresnelShieldMat.uniforms.uOpacity.value = 0.86;
+    visual.shieldMesh.material = fresnelShieldMat;
+    visual.shieldMesh.onBeforeRender = () => {};
+
+    const stage = getStageSpec(this.currentStageId);
+    const weakness = getWeaknessElement(spec.element);
+    const mult = (1 + Math.max(0, this.wave - 3) * 0.26) * stage.enemyHpMult;
+    const maxHp = Math.round(spec.baseHp * mult);
+    const maxShield = Math.round(spec.baseShield * mult);
+
+    this.boss = {
+      alive: true,
+      spec,
+      weakness,
+      phase: 1,
+      x: 24.5,
+      z: 0,
+      hp: maxHp,
+      maxHp,
+      shield: maxShield,
+      maxShield,
+      hitFlash: 0,
+      stunTimer: 0,
+      burnAntiHealTimer: 0,
+      attackTimer: 1.35,
+      recentHpDmg: 0,
+      recentShieldDmg: 0,
+      visual,
+      fresnelShieldMat,
+    };
+
+    this.bossSpawnElapsed = this.elapsed;
+    sfx.playHeavySlam();
+    this.triggerShake(0.38, 0.85);
+    this.bus.emit('boss:spawned', { name: spec.name, element: spec.element, weakness });
+    analytics.track('boss_spawn', {
+      stage_id: this.currentStageId,
+      wave: this.wave,
+      boss_id: spec.id,
+    });
+    this.events.onBossAppear(spec.name, spec.element, weakness, spec.traitHint);
+  }
+
+  // ==================== ADVANCED 3D SPELL EFFECT BUILDERS ====================
+
+  private spawnProjectile(opts: {
+    x: number;
+    z: number;
+    vx: number;
+    vz: number;
+    damage: number;
+    element: ElementType;
+    pierce: number;
+    scale: number;
+    colorHex: number;
+    trajectory?: TrajectoryBehavior;
+    triggers?: SpellTrigger[];
+    isChild?: boolean;
+    isMega?: boolean;
+  }): void {
+    const slot = this.projectiles.find((p) => !p.alive);
+    if (!slot) return;
+    slot.alive = true;
+    slot.x = opts.x;
+    slot.y = opts.isMega ? 1.15 : 0.95;
+    slot.z = opts.z;
+    slot.vx = opts.vx;
+    slot.vz = opts.vz;
+    slot.speed = Math.max(18, Math.hypot(opts.vx, opts.vz));
+    slot.damage = opts.damage;
+    slot.element = opts.element;
+    slot.pierceLeft = opts.pierce;
+    slot.life = opts.trajectory === 'boomerang' ? 2.1 : opts.isMega ? 1.95 : 1.7;
+    slot.age = 0;
+    slot.scale = opts.scale;
+    slot.color.setHex(opts.colorHex);
+    slot.hitSet.clear();
+    slot.trajectory = opts.trajectory ?? 'straight';
+    slot.returning = false;
+    slot.triggers = opts.triggers ? [...opts.triggers] : [];
+    slot.isChild = Boolean(opts.isChild);
+    slot.isMega = Boolean(opts.isMega);
+    slot.fireInfused = false;
+    slot.frostInfused = false;
+    slot.steamBurstDone = false;
+    const ribbonW = opts.isMega ? 0.68 : (opts.isChild ? 0.16 : 0.24) * opts.scale;
+    slot.ribbonId = this.swordRibbons.startRibbon(opts.x, slot.y, opts.z, opts.colorHex, ribbonW);
+  }
+
+  /** 8-Segment Slithering 3D Ice Dragon that leaves a glowing conductive Frost Road! */
+  private spawnIceDragonEffect(opts: {
+    x: number;
+    z: number;
+    speed: number;
+    radius: number;
+    damage: number;
+    element: ElementType;
+    primaryHex: number;
+    secondaryHex: number;
+    triggers?: SpellTrigger[];
+    level?: number;
+    phaseOffset?: number;
+    frostDuration?: number;
+    branch?: SkillBranchId;
+  }): void {
+    const { group, segments } = buildIceDragonMesh(opts.primaryHex, opts.secondaryHex);
+    group.position.set(opts.x, 0, opts.z);
+    this.scene.add(group);
+    const dragonRibbon = new DragonRibbonTrail(opts.x, 1.15, opts.z, opts.primaryHex);
+    this.scene.add(dragonRibbon.mesh);
+    this.glowBursts.emitFrostMist(opts.x, 1.2, opts.z, opts.primaryHex, 8);
+
+    this.areaEffects.push({
+      kind: 'ice_dragon',
+      x: opts.x,
+      z: opts.z,
+      baseZ: opts.z,
+      vx: opts.speed,
+      vz: 0,
+      radius: opts.radius,
+      damage: opts.damage,
+      element: opts.element,
+      life: 0,
+      maxLife: 2.35,
+      tickTimer: 0,
+      trailTimer: 0,
+      vfxTimer: 0,
+      meteorTimer: 0.25,
+      level: opts.level ?? 1,
+      branch: opts.branch,
+      phaseOffset: opts.phaseOffset ?? 0,
+      frostDuration: opts.frostDuration ?? 4.5,
+      mesh: group,
+      segments,
+      dragonRibbon,
+      triggers: opts.triggers ?? [],
+    });
+  }
+
+  /** Rotating 3D Golden Bagua Sword Domain (hero standing inside gets +47% Cast Speed + 30% Damage!) */
+  private spawnSwordDomainEffect(opts: {
+    x: number;
+    z: number;
+    radius: number;
+    damage: number;
+    duration: number;
+    element: ElementType;
+    primaryHex: number;
+    triggers?: SpellTrigger[];
+    level?: number;
+  }): void {
+    // Keep at most 1 active Sword Domain at a time (cleanly refreshing position & duration without additive stacking)
+    for (let i = this.areaEffects.length - 1; i >= 0; i--) {
+      const existing = this.areaEffects[i];
+      if (existing.kind === 'sword_domain') {
+        this.scene.remove(existing.mesh);
+        disposeVfxObject(existing.mesh);
+        this.areaEffects.splice(i, 1);
+      }
+    }
+
+    const group = buildSwordDomainMesh(opts.radius, opts.primaryHex);
+    group.position.set(opts.x, 0, opts.z);
+    this.scene.add(group);
+    this.glowBursts.emitRisingQi(opts.x, opts.z, opts.radius * 0.9, opts.primaryHex, 18);
+    this.slashArcs.spawnCrossSlash(opts.x, 1.3, opts.z, opts.radius * 0.72, opts.primaryHex);
+
+    this.areaEffects.push({
+      kind: 'sword_domain',
+      x: opts.x,
+      z: opts.z,
+      vx: 0,
+      vz: 0,
+      radius: opts.radius,
+      damage: opts.damage,
+      element: opts.element,
+      life: 0,
+      maxLife: opts.duration,
+      tickTimer: 0,
+      vfxTimer: 0,
+      level: opts.level ?? 1,
+      mesh: group,
+      triggers: opts.triggers ?? [],
+    });
+  }
+
+  private spawnFrostWaveEffect(opts: {
+    x: number;
+    z: number;
+    speed: number;
+    radius: number;
+    damage: number;
+    element: ElementType;
+    colorHex: number;
+    triggers?: SpellTrigger[];
+  }): void {
+    const group = buildFrostWaveMesh(opts.radius, opts.colorHex);
+    group.position.set(opts.x, 0, opts.z);
+    this.scene.add(group);
+    this.glowBursts.emitFrostMist(opts.x, 1.0, opts.z, opts.colorHex, 7);
+
+    this.areaEffects.push({
+      kind: 'frost_wave',
+      x: opts.x,
+      z: opts.z,
+      vx: opts.speed,
+      vz: 0,
+      radius: opts.radius,
+      damage: opts.damage,
+      element: opts.element,
+      life: 0,
+      maxLife: 1.9,
+      tickTimer: 0,
+      vfxTimer: 0,
+      mesh: group,
+      triggers: opts.triggers ?? [],
+    });
+  }
+
+  private spawnVortexEffect(opts: {
+    kind: 'vortex' | 'black_hole';
+    x: number;
+    z: number;
+    vx: number;
+    vz: number;
+    radius: number;
+    damage: number;
+    duration: number;
+    element: ElementType;
+    primaryHex: number;
+    secondaryHex: number;
+    triggers?: SpellTrigger[];
+    level?: number;
+    branch?: SkillBranchId;
+  }): void {
+    const group =
+      opts.kind === 'black_hole'
+        ? buildBlackHoleMesh(opts.radius, opts.primaryHex, opts.secondaryHex)
+        : buildFlameVortexMesh(opts.radius, opts.primaryHex, opts.secondaryHex);
+
+    group.position.set(opts.x, 0, opts.z);
+    this.scene.add(group);
+
+    if (opts.kind === 'black_hole') {
+      this.glowBursts.emitInwardSpiral(opts.x, 1.85, opts.z, opts.radius * 1.45, opts.primaryHex, 20);
+    } else {
+      this.glowBursts.emitRisingQi(opts.x, opts.z, opts.radius * 0.75, opts.primaryHex, 18);
+      if (opts.element === 'fire') {
+        this.elementalField.paintCircle('fire', opts.x, opts.z, opts.radius * 0.9, 1.0);
+      }
+    }
+
+    this.areaEffects.push({
+      kind: opts.kind,
+      x: opts.x,
+      z: opts.z,
+      vx: opts.vx,
+      vz: opts.vz,
+      radius: opts.radius,
+      damage: opts.damage,
+      element: opts.element,
+      life: 0,
+      maxLife: opts.duration,
+      tickTimer: 0,
+      vfxTimer: 0,
+      level: opts.level ?? 1,
+      branch: opts.branch,
+      mesh: group,
+      triggers: opts.triggers ?? [],
+    });
+  }
+
+  private spawnMeteorEffect(opts: {
+    x: number;
+    z: number;
+    delay: number;
+    radius: number;
+    damage: number;
+    element: ElementType;
+    primaryHex: number;
+    secondaryHex: number;
+    triggers?: SpellTrigger[];
+  }): void {
+    const meteorGroup = buildMeteorEffectMesh(opts.radius, opts.primaryHex, opts.secondaryHex);
+    meteorGroup.position.set(opts.x, 0, opts.z);
+    this.scene.add(meteorGroup);
+
+    this.areaEffects.push({
+      kind: 'meteor',
+      x: opts.x,
+      z: opts.z,
+      vx: 0,
+      vz: 0,
+      radius: opts.radius,
+      damage: opts.damage,
+      element: opts.element,
+      life: 0,
+      maxLife: opts.delay,
+      tickTimer: 0,
+      vfxTimer: 0,
+      mesh: meteorGroup,
+      triggers: opts.triggers ?? [],
+      triggered: false,
+    });
+  }
+
+  private spawnImpactDecal(x: number, z: number, radius: number, colorHex: number): void {
+    const decal = buildImpactDecalMesh(radius, colorHex);
+    decal.position.set(x, 0, z);
+    this.scene.add(decal);
+
+    this.areaEffects.push({
+      kind: 'impact_decal',
+      x,
+      z,
+      vx: 0,
+      vz: 0,
+      radius,
+      damage: 0,
+      element: 'earth',
+      life: 0,
+      maxLife: 1.55,
+      tickTimer: 0,
+      mesh: decal,
+      triggers: [],
+    });
+  }
+
+  /** Lv3+ 「破空巨剑」: monumental 3D flying spirit blade cleaving a glowing furrow across the battlefield! */
+  private spawnGrandSwordEffect(opts: {
+    x: number;
+    z: number;
+    angle: number;
+    speed: number;
+    damage: number;
+    element: ElementType;
+    primaryHex: number;
+    triggers?: SpellTrigger[];
+  }): void {
+    const group = buildGrandSwordMesh(opts.primaryHex);
+    group.position.set(opts.x, 1.42, opts.z);
+    group.rotation.y = -opts.angle;
+    this.scene.add(group);
+    this.castSeals.spawnSeal(opts.x, opts.z, 5.2, opts.primaryHex, 0.42);
+    this.glowBursts.emitDirectionalSparks(
+      opts.x,
+      1.35,
+      opts.z,
+      Math.cos(opts.angle),
+      Math.sin(opts.angle),
+      opts.primaryHex,
+      14,
+      0.7
+    );
+
+    this.areaEffects.push({
+      kind: 'grand_sword',
+      x: opts.x,
+      z: opts.z,
+      vx: Math.cos(opts.angle) * opts.speed,
+      vz: Math.sin(opts.angle) * opts.speed,
+      radius: 2.65,
+      damage: opts.damage,
+      element: opts.element,
+      life: 0,
+      maxLife: 1.75,
+      tickTimer: 0,
+      vfxTimer: 0,
+      angle: opts.angle,
+      primaryHex: opts.primaryHex,
+      hitSet: new Set<number>(),
+      mesh: group,
+      triggers: opts.triggers ?? [],
+    });
+  }
+
+  /** 「万剑天雨 · 剑阵归墟」: 12-16 swords plunging steeply from the sky, sticking in stone, then detonating! */
+  private spawnSkySwordRainEffect(opts: {
+    x: number;
+    z: number;
+    radius: number;
+    count: number;
+    damage: number;
+    element: ElementType;
+    primaryHex: number;
+    secondaryHex: number;
+    triggers?: SpellTrigger[];
+  }): void {
+    const tx = Math.max(-14, Math.min(22, opts.x));
+    const tz = Math.max(-10, Math.min(10, opts.z));
+    const group = buildSkySwordRainMesh(opts.radius, opts.count, opts.primaryHex, opts.secondaryHex);
+    group.position.set(tx, 0, tz);
+    this.scene.add(group);
+    this.glowBursts.emitRisingQi(tx, tz, opts.radius * 0.85, opts.primaryHex, 12);
+
+    this.areaEffects.push({
+      kind: 'sky_sword_rain',
+      x: tx,
+      z: tz,
+      vx: 0,
+      vz: 0,
+      radius: opts.radius,
+      damage: opts.damage,
+      element: opts.element,
+      life: 0,
+      maxLife: 1.4,
+      tickTimer: 0,
+      primaryHex: opts.primaryHex,
+      mesh: group,
+      triggers: opts.triggers ?? [],
+    });
+  }
+
+  /** 「玄冰龙吟爆」: translucent glacial crystal spires bursting out of the ground on Ice Dragon climax! */
+  private spawnGlacialEruptionEffect(
+    x: number,
+    z: number,
+    radius: number,
+    primaryHex: number,
+    damage: number,
+    triggers: SpellTrigger[]
+  ): void {
+    const gx = Math.max(-14, Math.min(24, x));
+    const gz = Math.max(-11, Math.min(11, z));
+    const group = buildGlacialEruptionMesh(radius, primaryHex);
+    group.position.set(gx, 0, gz);
+    this.scene.add(group);
+
+    sfx.playIceShatter(true);
+    this.elementalField.paintCircle('water', gx, gz, radius * 0.95, 1.0);
+    this.spawnShockwave(gx, gz, radius * 1.15, 0x7ef9ff);
+    this.glowBursts.emitFrostMist(gx, 1.3, gz, 0x7ef9ff, 12);
+    this.glowBursts.emitBurst(gx, 1.1, gz, 0xa5f3fc, 14, {
+      speedMin: 4,
+      speedMax: 13,
+      upMin: 4,
+      upMax: 10,
+      sizeMin: 0.7,
+      sizeMax: 1.35,
+    });
+
+    this.minionGrid.queryRadius(gx, gz, radius, (mIdx) => {
+      const m = this.minions[mIdx];
+      if (m.alive && !m.dying && Math.hypot(m.x - gx, m.z - gz) <= radius) {
+        m.freezeTimer = Math.max(m.freezeTimer, 2.2);
+        this.damageMinion(mIdx, damage, 'water', 5.8, 3.4, triggers);
+      }
+    });
+    if (this.boss && this.boss.alive && Math.hypot(this.boss.x - gx, this.boss.z - gz) <= radius + 2.4) {
+      this.damageBoss(damage * 1.4, 'water');
+    }
+
+    this.areaEffects.push({
+      kind: 'glacial_eruption',
+      x: gx,
+      z: gz,
+      vx: 0,
+      vz: 0,
+      radius,
+      damage: 0,
+      element: 'water',
+      life: 0,
+      maxLife: 1.05,
+      tickTimer: 0,
+      mesh: group,
+      triggers: [],
+    });
+  }
+
+  private execLightningChain(opts: {
+    originX: number;
+    originZ: number;
+    maxTargets: number;
+    damage: number;
+    element: ElementType;
+    colorHex: number;
+    range: number;
+    triggers?: SpellTrigger[];
+    level?: number;
+    branchCount?: number;
+    branch?: SkillBranchId;
+  }): number {
+    const visited = new Set<number>();
+    let currX = opts.originX;
+    let currZ = opts.originZ;
+    const points: THREE.Vector3[] = [new THREE.Vector3(currX, 1.6, currZ)];
+    const hitIndices: number[] = [];
+
+    for (let step = 0; step < opts.maxTargets; step++) {
+      let bestIdx = -1;
+      let bestDist = step === 0 ? opts.range : 12.5;
+      this.minionGrid.queryRadius(currX, currZ, bestDist, (i) => {
+        if (visited.has(i)) return;
+        const m = this.minions[i];
+        if (!m.alive || m.dying) return;
+        const d = Math.hypot(m.x - currX, m.z - currZ);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      });
+      if (bestIdx === -1) break;
+      visited.add(bestIdx);
+      hitIndices.push(bestIdx);
+      const m = this.minions[bestIdx];
+      points.push(
+        new THREE.Vector3(
+          (currX + m.x) / 2 + (Math.random() - 0.5) * 1.1,
+          1.6 + Math.random() * 0.9,
+          (currZ + m.z) / 2 + (Math.random() - 0.5) * 1.1
+        ),
+        new THREE.Vector3(m.x, 0.9, m.z)
+      );
+      currX = m.x;
+      currZ = m.z;
+    }
+
+    if (this.boss && this.boss.alive && Math.hypot(this.boss.x - currX, this.boss.z - currZ) < 18) {
+      points.push(new THREE.Vector3(this.boss.x, 2.6, this.boss.z));
+      this.damageBoss(opts.damage * 1.45, opts.element);
+    }
+
+    if (points.length >= 2) {
+      this.beamPool.spawnPolyline(points, opts.colorHex, 0.58, 0.32, true);
+
+      // Side branch lightning forks off main chain nodes + crisp hit thunder rings
+      const branchesWanted = opts.branchCount ?? 2;
+      let branchesSpawned = 0;
+      let skyPillarsLeft = (opts.level ?? 1) >= 3 ? 2 : 0;
+      let iceConductX = 0;
+      let iceConductZ = 0;
+      let hitOnIce = false;
+      let sparksEmitted = 0;
+
+      for (const idx of hitIndices) {
+        const m = this.minions[idx];
+        this.elementalField.paintCircle('thunder', m.x, m.z, 2.2, 0.85);
+        if (!hitOnIce && this.elementalField.isOnIce(m.x, m.z)) {
+          hitOnIce = true;
+          iceConductX = m.x;
+          iceConductZ = m.z;
+        }
+
+        // Lv3 Milestone 「九霄天雷柱」: striking burning or frozen targets drops a pooled Sky Lightning Pillar!
+        if (skyPillarsLeft > 0 && (m.burnTimer > 0 || m.freezeTimer > 0)) {
+          skyPillarsLeft -= 1;
+          this.strikeSkyLightning(m.x, m.z, Math.round(opts.damage * 0.95));
+        }
+
+        // Forked branch lightning arcs to secondary nearby demons (zero-GC pooled!)
+        if (branchesSpawned < branchesWanted) {
+          this.minionGrid.queryRadius(m.x, m.z, 6.8, (j) => {
+            if (visited.has(j)) return;
+            const other = this.minions[j];
+            if (other.alive && !other.dying && Math.hypot(other.x - m.x, other.z - m.z) <= 6.8) {
+              visited.add(j);
+              branchesSpawned++;
+              const branchPts = [
+                new THREE.Vector3(m.x, 1.0, m.z),
+                new THREE.Vector3(
+                  (m.x + other.x) * 0.5 + (Math.random() - 0.5) * 0.9,
+                  1.5,
+                  (m.z + other.z) * 0.5 + (Math.random() - 0.5) * 0.9
+                ),
+                new THREE.Vector3(other.x, 0.85, other.z),
+              ];
+              this.beamPool.spawnPolyline(branchPts, opts.colorHex, 0.36, 0.26, false);
+              this.damageMinion(j, Math.round(opts.damage * 0.72), opts.element, 2.2, 1.6, []);
+              return true;
+            }
+          });
+        }
+
+        if (sparksEmitted < 3) {
+          this.spawnShockwave(m.x, m.z, 2.2, opts.colorHex);
+          this.glowBursts.emitBurst(m.x, 1.0, m.z, opts.colorHex, 4, {
+            speedMin: 4,
+            speedMax: 11,
+            sizeMin: 0.65,
+            sizeMax: 1.2,
+          });
+          sparksEmitted++;
+        }
+        this.damageMinion(idx, opts.damage, opts.element, 2.8, 1.9, opts.triggers ?? []);
+      }
+
+      // Branch A 「九霄天雷柱」 -> Lv.5 Capstone 「太虚紫霄劫」(4 pillars + 50% Boss shield-reduction ignore!)
+      if (opts.branch === 'thunder_pillar') {
+        const isCapstone = (opts.level ?? 1) >= 5;
+        const maxPillars = isCapstone ? 4 : 3;
+        const pillarTargets: { x: number; z: number }[] = [];
+        if (this.boss && this.boss.alive) {
+          pillarTargets.push({ x: this.boss.x, z: this.boss.z });
+        }
+        for (const idx of hitIndices) {
+          if (pillarTargets.length >= maxPillars) break;
+          const m = this.minions[idx];
+          if (m.alive && !m.dying && (m.isElite || m.hp > 60)) {
+            pillarTargets.push({ x: m.x, z: m.z });
+          }
+        }
+        for (const idx of hitIndices) {
+          if (pillarTargets.length >= maxPillars) break;
+          const m = this.minions[idx];
+          if (m.alive && !m.dying) pillarTargets.push({ x: m.x, z: m.z });
+        }
+        for (const pt of pillarTargets) {
+          this.strikeSkyLightning(
+            pt.x,
+            pt.z,
+            Math.round(opts.damage * (isCapstone ? 1.85 : 1.55)),
+            isCapstone ? 0.5 : 0
+          );
+        }
+      }
+
+      // SYNERGY #2: Lightning hitting Ice River (or Lv5 / Branch B thunder_grid) triggers wide connected BFS conduction!
+      if (hitOnIce || opts.branch === 'thunder_grid' || ((opts.level ?? 1) >= 5 && hitIndices.length > 0)) {
+        const cx = hitOnIce ? iceConductX : hitIndices.length > 0 ? this.minions[hitIndices[0]].x : opts.originX;
+        const cz = hitOnIce ? iceConductZ : hitIndices.length > 0 ? this.minions[hitIndices[0]].z : opts.originZ;
+        const searchR = opts.branch === 'thunder_grid' ? 8.8 : 5.2;
+        const fieldRx = this.elementalField.tryTriggerFieldReaction(cx, cz, 'thunder', searchR);
+        if (fieldRx) {
+          this.enqueueDeferredCausal(fieldRx, Math.round(opts.damage * 1.15), 'thunder');
+        }
+      }
+
+      sfx.playThunder();
+    }
+    return hitIndices.length;
+  }
+
+  /** Trigger: on_crit_lightning -> strikes target from the heavens using zero-GC DynamicBeamPool! */
+  private strikeSkyLightning(x: number, z: number, damage: number, shieldIgnoreRatio = 0): void {
+    this.beamPool.spawnSkyBolt(x, z, 0xe879f9, 0.34);
+    this.elementalField.paintCircle('thunder', x, z, 3.0, 0.95);
+    this.castSeals.spawnSeal(x, z, 4.0, 0xe879f9, 0.32);
+    this.spawnShockwave(x, z, 3.4, 0xc084fc);
+    this.glowBursts.emitBurst(x, 0.8, z, 0xe879f9, 14, {
+      speedMin: 5,
+      speedMax: 14,
+      upMin: 3,
+      upMax: 9,
+      sizeMin: 1.0,
+      sizeMax: 1.8,
+    });
+    this.slashArcs.spawnSlash(x, 1.1, z, Math.random() * Math.PI * 2, 3.4, 0xe879f9, 0.22);
+    sfx.playThunder();
+
+    this.minionGrid.queryRadius(x, z, 3.2, (i) => {
+      const m = this.minions[i];
+      if (m.alive && !m.dying && Math.hypot(m.x - x, m.z - z) <= 3.2) {
+        this.damageMinion(i, damage, 'thunder', 4.0, 2.6, [], false);
+      }
+    });
+    if (this.boss && this.boss.alive && Math.hypot(this.boss.x - x, this.boss.z - z) <= 4.5) {
+      this.damageBoss(damage * 1.3, 'thunder', shieldIgnoreRatio);
+    }
+  }
+
+  /** Trigger: on_expire_nova -> releases 12 radial piercing elemental blades! */
+  private fireExpireNova(x: number, z: number, damage: number, element: ElementType): void {
+    const meta = ELEMENT_META[element];
+    for (let i = 0; i < 12; i++) {
+      const ang = (i / 12) * Math.PI * 2;
+      this.spawnProjectile({
+        x,
+        z,
+        vx: Math.cos(ang) * 28,
+        vz: Math.sin(ang) * 28,
+        damage: Math.round(damage * 0.9),
+        element,
+        pierce: 3,
+        scale: 1.05,
+        colorHex: meta.colorHex,
+        trajectory: 'straight',
+        isChild: true,
+      });
+    }
+    this.spawnShockwave(x, z, 5.2, meta.colorHex);
+    sfx.playSliceHit(true);
+    this.addPop(x, 3.0, z, `🌟 终结剑环!`, meta.cssColor, 1.08);
+  }
+
+  private spawnShockwave(x: number, z: number, radius: number, colorHex: number): void {
+    this.shockwavePool.spawn(x, z, radius, colorHex, 0.4);
+  }
+
+  private enqueueDeferredCausal(
+    fieldRx: {
+      reactionId: FieldReactionId;
+      cx: number;
+      cz: number;
+      affectedRadius: number;
+      affectedCells: number;
+      arcPointCount: number;
+      arcPoints: { x: number; z: number }[];
+    },
+    damage: number,
+    element: ElementType
+  ): void {
+    if (this.deferredCausalCount >= MAX_DEFERRED_CAUSAL) return;
+    const slotIdx = (this.deferredCausalHead + this.deferredCausalCount) % MAX_DEFERRED_CAUSAL;
+    const ev = this.deferredCausalPool[slotIdx];
+    ev.reactionId = fieldRx.reactionId;
+    ev.cx = fieldRx.cx;
+    ev.cz = fieldRx.cz;
+    ev.radius = fieldRx.affectedRadius;
+    ev.affectedCells = fieldRx.affectedCells;
+    ev.damage = damage;
+    ev.element = element;
+    ev.arcPointCount = fieldRx.arcPointCount;
+    for (let k = 0; k < fieldRx.arcPointCount; k++) {
+      ev.arcPoints[k].x = fieldRx.arcPoints[k].x;
+      ev.arcPoints[k].z = fieldRx.arcPoints[k].z;
+    }
+    this.deferredCausalCount++;
+  }
+
+  /** Settles at most 6 spatially-aggregated elemental field reactions per frame (smooth P99 frame pacing!). */
+  private flushDeferredCausalQueue(): void {
+    let processed = 0;
+    while (this.deferredCausalCount > 0 && processed < 6) {
+      const ev = this.deferredCausalPool[this.deferredCausalHead];
+      this.deferredCausalHead = (this.deferredCausalHead + 1) % MAX_DEFERRED_CAUSAL;
+      this.deferredCausalCount--;
+      processed++;
+
+      const spec = REACTION_BY_ID.get(ev.reactionId);
+      if (!spec) continue;
+
+      const rxDmg = Math.round(
+        ev.damage * spec.damageMultiplier * this.reactionDamageMult * this.getCausalDamageMult()
+      );
+      const splashDmg = Math.round(rxDmg * spec.aoeDamageRatio);
+
+      // ONE aggregated high-impact VFX for the entire field region (zero per-minion VFX storms!)
+      this.shockwavePool.spawn(ev.cx, ev.cz, Math.min(9.5, ev.radius * 0.92), spec.colorHex, 0.42);
+      this.flipbookExplosions.spawnExplosion(
+        ev.cx,
+        1.15,
+        ev.cz,
+        Math.min(6.4, ev.radius * 0.85),
+        spec.colorHex,
+        0.4
+      );
+      this.glowBursts.emitBurst(ev.cx, 0.95, ev.cz, spec.colorHex, 9, {
+        speedMin: 4,
+        speedMax: 12,
+        sizeMin: 0.7,
+        sizeMax: 1.35,
+      });
+
+      if (ev.arcPointCount >= 2) {
+        this.beamPool.spawnFlatArcChain(ev.arcPoints, 1.05, spec.colorHex, 0.56, 0.34, ev.arcPointCount);
+      }
+
+      if (ev.reactionId === 'thunder_overload') {
+        this.beamPool.spawnSkyBolt(ev.cx, ev.cz, 0xe879f9, 0.34);
+      } else if (ev.reactionId === 'magma_quake') {
+        this.spawnImpactDecal(ev.cx, ev.cz, Math.min(5.6, ev.radius * 0.85), 0xf97316);
+        this.triggerShake(0.18, 0.4);
+      }
+
+      let hitCount = 0;
+      const instakillChance = this.appliedMetaBonuses.causalInstakillChance;
+      let instakillPopped = false;
+      this.minionGrid.queryRadius(ev.cx, ev.cz, ev.radius, (j) => {
+        const other = this.minions[j];
+        if (!other.alive || other.dying) return;
+        if (Math.hypot(other.x - ev.cx, other.z - ev.cz) <= ev.radius) {
+          if (spec.applyStatus === 'fragile') other.fragileTimer = Math.max(other.fragileTimer, 5.2);
+          else if (spec.applyStatus === 'conductive') other.conductiveTimer = Math.max(other.conductiveTimer, 4.5);
+          // Rune Affix 「天道斩杀」: causal reaction has a chance to instantly obliterate non-elite minions!
+          const doInstakill = !other.isElite && instakillChance > 0 && Math.random() < instakillChance;
+          const appliedDmg = doInstakill ? Math.max(splashDmg, other.hp + 999) : splashDmg;
+          if (doInstakill && !instakillPopped) {
+            instakillPopped = true;
+            this.addPop(other.x, 2.6, other.z, '☠️ 天道斩杀!', '#f472b6', 1.15, 'reaction');
+          }
+          this.damageMinion(
+            j,
+            appliedDmg,
+            ev.element,
+            spec.knockback * 0.65,
+            spec.launchY * 0.65,
+            [],
+            false,
+            0,
+            false
+          );
+          hitCount++;
+        }
+      });
+
+      if (this.boss && this.boss.alive && Math.hypot(this.boss.x - ev.cx, this.boss.z - ev.cz) <= ev.radius + 2.6) {
+        this.damageBoss(Math.round(splashDmg * 1.2), ev.element);
+      }
+
+      // Lv.4 Lightning Imprint 「引雷共鸣」: elemental reactions trigger nearest Spirit Tower instant volley!
+      if (this.getSlotLevel('lightning') >= 4 && this.towers.length > 0 && this.lv4LightningVolleyCd <= 0) {
+        this.lv4LightningVolleyCd = 0.8;
+        let nearestTw = this.towers[0];
+        let bestD = Infinity;
+        for (const tw of this.towers) {
+          const d = Math.hypot(tw.x - ev.cx, tw.z - ev.cz);
+          if (d < bestD) {
+            bestD = d;
+            nearestTw = tw;
+          }
+        }
+        this.fireTowerInstantVolley(nearestTw, ev.cx, ev.cz);
+      }
+
+      if (ev.reactionId === 'ice_shatter') sfx.playIceShatter(false);
+      else if (ev.reactionId === 'magma_quake') sfx.playHeavySlam();
+      else sfx.playThunder();
+
+      compendium.recordCausal(ev.reactionId);
+      if (ev.reactionId === 'superconduct_shatter' && ev.affectedCells >= 4) {
+        this.recordCausalTrigger(
+          'frost_conduct',
+          `冰面导电 ×${Math.max(hitCount, ev.affectedCells)}`,
+          '❄️⚡',
+          '#38bdf8',
+          ev.cx,
+          ev.cz,
+          true
+        );
+      } else {
+        this.recordCausalTrigger('elemental_reaction', spec.name, spec.icon, spec.cssColor, ev.cx, ev.cz, true);
+      }
+
+      this.bus.emit('reaction:triggered', {
+        reactionId: spec.id,
+        name: spec.name,
+        x: ev.cx,
+        z: ev.cz,
+        damage: rxDmg,
+      });
+    }
+  }
+
+  private spawnDebrisBurst(x: number, y: number, z: number, colorHex: number, count: number): void {
+    let spawned = 0;
+    for (let i = 0; i < MAX_DEBRIS && spawned < count; i++) {
+      const d = this.debris[i];
+      if (d.alive) continue;
+      d.alive = true;
+      d.x = x;
+      d.y = y + 0.35;
+      d.z = z;
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 3.5 + Math.random() * 8;
+      d.vx = Math.cos(ang) * spd + 1.5;
+      d.vz = Math.sin(ang) * spd;
+      d.vy = 3.8 + Math.random() * 5.5;
+      d.rx = Math.random() * 6;
+      d.ry = Math.random() * 6;
+      d.vrx = (Math.random() - 0.5) * 14;
+      d.vry = (Math.random() - 0.5) * 14;
+      d.scale = 0.65 + Math.random() * 0.85;
+      d.life = 0;
+      d.maxLife = 0.45 + Math.random() * 0.28;
+      d.color.setHex(colorHex);
+      spawned++;
+    }
+  }
+
+  private spawnXpGem(x: number, z: number, value: number): void {
+    const g = this.xpGems.find((item) => !item.alive);
+    if (!g) return;
+    g.alive = true;
+    g.x = x;
+    g.y = 0.45;
+    g.z = z;
+    const ang = Math.random() * Math.PI * 2;
+    g.vx = Math.cos(ang) * (2.0 + Math.random() * 2.5);
+    g.vz = Math.sin(ang) * (2.0 + Math.random() * 2.5);
+    g.vy = 4.2 + Math.random() * 2.5;
+    g.value = value;
+    g.life = 0;
+    g.magnetized = false;
+  }
+
+  // ==================== DAMAGE, FIELD REACTIONS & CAUSAL TRIGGERS ====================
+
+  private damageMinion(
+    idx: number,
+    baseDamage: number,
+    element: ElementType,
+    knockX: number,
+    launchY: number,
+    triggers: SpellTrigger[] = [],
+    allowReaction = true,
+    corpseDepth = 0,
+    allowTowerAssist = true
+  ): void {
+    const m = this.minions[idx];
+    if (!m.alive || m.dying) return;
+
+    // Fragile status amplifies ALL incoming damage (+35%, or +70% with Fusion 「九霄极导天狱」)!
+    const fragileMult = this.activeFusions.has('fusion_ice_thunder') ? 1.7 : 1.35;
+    let dmg = m.fragileTimer > 0 ? Math.round(baseDamage * fragileMult) : baseDamage;
+    let reactionTriggered = false;
+    let popPrefix = '';
+    let popColor = '#ffe066';
+
+    // SYNERGY #5: 阵塔协击 — Hero hitting a Conductive-marked enemy prompts nearest Spirit Tower to fire an assist beam!
+    if (allowTowerAssist && m.conductiveTimer > 0 && this.towers.length > 0 && this.towerAssistCooldown <= 0) {
+      m.conductiveTimer = 0;
+      this.towerAssistCooldown = 0.14;
+      let nearestTw = this.towers[0];
+      let bestD = Infinity;
+      for (const tw of this.towers) {
+        const d = Math.hypot(tw.x - m.x, tw.z - m.z);
+        if (d < bestD) {
+          bestD = d;
+          nearestTw = tw;
+        }
+      }
+      this.spawnCausalTether(nearestTw.x, 2.75, nearestTw.z, m.x, 0.95, m.z, 0xe879f9, 1.4, 0.28);
+      this.spawnShockwave(m.x, m.z, 2.8, 0xe879f9);
+      this.glowBursts.emitBurst(m.x, 1.0, m.z, 0xe879f9, 8, { speedMin: 4, speedMax: 11, sizeMin: 0.65, sizeMax: 1.25 });
+      const assistBonus = Math.round((40 + this.level * 10) * this.globalDamageMult * this.getCausalDamageMult());
+      dmg += assistBonus;
+      this.recordCausalTrigger('tower_assist', '阵塔协击', '⛩️⚡', '#a855f7', m.x, m.z, true);
+    }
+
+    // Spatially-aggregated 288-cell Elemental Field Reaction (0.5s per-cell ICD; zero per-minion VFX storm!)
+    if (allowReaction) {
+      const fieldRx = this.elementalField.tryTriggerFieldReaction(m.x, m.z, element, 3.8);
+      if (fieldRx) {
+        const spec = REACTION_BY_ID.get(fieldRx.reactionId);
+        if (spec) {
+          reactionTriggered = true;
+          dmg = Math.round(dmg * spec.damageMultiplier * this.reactionDamageMult * this.getCausalDamageMult());
+          popPrefix = `${spec.icon}${spec.name}! `;
+          popColor = spec.cssColor;
+          knockX = Math.max(knockX, spec.knockback);
+          launchY = Math.max(launchY, spec.launchY);
+          if (spec.applyStatus === 'fragile') m.fragileTimer = Math.max(m.fragileTimer, 5.2);
+          else if (spec.applyStatus === 'conductive') m.conductiveTimer = Math.max(m.conductiveTimer, 4.5);
+
+          this.enqueueDeferredCausal(fieldRx, baseDamage, element);
+
+          if (triggers.includes('on_crit_lightning') && Math.random() < 0.35) {
+            this.strikeSkyLightning(m.x, m.z, Math.round(dmg * 0.85));
+          }
+        }
+      } else if (element === 'water' || element === 'fire' || element === 'wood') {
+        // Lightly imprint elemental residue onto the 288-cell field so single-target projectiles also feed reactions!
+        this.elementalField.paintCircle(element, m.x, m.z, 1.85, 0.56);
+      }
+    }
+
+    if (element === 'water') m.freezeTimer = Math.max(m.freezeTimer, 2.8);
+    else if (element === 'fire') m.burnTimer = Math.max(m.burnTimer, 2.8);
+    else if (element === 'thunder') m.shockTimer = Math.max(m.shockTimer, 0.55);
+    else if (element === 'wood') m.poisonTimer = Math.max(m.poisonTimer, 3.2);
+    else if (element === 'earth') m.squash = 0.22;
+
+    m.hp -= dmg;
+    m.hitFlash = 0.06;
+    m.vx = Math.min(16, m.vx + knockX);
+    m.vy = Math.max(m.vy, launchY);
+
+    if (m.hp <= 0) {
+      m.dying = true;
+      m.dieTimer = 0.16;
+      m.vx = Math.max(6, knockX * 1.4);
+      m.vy = Math.max(4.5, launchY + 2.4);
+      m.spinVel = (Math.random() > 0.5 ? 1 : -1) * 16;
+      this.kills += 1;
+      compendium.recordEnemyKill(m.archetypeId);
+      this.addUltimateChargeInternal(m.isElite ? 22 : 1.35);
+
+      if (m.isElite) {
+        m.isElite = false;
+        this.spawnTreasureChest(m.x, m.z);
+        this.addPop(m.x, 3.4, m.z, '👑 斩杀精英妖将！掉落仙宝灵匣!', '#fde047', 1.32, 'boss_counter');
+        this.events.onToast('🎁 精英妖将掉落【仙宝灵匣】，走近拾取免费获一次三选一！');
+      }
+
+      const meta = ELEMENT_META[element];
+      const burstHex = reactionTriggered ? 0x7ef9ff : meta.colorHex;
+      this.spawnDebrisBurst(m.x, m.y, m.z, burstHex, reactionTriggered ? 6 : 3);
+      this.glowBursts.emitDirectionalSparks(
+        m.x,
+        m.y + 0.65,
+        m.z,
+        Math.max(0.5, knockX),
+        (Math.random() - 0.5) * 1.4,
+        burstHex,
+        reactionTriggered ? 6 : 3
+      );
+      if (reactionTriggered || dmg >= 85 || Math.random() < 0.14) {
+        this.slashArcs.spawnSlash(
+          m.x,
+          m.y + 0.85,
+          m.z,
+          Math.random() * Math.PI * 2,
+          reactionTriggered ? 3.2 : 2.3,
+          burstHex,
+          0.2
+        );
+      }
+      if (Math.random() < 0.36) this.spawnXpGem(m.x, m.z, m.xpValue);
+      sfx.playSliceHit(reactionTriggered);
+      this.bus.emit('enemy:killed', { x: m.x, z: m.z, element, totalKills: this.kills });
+
+      // Trigger: on_kill_explode (Domino Corpse Explosion up to maxCorpseDepth!)
+      if (triggers.includes('on_kill_explode') && corpseDepth < this.maxCorpseDepth && this.corpseBombs.length < 30) {
+        this.corpseBombs.push({
+          x: m.x,
+          z: m.z,
+          delay: 0.13,
+          damage: Math.round(baseDamage * 0.95),
+          element,
+          depth: corpseDepth + 1,
+        });
+      }
+
+      if (reactionTriggered || Math.random() < 0.13) {
+        this.addPop(
+          m.x,
+          m.y + 1.4,
+          m.z,
+          `${popPrefix}${dmg}!`,
+          popColor,
+          reactionTriggered ? 1.06 : 0.78,
+          reactionTriggered ? 'reaction' : 'normal'
+        );
+      }
+    } else {
+      if (Math.random() < 0.34) {
+        this.glowBursts.emitDirectionalSparks(
+          m.x,
+          m.y + 0.6,
+          m.z,
+          Math.max(0.5, knockX),
+          (Math.random() - 0.5) * 1.2,
+          ELEMENT_META[element].colorHex,
+          2,
+          0.6
+        );
+      }
+      sfx.playElementalHit(element);
+    }
+  }
+
+  private damageBoss(baseDamage: number, element: ElementType, shieldIgnoreRatio = 0): void {
+    const b = this.boss;
+    if (!b || !b.alive) return;
+
+    const isCounter = doesCounter(element, b.spec.element);
+    let finalDmg = baseDamage;
+
+    // Tactical Trait: Fire applies Anti-Heal to Wood Boss!
+    if (element === 'fire' && b.spec.trait === 'regen_roots') {
+      if (b.burnAntiHealTimer <= 0) {
+        this.addPop(b.x, 6.2, b.z, '🔥 灼烧禁疗生效!', '#ff7833', 1.2);
+      }
+      b.burnAntiHealTimer = 4.5;
+    }
+
+    // Tactical Trait: Iron Golem resists raw Metal until Wood/Thunder breaks armor!
+    if (b.spec.trait === 'iron_armor' && element === 'metal' && b.stunTimer <= 0) {
+      finalDmg = Math.round(finalDmg * 0.55);
+    }
+
+    if (b.shield > 0) {
+      const sbMult = this.shieldBreakMult;
+      if (isCounter) {
+        let shieldDmg = Math.min(Math.round(baseDamage * 2.4 * sbMult), Math.round(b.maxShield * 0.14));
+        if (b.recentShieldDmg > b.maxShield * 0.22) {
+          shieldDmg = Math.max(8, Math.round(shieldDmg * 0.14));
+        }
+        b.recentShieldDmg += shieldDmg;
+        b.shield = Math.max(0, b.shield - shieldDmg);
+        // Shield absorbs 65% of HP damage unless partially ignored (e.g. Lv5 太虚紫霄劫)!
+        const hpPassThrough = Math.min(0.95, 0.35 + shieldIgnoreRatio * 0.65);
+        finalDmg = Math.round(baseDamage * hpPassThrough);
+        if (b.shield <= 0 || Math.random() < 0.35) {
+          this.addPop(
+            b.x + (Math.random() - 0.5) * 2.5,
+            5.6,
+            b.z,
+            `${ELEMENT_META[element].icon}克制破盾! ${shieldDmg}`,
+            '#7ef9ff',
+            1.2,
+            'boss_counter'
+          );
+        }
+        this.glowBursts.emitDirectionalSparks(b.x - 1.2, 2.8, b.z, 1, (Math.random() - 0.5) * 0.9, ELEMENT_META[element].colorHex, 10);
+        if (Math.random() < 0.55) {
+          this.slashArcs.spawnSlash(
+            b.x - 0.8,
+            2.9,
+            b.z + (Math.random() - 0.5) * 1.6,
+            Math.random() * Math.PI * 2,
+            4.2,
+            ELEMENT_META[element].colorHex,
+            0.22
+          );
+        }
+        if (b.shield <= 0) {
+          b.visual.shieldMesh.visible = false;
+          b.stunTimer = 4.2;
+          this.hitStopTimer = 0.048;
+          this.triggerShake(0.42, 0.95);
+          sfx.playShieldBreak();
+          platform.vibrate('heavy');
+          this.spawnDebrisBurst(b.x, 2.8, b.z, 0x7ef9ff, 32);
+          this.spawnShockwave(b.x, b.z, 8.6, 0x7ef9ff);
+          this.spawnShockwave(b.x, b.z, 5.6, 0xffe066);
+          this.spawnImpactDecal(b.x, b.z, 6.4, 0x7ef9ff);
+          this.slashArcs.spawnCrossSlash(b.x, 2.9, b.z, 6.4, 0x7ef9ff);
+          this.flipbookExplosions.spawnExplosion(b.x, 2.8, b.z, 8.6, 0x7ef9ff, 0.54);
+          this.flipbookExplosions.spawnExplosion(b.x, 2.9, b.z, 6.2, 0xffe066, 0.44);
+          this.glowBursts.emitBurst(b.x, 2.8, b.z, 0x7ef9ff, 34, {
+            speedMin: 7,
+            speedMax: 20,
+            upMin: 3,
+            upMax: 12,
+            sizeMin: 0.9,
+            sizeMax: 1.85,
+            lifeMin: 0.34,
+            lifeMax: 0.72,
+          });
+          this.glowBursts.emitBurst(b.x, 2.8, b.z, 0xffe066, 18, {
+            speedMin: 5,
+            speedMax: 15,
+            sizeMin: 0.8,
+            sizeMax: 1.5,
+          });
+          this.addPop(b.x, 6.8, b.z, '💥 护盾碎裂 · 虚弱易伤!', '#ffe066', 1.4, 'boss_counter');
+          this.bus.emit('boss:shield_broken', { name: b.spec.name, byElement: element });
+        }
+      } else {
+        let chip = Math.min(Math.round(baseDamage * 0.2 * sbMult), Math.round(b.maxShield * 0.04));
+        if (b.recentShieldDmg > b.maxShield * 0.22) {
+          chip = Math.max(4, Math.round(chip * 0.15));
+        }
+        b.recentShieldDmg += chip;
+        b.shield = Math.max(0, b.shield - chip);
+        const hpPassThrough = Math.min(0.85, 0.14 + shieldIgnoreRatio * 0.86);
+        finalDmg = Math.round(baseDamage * hpPassThrough);
+        if (Math.random() < 0.18) {
+          this.addPop(
+            b.x,
+            5.2,
+            b.z,
+            `护盾减伤(${ELEMENT_META[b.weakness].icon}${ELEMENT_META[b.weakness].label}克制!)`,
+            '#fda4af',
+            0.85
+          );
+        }
+      }
+    } else if (b.stunTimer > 0 || isCounter) {
+      finalDmg = Math.round(finalDmg * (b.stunTimer > 0 ? 1.85 : 1.45));
+      this.glowBursts.emitDirectionalSparks(b.x - 1.0, 2.8, b.z, 1, (Math.random() - 0.5) * 0.9, 0xffd166, 7);
+      if (Math.random() < 0.35) {
+        this.slashArcs.spawnSlash(b.x - 0.6, 2.8, b.z, Math.random() * Math.PI * 2, 3.8, 0xffd166, 0.2);
+      }
+      if (Math.random() < 0.45) {
+        this.addPop(b.x + (Math.random() - 0.5) * 2, 5.4, b.z, `${finalDmg}!`, '#ffd166', 1.15);
+      }
+    }
+
+    // Per-hit burst cap (<=4% maxHp) + smooth adaptive tenacity so multi-hit shotguns create a tense 8-15s Boss duel
+    finalDmg = Math.min(finalDmg, Math.round(b.maxHp * 0.04));
+    if (b.recentHpDmg > b.maxHp * 0.085) {
+      finalDmg = Math.max(6, Math.round(finalDmg * 0.14));
+    }
+    b.recentHpDmg += finalDmg;
+    b.hp -= finalDmg;
+    b.hitFlash = 0.07;
+
+    // Boss 50% HP Enraged Phase 2: reignite 45% Shield + 4 staggered red-ring telegraphs + faster attacks!
+    if (b.hp > 0 && b.phase === 1 && b.hp <= b.maxHp * 0.5) {
+      b.phase = 2;
+      b.shield = Math.round(b.maxShield * 0.45);
+      b.visual.shieldMesh.visible = true;
+      b.stunTimer = 0;
+      b.recentShieldDmg = 0;
+      b.recentHpDmg = 0;
+      b.attackTimer = Math.min(b.attackTimer, 1.15);
+
+      this.hitStopTimer = Math.max(this.hitStopTimer, 0.045);
+      this.triggerShake(0.42, 0.92);
+      sfx.playBossPhase2Roar();
+      platform.vibrate('heavy');
+
+      this.spawnShockwave(b.x, b.z, 9.5, 0xff4500);
+      this.spawnShockwave(b.x, b.z, 6.2, 0xfde047);
+      this.flipbookExplosions.spawnExplosion(b.x, 2.8, b.z, 8.8, 0xff5a26, 0.52);
+      this.glowBursts.emitBurst(b.x, 2.8, b.z, 0xff5a26, 26, {
+        speedMin: 6,
+        speedMax: 18,
+        upMin: 3,
+        upMax: 11,
+        sizeMin: 0.85,
+        sizeMax: 1.7,
+      });
+
+      this.spawnBossTelegraph(this.heroX, this.heroZ, 3.0);
+      const offsets: [number, number][] = [
+        [4.2, -4.6],
+        [4.2, 4.6],
+        [-3.5, this.heroZ >= 0 ? -5.8 : 5.8],
+      ];
+      for (const [ox, oz] of offsets) {
+        this.spawnBossTelegraph(
+          Math.max(-16, Math.min(20, this.heroX + ox)),
+          Math.max(-10, Math.min(10, this.heroZ + oz)),
+          2.65
+        );
+      }
+
+      this.addPop(b.x, 6.8, b.z, `🔥 ${b.spec.name} · 狂暴二阶段！护盾重燃！`, '#ff6b35', 1.38, 'boss_counter');
+      this.events.onToast(`🔥 ${b.spec.name}进入狂暴二阶段！护盾重燃并降下红圈，按 Space 极限反斩！`);
+      this.pushHud();
+    }
+
+    if (b.hp <= 0) {
+      b.alive = false;
+      this.scene.remove(b.visual.root);
+      if (b.fresnelShieldMat) b.fresnelShieldMat.dispose();
+      this.kills += 25;
+      this.bossKillsThisRun += 1;
+      compendium.recordBossKill(b.spec.id);
+      this.addUltimateChargeInternal(35);
+      this.hitStopTimer = 0.055;
+      this.triggerShake(0.5, 1.1);
+      sfx.playBreakthrough();
+      platform.vibrate('heavy');
+      this.spawnDebrisBurst(b.x, 2.6, b.z, ELEMENT_META[b.spec.element].colorHex, 40);
+      this.spawnShockwave(b.x, b.z, 10.5, 0xffe066);
+      this.spawnImpactDecal(b.x, b.z, 7.2, 0xffe066);
+      this.slashArcs.spawnCrossSlash(b.x, 2.8, b.z, 7.0, 0xffe066);
+      this.flipbookExplosions.spawnExplosion(b.x, 2.8, b.z, 10.5, 0xffe066, 0.62);
+      this.flipbookExplosions.spawnExplosion(b.x, 2.6, b.z, 8.0, ELEMENT_META[b.spec.element].colorHex, 0.52);
+      this.glowBursts.emitBurst(b.x, 2.6, b.z, 0xffe066, 48, {
+        speedMin: 6,
+        speedMax: 22,
+        upMin: 4,
+        upMax: 14,
+        sizeMin: 1.4,
+        sizeMax: 3.0,
+        lifeMin: 0.45,
+        lifeMax: 0.9,
+      });
+      this.glowBursts.emitBurst(b.x, 2.6, b.z, ELEMENT_META[b.spec.element].colorHex, 30, {
+        speedMin: 5,
+        speedMax: 17,
+        sizeMin: 1.2,
+        sizeMax: 2.4,
+      });
+      for (let i = 0; i < 22; i++) {
+        this.spawnXpGem(b.x + (Math.random() - 0.5) * 6, b.z + (Math.random() - 0.5) * 6, 5);
+      }
+      this.addPop(b.x, 6.0, b.z, `🏆 斩杀 ${b.spec.name}！灵气大爆！`, '#ffe066', 1.45, 'boss_counter');
+      if (!this.towerSealed) {
+        this.towerCharges += 1;
+      }
+      this.bus.emit('boss:killed', { name: b.spec.name, wave: this.wave });
+      analytics.track('boss_kill', {
+        stage_id: this.currentStageId,
+        wave: this.wave,
+        boss_id: b.spec.id,
+        duration_sec: Number(Math.max(0.1, this.elapsed - this.bossSpawnElapsed).toFixed(1)),
+      });
+
+      const stage = getStageSpec(this.currentStageId);
+      const defeatedWave = this.wave;
+      this.boss = null;
+
+      // Stage Clear Victory when Final Stage Boss (Wave 5) falls outside Endless Mode!
+      if (!this.endlessMode && defeatedWave >= stage.totalWaves) {
+        const gateRatio = this.gateHp / Math.max(1, this.gateMaxHp);
+        const stars = gateRatio >= 0.8 ? 3 : gateRatio >= 0.45 ? 2 : 1;
+        const stoneMult = stage.rewardMult * (1 + this.appliedMetaBonuses.stoneGainBonus);
+        const vRes = sectMeta.recordVictory(
+          stage.id,
+          stage.index,
+          stars,
+          this.kills,
+          defeatedWave,
+          this.bossKillsThisRun,
+          this.maxCausalComboThisRun,
+          stage.firstClearStones,
+          stoneMult
+        );
+        compendium.flush();
+        platform.setKeepScreenOn(false);
+        analytics.track('stage_end', {
+          stage_id: stage.id,
+          wave: defeatedWave,
+          result: 'win',
+          duration_sec: Number(Math.max(1, this.elapsed - this.runStartElapsed).toFixed(1)),
+          max_causal_combo: this.maxCausalComboThisRun,
+          avg_fps: this.perfStats.fps,
+          p99_ms: this.perfStats.p99FrameMs,
+          kills: this.kills,
+        });
+        this.ended = true;
+        this.paused = true;
+        this.pushHud();
+        this.events.onVictory?.({
+          stageId: stage.id,
+          stageName: stage.name,
+          stars,
+          kills: this.kills,
+          wave: defeatedWave,
+          realmName: this.getRealmName(),
+          bossKills: this.bossKillsThisRun,
+          maxCausalCombo: this.maxCausalComboThisRun,
+          earnedStones: vRes.earnedStones,
+          firstClearBonus: vRes.firstClearBonus,
+          nextStageId: STAGE_CATALOG[stage.index + 1]?.id ?? null,
+        });
+      } else {
+        this.events.onToast(`🏆 成功斩杀 ${b.spec.name}！迎来第 ${this.wave + 1} 波狂暴妖潮！`);
+        this.wave += 1;
+        this.waveTimer = 0;
+        this.waveEliteSpawned = 0;
+        this.waveQiNodeSpawned = 0;
+        analytics.track('wave_reach', {
+          stage_id: this.currentStageId,
+          wave: this.wave,
+          duration_sec: Number(Math.max(1, this.elapsed - this.runStartElapsed).toFixed(1)),
+          avg_fps: this.perfStats.fps,
+        });
+      }
+    }
+  }
+
+  private gainXp(amount: number): void {
+    // Precise wave target level soft-control (Zero-to-Hero curve!)
+    const baseTarget =
+      WAVE_TARGET_LEVELS[Math.min(WAVE_TARGET_LEVELS.length - 1, Math.max(0, this.wave - 1))];
+    const targetLv = baseTarget + (this.endlessMode ? (this.wave - 5) * 2 : 0);
+    const effectiveAmount = this.level >= targetLv ? Math.max(1, Math.round(amount * 0.48)) : amount;
+    this.xp += effectiveAmount;
+    if (this.xp >= this.xpNext) {
+      this.xp -= this.xpNext;
+      this.level += 1;
+      this.xpNext =
+        XP_TABLE[this.level - 1] ?? Math.round(440 * Math.pow(1.25, Math.max(1, this.level - XP_TABLE.length)));
+      this.heroHp = Math.min(this.heroMaxHp, this.heroHp + 20);
+
+      sfx.playBreakthrough();
+      platform.vibrate('medium');
+      this.triggerShake(0.26, 0.5);
+      this.spawnShockwave(this.heroX, this.heroZ, 8.2, 0xffe066);
+      this.glowBursts.emitRisingQi(this.heroX, this.heroZ, 3.2, 0xfde047, 28);
+      this.slashArcs.spawnCrossSlash(this.heroX, 1.4, this.heroZ, 4.8, 0xfde047);
+      this.minionGrid.queryRadius(this.heroX, this.heroZ, 8.5, (i) => {
+        const m = this.minions[i];
+        if (m.alive && !m.dying && Math.hypot(m.x - this.heroX, m.z - this.heroZ) < 8.5) {
+          this.damageMinion(i, 70 + this.level * 16, 'thunder', 11, 4.5, []);
+        }
+      });
+
+      const realm = this.getRealmName();
+      // Major Realm Breakthrough Milestones: Lv4 筑基 +1 Tower, Lv6 金丹 +1 Free Forge, Lv8 元婴 -10% Global CD!
+      if (this.level === 4 && !this.towerSealed) {
+        this.towerCharges += 1;
+        this.events.onToast('⛩️ 筑基突破红利：额外获赠 +1 灵塔部署！');
+      } else if (this.level === 6) {
+        this.freeForgesLeft += 1;
+        this.events.onToast('☯️ 金丹突破红利：额外获赠 +1 次免费 AI 悟道！');
+      } else if (this.level === 8) {
+        this.realmCdMult *= 0.9;
+        for (const slot of this.spellSlots) {
+          slot.maxCooldown = computeScaledCooldown(
+            slot.spec,
+            slot.level,
+            this.inDomainBuff,
+            this.realmCdMult * this.oathCdMult,
+            slot.branch
+          );
+        }
+        this.events.onToast('⚡ 元婴突破红利：全法术冷却永久 -10%！');
+      }
+
+      this.addPop(this.heroX, 3.4, this.heroZ, `⚡ 境界突破：${realm}！`, '#ffe066', 1.32, 'synergy');
+      this.bus.emit('realm:breakthrough', { level: this.level, realmName: realm });
+      this.paused = true;
+      const buildState = this.getUpgradeBuildState();
+      this.events.onLevelUpChoices(rollUpgrades(buildState, 3), realm, buildState);
+    }
+  }
+
+  // ==================== HELPERS ====================
+
+  private findNearestEnemy(x: number, z: number, maxRange: number): { x: number; z: number } | null {
+    if (this.boss && this.boss.alive && Math.hypot(this.boss.x - x, this.boss.z - z) < maxRange) {
+      return { x: this.boss.x, z: this.boss.z };
+    }
+    let best: { x: number; z: number } | null = null;
+    let bestD = maxRange;
+    this.minionGrid.queryRadius(x, z, maxRange, (i) => {
+      const m = this.minions[i];
+      if (!m.alive || m.dying) return;
+      const d = Math.hypot(m.x - x, m.z - z);
+      if (d < bestD) {
+        bestD = d;
+        best = { x: m.x, z: m.z };
+      }
+    });
+    return best;
+  }
+
+  private rebuildMinionGrid(): void {
+    this.minionGrid.clear();
+    for (let i = 0; i < MAX_MINIONS; i++) {
+      const m = this.minions[i];
+      if (m.alive && !m.dying) {
+        this.minionGrid.insert(i, m.x, m.z);
+      }
+    }
+  }
+
+  private findDensestCluster(): { x: number; z: number } {
+    let sx = 0;
+    let sz = 0;
+    let count = 0;
+    for (let i = 0; i < MAX_MINIONS; i++) {
+      const m = this.minions[i];
+      if (m.alive && !m.dying && m.x < 24) {
+        sx += m.x;
+        sz += m.z;
+        count++;
+      }
+    }
+    if (count === 0) return { x: 8, z: 0 };
+    return { x: sx / count, z: sz / count };
+  }
+
+  private triggerShake(duration: number, mag: number): void {
+    this.shakeTimer = Math.max(this.shakeTimer, duration);
+    this.shakeMag = Math.max(this.shakeMag, mag);
+  }
+
+  private addPop(
+    x: number,
+    y: number,
+    z: number,
+    text: string,
+    color: string,
+    scale = 1,
+    tier: 'normal' | 'reaction' | 'synergy' | 'boss_counter' = 'normal'
+  ): void {
+    let numValue: number | undefined;
+    let reactionKey: string | undefined;
+    let reactionCount: number | undefined;
+
+    if (tier === 'normal') {
+      const m = /^(\d+)!?$/.exec(text.trim());
+      if (m) {
+        numValue = parseInt(m[1], 10);
+        // Aggregate same-color numeric damage pops within 1.8 units & 0.12s to prevent visual clutter
+        for (let i = this.pops.length - 1; i >= 0; i--) {
+          const existing = this.pops[i];
+          if (
+            existing.tier === 'normal' &&
+            existing.numValue !== undefined &&
+            existing.color === color &&
+            this.elapsed - existing.createdAt <= 0.12 &&
+            Math.hypot(existing.worldX - x, existing.worldZ - z) <= 1.8
+          ) {
+            existing.numValue += numValue;
+            existing.text = `${existing.numValue}!`;
+            existing.life = Math.min(existing.life, 0.06);
+            existing.scale = Math.min(1.12, Math.max(existing.scale, scale) + 0.04);
+            return;
+          }
+        }
+      }
+      // Cap simultaneous normal numeric pops to 20 (evicting oldest normal pop)
+      let normalCount = 0;
+      let oldestNormalIdx = -1;
+      for (let i = 0; i < this.pops.length; i++) {
+        if (this.pops[i].tier === 'normal') {
+          normalCount++;
+          if (oldestNormalIdx === -1) oldestNormalIdx = i;
+        }
+      }
+      if (normalCount >= 20 && oldestNormalIdx >= 0) {
+        this.pops.splice(oldestNormalIdx, 1);
+      }
+    } else {
+      // Merge identical reaction pops within 0.45s into a crisp stacked counter (e.g. "❄️碎冰爆击! ×3 · 1840!")
+      if (tier === 'reaction') {
+        const trimmed = text.trim();
+        const rxMatch = /^(.+?!)\s*(\d+)!?$/.exec(trimmed);
+        reactionKey = rxMatch ? rxMatch[1] : trimmed;
+        numValue = rxMatch ? parseInt(rxMatch[2], 10) : undefined;
+        reactionCount = 1;
+        for (let i = this.pops.length - 1; i >= 0; i--) {
+          const existing = this.pops[i];
+          if (
+            existing.tier === 'reaction' &&
+            existing.reactionKey === reactionKey &&
+            this.elapsed - existing.createdAt <= 0.45
+          ) {
+            existing.reactionCount = (existing.reactionCount ?? 1) + 1;
+            if (numValue !== undefined) {
+              existing.numValue = (existing.numValue ?? 0) + numValue;
+              existing.text = `${reactionKey} ×${existing.reactionCount} · ${existing.numValue}!`;
+            } else {
+              existing.text = `${reactionKey} ×${existing.reactionCount}`;
+            }
+            existing.life = Math.min(existing.life, 0.12);
+            existing.scale = Math.min(1.24, Math.max(existing.scale, scale) + 0.04);
+            return;
+          }
+        }
+      }
+
+      // Cap special pill pops cleanly to 16
+      let pillCount = 0;
+      let oldestPillIdx = -1;
+      for (let i = 0; i < this.pops.length; i++) {
+        if (this.pops[i].tier !== 'normal') {
+          pillCount++;
+          if (oldestPillIdx === -1) oldestPillIdx = i;
+        }
+      }
+      if (pillCount >= 16 && oldestPillIdx >= 0) {
+        this.pops.splice(oldestPillIdx, 1);
+      }
+    }
+
+    this.pops.push({
+      worldX: x,
+      worldY: y,
+      worldZ: z,
+      text,
+      color,
+      scale,
+      life: 0,
+      maxLife: tier === 'normal' ? 0.68 : 0.96,
+      vy: tier === 'normal' ? 3.2 : 2.35,
+      tier,
+      createdAt: this.elapsed,
+      numValue,
+      reactionKey,
+      reactionCount,
+    });
+  }
+
+  // ==================== MAIN SIMULATION LOOP ====================
+
+  private loop = (ts: number): void => {
+    const rawDt = Math.min(0.05, Math.max(0.001, (ts - this.lastTs) / 1000));
+    this.lastTs = ts;
+    const frameStart = performance.now();
+
+    // Fire queued irreversible Lv.3 Branch Evolution modals cleanly one after another!
+    if (!this.paused && !this.ended && this.pendingBranchQueue.length > 0) {
+      const slotKey = this.pendingBranchQueue.shift()!;
+      const slot = this.spellSlots.find((s) => s.slotKey === slotKey);
+      if (slot && !slot.branch) {
+        this.paused = true;
+        this.events.onBranchEvolution?.(slotKey, SKILL_BRANCHES[slotKey]);
+      }
+    }
+
+    if (this.onTitleScreen) {
+      this.elapsed += rawDt;
+      this.diorama.baguaDisc.rotation.z += rawDt * 0.45;
+      this.diorama.floatingCrystals.forEach((c, idx) => {
+        c.rotation.y += rawDt * 1.1;
+        c.position.y = 1.8 + Math.sin(this.elapsed * 2.2 + idx) * 0.22;
+      });
+      this.heroVisual.bodyGroup.position.y = Math.sin(this.elapsed * 3.6) * 0.16;
+      this.heroVisual.auraRing.rotation.z += rawDt * 1.8;
+      this.orbitAngle += rawDt * 2.4;
+      for (let s = 0; s < this.orbitSwordCount; s++) {
+        const ang = this.orbitAngle + (s / Math.max(1, this.orbitSwordCount)) * Math.PI * 2;
+        const sw = this.heroVisual.orbitSwords[s];
+        sw.position.set(Math.cos(ang) * 2.8, 0, Math.sin(ang) * 2.8);
+        sw.rotation.y = -ang + Math.PI / 2;
+      }
+    } else if (!this.paused && !this.ended) {
+      if (this.hitStopTimer > 0) {
+        this.hitStopTimer -= rawDt;
+      } else {
+        const dt = rawDt * (this.speed2x ? 1.65 : 1.0);
+        this.elapsed += dt;
+        this.updateSimulation(dt);
+      }
+    }
+
+    this.syncInstancedVisuals();
+    this.updateCamera(rawDt);
+    this.renderer.info.reset();
+    if (this.qualityPreset === 'eco') {
+      this.renderer.render(this.scene, this.camera);
+    } else {
+      this.composer.render();
+    }
+    this.renderHudOverlay();
+
+    const frameWorkMs = performance.now() - frameStart;
+    this.frameMsRing[this.frameMsRingIdx] = frameWorkMs;
+    this.frameMsRingIdx = (this.frameMsRingIdx + 1) % 60;
+    if (this.frameMsRingFilled < 60) this.frameMsRingFilled += 1;
+
+    this.perfSampleTimer += rawDt;
+    this.perfFrameCount += 1;
+    this.perfFrameMsAccum += frameWorkMs;
+    if (this.perfSampleTimer >= 0.5) {
+      const fps = Math.round(this.perfFrameCount / Math.max(0.05, this.perfSampleTimer));
+      const frameMs = Math.round((this.perfFrameMsAccum / Math.max(1, this.perfFrameCount)) * 10) / 10;
+      const n = this.frameMsRingFilled;
+      for (let i = 0; i < n; i++) this.frameMsSorted[i] = this.frameMsRing[i];
+      this.frameMsSorted.subarray(0, n).sort();
+      const p99FrameMs =
+        n > 0 ? Math.round(this.frameMsSorted[Math.min(n - 1, Math.floor(n * 0.99))] * 10) / 10 : frameMs;
+      const drawCalls = this.renderer.info.render.calls;
+      const triangles = this.renderer.info.render.triangles;
+      const activeFieldCells = this.elementalField.getActiveCellCount();
+      this.perfStats = { fps, frameMs, p99FrameMs, drawCalls, triangles, activeFieldCells };
+      (window as unknown as Record<string, unknown>).__XIANXIA_PERF__ = {
+        ...this.perfStats,
+        qualityPreset: this.qualityPreset,
+        geometries: this.renderer.info.memory.geometries,
+        textures: this.renderer.info.memory.textures,
+      };
+      this.perfSampleTimer = 0;
+      this.perfFrameCount = 0;
+      this.perfFrameMsAccum = 0;
+    }
+
+    this.hudSyncTimer += rawDt;
+    if (this.hudSyncTimer >= 0.1) {
+      this.hudSyncTimer = 0;
+      this.pushHud();
+    }
+
+    this.rafId = requestAnimationFrame(this.loop);
+  };
+
+  private updateSimulation(dt: number): void {
+    // Rebuild zero-GC spatial hash grid (~0.04ms) & step 288-cell Five-Element Spirit Field!
+    this.rebuildMinionGrid();
+    this.elementalField.step(dt);
+    this.fieldGroundMat.uniforms.uTime.value = this.elapsed;
+
+    // 0. Causal Combo Decay, Ultimate Timer, Perfect Dash Buff & Assist Cooldowns
+    if (this.ultimateActiveLeft > 0) {
+      this.ultimateActiveLeft = Math.max(0, this.ultimateActiveLeft - dt);
+      if (this.ultimateActiveLeft <= 0) {
+        this.syncOrbitSwords();
+      }
+    }
+    if (this.perfectDashBuffLeft > 0) {
+      this.perfectDashBuffLeft = Math.max(0, this.perfectDashBuffLeft - dt);
+    }
+    if (this.omniscientElementLeft > 0) {
+      this.omniscientElementLeft = Math.max(0, this.omniscientElementLeft - dt);
+      if (this.omniscientElementLeft <= 0) {
+        this.omniscientElement = null;
+      }
+    }
+    if (this.lv4LightningVolleyCd > 0) this.lv4LightningVolleyCd = Math.max(0, this.lv4LightningVolleyCd - dt);
+    if (this.bossGateShieldGrace > 0) this.bossGateShieldGrace = Math.max(0, this.bossGateShieldGrace - dt);
+    if (this.towerAssistCooldown > 0) this.towerAssistCooldown = Math.max(0, this.towerAssistCooldown - dt);
+    if (this.causalDecayTimer > 0) {
+      this.causalDecayTimer -= dt;
+      if (this.causalDecayTimer <= 0) {
+        this.causalCombo = 0;
+        this.causalTierReached = 0;
+      }
+    }
+    for (let i = this.causalFeed.length - 1; i >= 0; i--) {
+      this.causalFeed[i].timeLeft -= dt;
+      if (this.causalFeed[i].timeLeft <= 0) {
+        this.causalFeed.splice(i, 1);
+      }
+    }
+
+    // 1. Diorama Ambience
+    this.diorama.baguaDisc.rotation.z += dt * 0.55;
+    this.diorama.floatingCrystals.forEach((c, idx) => {
+      c.rotation.y += dt * 1.4;
+      c.position.y = 1.8 + Math.sin(this.elapsed * 2.4 + idx) * 0.25;
+    });
+    if (this.gateFlash > 0) this.gateFlash = Math.max(0, this.gateFlash - dt * 3);
+    const barMat = this.diorama.gateBarrier.material as THREE.MeshBasicMaterial;
+    barMat.color.setHex(this.gateFlash > 0.1 ? 0xff4d4d : 0x38e8d8);
+    barMat.opacity = 0.2 + this.gateFlash * 0.45 + Math.sin(this.elapsed * 3) * 0.04;
+
+    // 2. 5-Wave Stage Script, Dynamic Field Encounters (Elites & Qi Nodes) & Swarm Spawning
+    const waveSpec = getStageWaveSpec(this.currentStageId, this.wave);
+    this.waveTimer += dt;
+    if (!waveSpec.bossId && this.waveTimer >= waveSpec.durationSec) {
+      this.wave += 1;
+      this.waveTimer = 0;
+      this.waveEliteSpawned = 0;
+      this.waveQiNodeSpawned = 0;
+      analytics.track('wave_reach', {
+        stage_id: this.currentStageId,
+        wave: this.wave,
+        duration_sec: Number(Math.max(1, this.elapsed - this.runStartElapsed).toFixed(1)),
+        avg_fps: this.perfStats.fps,
+      });
+      this.addPop(this.heroX, 3.6, this.heroZ, `⚔️ 第 ${this.wave} 波妖潮来袭!`, '#fde047', 1.24, 'synergy');
+    }
+    if (waveSpec.bossId && this.bossSpawnedForWave < this.wave && this.waveTimer >= 2.2) {
+      this.bossSpawnedForWave = this.wave;
+      this.spawnBoss(waveSpec.bossId);
+    }
+
+    // Spawn 👑 Elite Demon Generals (Wave 2 @ 12s; Wave 4 @ 10s & 32s; Endless @ 14s) -> drop 🎁 Treasure Chests!
+    const eliteQuota = this.wave === 2 ? 1 : this.wave === 4 ? 2 : this.wave >= 6 ? 1 : 0;
+    const nextEliteTime = this.waveEliteSpawned === 0 ? 10.5 : 31.0;
+    if (this.waveEliteSpawned < eliteQuota && this.waveTimer >= nextEliteTime) {
+      this.waveEliteSpawned += 1;
+      const ez = (Math.random() - 0.5) * 14;
+      this.spawnMinion(ARENA_BOUNDS.spawnX - 1.5, ez, true);
+      this.addPop(21, 3.8, ez, '👑 精英妖将现身！击杀掉仙宝灵匣!', '#fde047', 1.24, 'boss_counter');
+    }
+
+    // Spawn ⛩️ Qi Gathering Capture Nodes (Wave 2 @ 20s; Wave 4 @ 20s; Endless @ 24s)
+    const qiQuota = this.wave === 2 || this.wave === 4 || this.wave >= 6 ? 1 : 0;
+    if (this.waveQiNodeSpawned < qiQuota && this.waveTimer >= 20.0) {
+      this.waveQiNodeSpawned += 1;
+      this.spawnQiNode(-3 + Math.random() * 12, (Math.random() - 0.5) * 12);
+    }
+
+    // Update Active Field Encounters (Qi Capture Nodes & Treasure Chests)
+    this.updateFieldEvents(dt);
+
+    const activeCount = this.minions.reduce((acc, m) => acc + (m.alive ? 1 : 0), 0);
+    const effectiveRate =
+      activeCount < waveSpec.targetDensity * 0.55
+        ? waveSpec.spawnRate * 1.35
+        : activeCount < waveSpec.targetDensity
+          ? waveSpec.spawnRate
+          : 1.5;
+    this.spawnAccum += dt * effectiveRate;
+    while (this.spawnAccum >= 1) {
+      this.spawnAccum -= 1;
+      this.spawnMinion();
+    }
+
+    this.burstTimer -= dt;
+    if (this.burstTimer <= 0) {
+      this.burstTimer = waveSpec.burstInterval ?? 9;
+      const surgeZ = (Math.random() - 0.5) * 14;
+      const count = waveSpec.burstSize ?? 36;
+      for (let i = 0; i < count; i++) {
+        this.spawnMinion(
+          ARENA_BOUNDS.spawnX + Math.random() * 6,
+          Math.max(-11.8, Math.min(11.8, surgeZ + (Math.random() - 0.5) * 9))
+        );
+      }
+      this.addPop(22, 3.5, surgeZ, '👹 妖潮冲锋!', '#fb7185', 1.15);
+    }
+
+    // 3. Movable Hero Control + 0-GC AutoPilot Solver (yields immediately to manual keyboard/joystick input!)
+    let inX = this.joystick.dx;
+    let inZ = this.joystick.dz;
+    if (this.keys.has('a') || this.keys.has('arrowleft')) inX -= 1;
+    if (this.keys.has('d') || this.keys.has('arrowright')) inX += 1;
+    if (this.keys.has('w') || this.keys.has('arrowup')) inZ -= 1;
+    if (this.keys.has('s') || this.keys.has('arrowdown')) inZ += 1;
+    if (this.autoPilotEnabled) {
+      const autoRes = autoPilot.solve(
+        {
+          heroX: this.heroX,
+          heroZ: this.heroZ,
+          manualDx: inX,
+          manualDz: inZ,
+          dt,
+          dashCooldown: this.dashCooldown,
+          bounds: ARENA_BOUNDS,
+          telegraphs: this.telegraphs,
+          fieldEvents: this.fieldEvents,
+          enemies: this.minions,
+          boss: this.boss,
+        },
+        this.autoMoveScratch
+      );
+      if (autoRes.active) {
+        inX = autoRes.dx;
+        inZ = autoRes.dz;
+        if (autoRes.shouldDash && this.dashCooldown <= 0 && this.dashTimer <= 0) {
+          this.heroFacingX = Math.abs(inX) > 0.15 ? Math.sign(inX) : this.heroFacingX;
+          this.triggerDash();
+        }
+      }
+    }
+    const inLen = Math.hypot(inX, inZ);
+    if (inLen > 1) {
+      inX /= inLen;
+      inZ /= inLen;
+    }
+
+    if (this.dashCooldown > 0) this.dashCooldown = Math.max(0, this.dashCooldown - dt);
+    if (this.heroInvuln > 0) this.heroInvuln = Math.max(0, this.heroInvuln - dt);
+
+    const moveSpeed = 14.5;
+    if (this.dashTimer > 0) {
+      this.dashTimer -= dt;
+      this.heroVx = this.dashDirX * 36;
+      this.heroVz = this.dashDirZ * 36;
+      this.dashGhostAccum += dt;
+      if (this.dashGhostAccum >= 0.032) {
+        this.dashGhostAccum = 0;
+        this.spawnDashGhost();
+      }
+      // Mid-dash pass-through Boss red telegraph also triggers Perfect Dash Counter!
+      if (!this.perfectDashTriggeredThisDash) {
+        for (const tg of this.telegraphs) {
+          if (Math.hypot(tg.x - this.heroX, tg.z - this.heroZ) <= tg.radius + 2.0) {
+            this.activatePerfectDashCounter();
+            break;
+          }
+        }
+      }
+      if (this.dashTimer <= 0) {
+        this.triggerDashCompletionEffects();
+      }
+    } else {
+      const accel = 1 - Math.exp(-16 * dt);
+      this.heroVx += (inX * moveSpeed - this.heroVx) * accel;
+      this.heroVz += (inZ * moveSpeed - this.heroVz) * accel;
+    }
+
+    this.heroX = Math.max(ARENA_BOUNDS.minX, Math.min(ARENA_BOUNDS.maxX, this.heroX + this.heroVx * dt));
+    this.heroZ = Math.max(ARENA_BOUNDS.minZ, Math.min(ARENA_BOUNDS.maxZ, this.heroZ + this.heroVz * dt));
+    if (Math.abs(this.heroVx) > 0.3) this.heroFacingX = Math.sign(this.heroVx);
+
+    // Check if Hero is standing inside a Bagua Sword Domain!
+    this.inDomainBuff = this.areaEffects.some(
+      (ae) => ae.kind === 'sword_domain' && Math.hypot(ae.x - this.heroX, ae.z - this.heroZ) <= ae.radius
+    );
+    const auraMat = this.heroVisual.auraRing.material as THREE.MeshBasicMaterial;
+    auraMat.color.setHex(this.ultimateActiveLeft > 0 || this.inDomainBuff ? 0xfde047 : 0x5ce1e6);
+
+    if (this.inDomainBuff) {
+      this.heroDomainSparkTimer -= dt;
+      if (this.heroDomainSparkTimer <= 0) {
+        this.heroDomainSparkTimer = 0.065;
+        this.glowBursts.emitRisingQi(this.heroX, this.heroZ, 1.35, 0xfde047, 3);
+      }
+    }
+
+    this.heroVisual.root.position.set(this.heroX, 0, this.heroZ);
+    this.heroVisual.bodyGroup.position.y = Math.sin(this.elapsed * 5.2) * 0.14;
+    this.heroVisual.bodyGroup.rotation.z = -this.heroVx * 0.022;
+    this.heroVisual.bodyGroup.rotation.x = this.heroVz * 0.02;
+    this.heroVisual.auraRing.rotation.z += dt * (this.inDomainBuff ? 5.0 : 2.2);
+
+    // 4. Orbital Bodyguard Swords + SYNERGY #2 (护体炎剑: ignite orbiting swords near Fire Vortex or Mastery!)
+    const wasOrbitFire = this.orbitFireMastery || this.orbitFireTimer > 0;
+    if (this.orbitFireTimer > 0) {
+      this.orbitFireTimer = Math.max(0, this.orbitFireTimer - dt);
+    }
+    for (const ae of this.areaEffects) {
+      if (
+        ae.kind === 'vortex' &&
+        ae.element === 'fire' &&
+        Math.hypot(ae.x - this.heroX, ae.z - this.heroZ) <= ae.radius + 2.2
+      ) {
+        if (!wasOrbitFire) {
+          sfx.playFireIgnite();
+          this.glowBursts.emitBurst(this.heroX, 1.2, this.heroZ, 0xff5a26, 14, {
+            speedMin: 4,
+            speedMax: 11,
+            sizeMin: 0.7,
+            sizeMax: 1.35,
+          });
+          this.recordCausalTrigger('orbit_fire', '护体炎剑', '🔥🌀', '#f97316', this.heroX, this.heroZ, true);
+        }
+        this.orbitFireTimer = Math.max(this.orbitFireTimer, 6.0);
+        break;
+      }
+    }
+    const orbitFireActive = this.orbitFireMastery || this.orbitFireTimer > 0;
+    this.syncOrbitSwordFireTint(orbitFireActive);
+    if (orbitFireActive && Math.random() < dt * 4.5) {
+      this.elementalField.paintCircle('fire', this.heroX, this.heroZ, 2.8, 0.72);
+    }
+
+    const swordSlot = this.spellSlots.find((s) => s.slotKey === 'sword');
+    const swordLv = swordSlot?.level ?? 1;
+    this.orbitAngle += dt * (3.8 + swordLv * 0.25) * (this.inDomainBuff ? 1.35 : 1) * (orbitFireActive ? 1.15 : 1);
+    const orbitRadius = 3.15 + swordLv * 0.12;
+    for (const [k, v] of this.orbitHitCooldown.entries()) {
+      if (v - dt <= 0) this.orbitHitCooldown.delete(k);
+      else this.orbitHitCooldown.set(k, v - dt);
+    }
+
+    const orbitElem: ElementType = orbitFireActive ? 'fire' : 'metal';
+    const orbitDmgMult = (orbitFireActive ? 1.35 : 1.0) * this.getEffectiveDamageMult();
+    const activeOrbitCount = this.ultimateActiveLeft > 0 ? 12 : this.orbitSwordCount;
+    this.syncOrbitSwords();
+    for (let s = 0; s < activeOrbitCount; s++) {
+      const ang = this.orbitAngle + (s / activeOrbitCount) * Math.PI * 2;
+      const sw = this.heroVisual.orbitSwords[s];
+      const lx = Math.cos(ang) * orbitRadius;
+      const lz = Math.sin(ang) * orbitRadius;
+      sw.position.set(lx, 0, lz);
+      sw.rotation.y = -ang + Math.PI / 2;
+
+      const wx = this.heroX + lx * 0.8;
+      const wz = this.heroZ + lz * 0.8;
+      if (orbitFireActive && Math.random() < 0.08) {
+        this.glowBursts.emitTrail(wx, 1.0, wz, 0xff5a26, 0.8);
+      }
+      this.minionGrid.queryRadius(wx, wz, 1.35, (i) => {
+        if (this.orbitHitCooldown.has(i)) return;
+        const m = this.minions[i];
+        if (!m.alive || m.dying) return;
+        if (Math.hypot(m.x - wx, m.z - wz) < 1.25) {
+          this.orbitHitCooldown.set(i, 0.2);
+          if (Math.random() < 0.22) {
+            this.slashArcs.spawnSlash(wx, 1.05, wz, -ang, 2.2, orbitFireActive ? 0xff5a26 : 0xffe066, 0.18);
+          }
+          this.damageMinion(
+            i,
+            Math.round((26 + swordLv * 10) * orbitDmgMult),
+            orbitElem,
+            orbitFireActive ? 8.5 : 6.2,
+            orbitFireActive ? 3.2 : 2.4,
+            swordSlot?.spec.triggers ?? []
+          );
+        }
+      });
+      if (this.boss && this.boss.alive && !this.orbitHitCooldown.has(-99)) {
+        if (Math.hypot(this.boss.x - wx, this.boss.z - wz) < 3.1) {
+          this.orbitHitCooldown.set(-99, 0.24);
+          this.damageBoss(Math.round((24 + swordLv * 9) * orbitDmgMult), orbitElem);
+        }
+      }
+    }
+
+    // 5. Auto-Cast All Unlocked Equipped Spells (Domain +45%, Perfect Dash +35%, Ultimate Avatar ×2.0!)
+    const cdTickRate =
+      (this.inDomainBuff ? 1.45 : 1.0) *
+      (this.perfectDashBuffLeft > 0 ? 1.35 : 1.0) *
+      (this.ultimateActiveLeft > 0 ? 2.0 : 1.0);
+    for (const slot of this.spellSlots) {
+      if (!slot.unlocked) continue;
+      slot.cooldownLeft -= dt * cdTickRate;
+      if (slot.cooldownLeft <= 0) {
+        this.castSlot(slot);
+      }
+    }
+
+    // 6. Deployed 3D Spirit Towers + Multi-Tower Laser Grid!
+    let towersChanged = false;
+    for (let t = this.towers.length - 1; t >= 0; t--) {
+      const tw = this.towers[t];
+      const spec = TOWER_CATALOG[tw.kind];
+      tw.lifeLeft -= dt;
+      tw.visual.topCrystal.rotation.y += dt * 3.2;
+      tw.visual.topCrystal.position.y = 2.65 + Math.sin(this.elapsed * 4 + t) * 0.22;
+      tw.visual.rangeRing.rotation.z += dt * 0.6;
+
+      // Lv.4 Ice Imprint 「寒脉聚塔」: Spirit Towers standing on Frost Field gain +30% attack speed!
+      const iceTowerHaste =
+        this.getSlotLevel('ice') >= 4 && this.elementalField.isOnIce(tw.x, tw.z) ? 1.3 : 1.0;
+      tw.fireTimer -= dt * iceTowerHaste;
+      if (tw.fireTimer <= 0) {
+        tw.fireTimer = spec.fireInterval;
+        const dmg = Math.round((spec.baseDamage + this.level * 6) * this.globalDamageMult);
+        if (tw.kind === 'thunder_pagoda') {
+          this.execLightningChain({
+            originX: tw.x,
+            originZ: tw.z,
+            maxTargets: 10,
+            damage: dmg,
+            element: 'thunder',
+            colorHex: spec.colorHex,
+            range: spec.range,
+          });
+        } else if (tw.kind === 'frost_altar') {
+          this.elementalField.paintCircle('water', tw.x, tw.z, spec.range * 0.65, 1.0);
+          this.spawnShockwave(tw.x, tw.z, spec.range * 0.72, spec.colorHex);
+          sfx.playIceShatter(false);
+          const frostR = spec.range * 0.72;
+          this.minionGrid.queryRadius(tw.x, tw.z, frostR, (i) => {
+            const m = this.minions[i];
+            if (m.alive && !m.dying && Math.hypot(m.x - tw.x, m.z - tw.z) <= frostR) {
+              this.damageMinion(i, dmg, 'water', 2.5, 1.4, []);
+            }
+          });
+          if (this.boss && this.boss.alive && Math.hypot(this.boss.x - tw.x, this.boss.z - tw.z) <= spec.range) {
+            this.damageBoss(dmg * 1.5, 'water');
+          }
+        } else {
+          const target = this.findNearestEnemy(tw.x, tw.z, spec.range);
+          const baseAng = target ? Math.atan2(target.z - tw.z, target.x - tw.x) : 0;
+          for (let k = -2; k <= 2; k++) {
+            const ang = baseAng + k * 0.14;
+            this.spawnProjectile({
+              x: tw.x + 0.6,
+              z: tw.z,
+              vx: Math.cos(ang) * 32,
+              vz: Math.sin(ang) * 32,
+              damage: dmg,
+              element: 'metal',
+              pierce: 4,
+              scale: 1.05,
+              colorHex: spec.colorHex,
+              trajectory: 'homing',
+            });
+          }
+        }
+      }
+
+      if (tw.lifeLeft <= 0) {
+        this.scene.remove(tw.visual.root);
+        this.towers.splice(t, 1);
+        towersChanged = true;
+      }
+    }
+    if (towersChanged) this.rebuildTowerLinks();
+
+    // Update Multi-Tower Laser Barrier Grid Cutting (marks enemies Conductive for 阵塔协击!)
+    for (const lnk of this.towerLinks) {
+      const a = this.towers[lnk.aIdx];
+      const b = this.towers[lnk.bIdx];
+      if (!a || !b) continue;
+      updateTowerLaserFence(lnk.visual, this.elapsed);
+      lnk.tickTimer -= dt;
+      if (lnk.tickTimer <= 0) {
+        lnk.tickTimer = 0.22;
+        const laserDmg = Math.round((34 + this.level * 7) * this.globalDamageMult * this.getCausalDamageMult());
+        let zappedSpark = 0;
+        const lMinX = Math.min(a.x, b.x) - 1.3;
+        const lMaxX = Math.max(a.x, b.x) + 1.3;
+        const lMinZ = Math.min(a.z, b.z) - 1.3;
+        const lMaxZ = Math.max(a.z, b.z) + 1.3;
+        this.minionGrid.queryRect(lMinX, lMaxX, lMinZ, lMaxZ, (i) => {
+          const m = this.minions[i];
+          if (m.alive && !m.dying && distPointToSegment(m.x, m.z, a.x, a.z, b.x, b.z) <= 1.15) {
+            m.conductiveTimer = Math.max(m.conductiveTimer, 4.8);
+            if (this.activeFusions.has('fusion_tower_sword')) {
+              m.fragileTimer = Math.max(m.fragileTimer, 4.0);
+            }
+            this.elementalField.paintCircle('thunder', m.x, m.z, 1.9, 0.8);
+            if (zappedSpark < 4) {
+              this.glowBursts.emitBurst(m.x, 1.15, m.z, 0xe879f9, 4, {
+                speedMin: 3,
+                speedMax: 9,
+                sizeMin: 0.65,
+                sizeMax: 1.2,
+              });
+              zappedSpark++;
+            }
+            this.damageMinion(i, laserDmg, 'thunder', 4.5, 2.0, [], true, 0, false);
+          }
+        });
+        if (this.boss && this.boss.alive && distPointToSegment(this.boss.x, this.boss.z, a.x, a.z, b.x, b.z) <= 2.4) {
+          this.damageBoss(laserDmg * 1.2, 'thunder');
+        }
+      }
+    }
+
+    // Update SYNERGY #6: 三塔诛仙大阵 (Tri-Tower Immortal-Slaying Array)
+    for (const arr of this.triTowerArrays) {
+      updateTriTowerArrayMesh(arr.visual, this.elapsed, dt);
+      arr.sparkTimer -= dt;
+      if (arr.sparkTimer <= 0) {
+        arr.sparkTimer = 0.11;
+        this.glowBursts.emitRisingQi(arr.visual.centerX, arr.visual.centerZ, arr.visual.radius * 0.72, 0xe879f9, 3);
+        this.glowBursts.emitRisingQi(arr.visual.centerX, arr.visual.centerZ, arr.visual.radius * 0.45, 0xfde047, 2);
+      }
+      arr.tickTimer -= dt;
+      if (arr.tickTimer <= 0) {
+        arr.tickTimer = 0.28;
+        this.elementalField.paintCircle('fire', arr.visual.centerX, arr.visual.centerZ, arr.visual.radius * 0.68, 0.72);
+        const arrayMult = this.triTowerMastery ? 1.65 : 1.0;
+        const arrayDmg = Math.round((36 + this.level * 9) * arrayMult * this.globalDamageMult * this.getCausalDamageMult());
+        this.minionGrid.queryRadius(arr.visual.centerX, arr.visual.centerZ, arr.visual.radius, (i) => {
+          const m = this.minions[i];
+          if (m.alive && !m.dying && Math.hypot(m.x - arr.visual.centerX, m.z - arr.visual.centerZ) <= arr.visual.radius) {
+            m.conductiveTimer = Math.max(m.conductiveTimer, 4.5);
+            this.damageMinion(i, arrayDmg, 'fire', 2.4, 1.4, [], true, 0, false);
+          }
+        });
+        if (
+          this.boss &&
+          this.boss.alive &&
+          Math.hypot(this.boss.x - arr.visual.centerX, this.boss.z - arr.visual.centerZ) <= arr.visual.radius + 3.4
+        ) {
+          // Shreds Boss shields inside the Immortal-Slaying Triangle (capped cleanly per tick)
+          if (this.boss.shield > 0) {
+            const triShred = Math.min(Math.round(arrayDmg * 1.4), Math.round(this.boss.maxShield * 0.06));
+            this.boss.shield = Math.max(0, this.boss.shield - triShred);
+          }
+          this.damageBoss(arrayDmg * 1.4, this.boss.weakness);
+        }
+      }
+    }
+
+    // 7. Update Projectiles (Homing, Boomerang, Fire-Infusion Synergy, Hit-Split Trigger!)
+    for (let pIdx = 0; pIdx < MAX_PROJECTILES; pIdx++) {
+      const p = this.projectiles[pIdx];
+      if (!p.alive) continue;
+      p.age += dt;
+      p.life -= dt;
+
+      // Trajectory Stage 2: Boomerang Return OR Homing Steering!
+      if (p.trajectory === 'boomerang') {
+        if (!p.returning && p.age >= 0.55) {
+          p.returning = true;
+          p.hitSet.clear(); // Double-mow everything on the way back!
+          p.pierceLeft = Math.max(4, p.pierceLeft + 3);
+        }
+        if (p.returning) {
+          const dx = this.heroX - p.x;
+          const dz = this.heroZ - p.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist < 1.3) {
+            p.alive = false;
+            this.swordRibbons.detachRibbon(p.ribbonId);
+            p.ribbonId = -1;
+            continue;
+          }
+          p.vx += ((dx / dist) * p.speed * 1.25 - p.vx) * Math.min(1, dt * 8);
+          p.vz += ((dz / dist) * p.speed * 1.25 - p.vz) * Math.min(1, dt * 8);
+        }
+      } else if (p.trajectory === 'homing' && p.age > 0.08) {
+        const nearest = this.findNearestEnemy(p.x, p.z, 13);
+        if (nearest) {
+          const desiredAng = Math.atan2(nearest.z - p.z, nearest.x - p.x);
+          const currAng = Math.atan2(p.vz, p.vx);
+          let diff = desiredAng - currAng;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          const nextAng = currAng + Math.max(-dt * 6.5, Math.min(dt * 6.5, diff));
+          p.vx = Math.cos(nextAng) * p.speed;
+          p.vz = Math.sin(nextAng) * p.speed;
+        }
+      }
+
+      p.x += p.vx * dt;
+      p.z += p.vz * dt;
+
+      // O(1) Zero-GC 288-Cell Elemental Field Sampling for SYNERGY #1 (剑过火海) & SYNERGY #9 (玄冰剑气)!
+      const fs = this.elementalField.sampleAt(p.x, p.z);
+      if (!p.fireInfused && p.element !== 'fire' && fs.fire > 0.16) {
+        p.fireInfused = true;
+        p.element = 'fire';
+        p.damage = Math.round(p.damage * 1.6);
+        p.scale *= 1.35;
+        p.color.setHex(0xff5a26);
+        sfx.playFireIgnite();
+        this.flipbookExplosions.spawnExplosion(p.x, 1.1, p.z, 2.8, 0xff7833, 0.3);
+        this.glowBursts.emitBurst(p.x, 1.0, p.z, 0xff7833, 6, { speedMin: 3, speedMax: 9, sizeMin: 0.7, sizeMax: 1.3 });
+        this.recordCausalTrigger('sword_fire', '剑过火海', '🔥⚔️', '#fb923c', p.x, p.z, true);
+      } else if (!p.frostInfused && !p.fireInfused && p.element !== 'water' && fs.ice > 0.16) {
+        p.frostInfused = true;
+        p.element = 'water';
+        p.pierceLeft += 1;
+        // Lv.4 Ice Imprint 「寒脉聚塔」: swords crossing Ice River deal +20% extra damage (1.65× vs 1.45×)!
+        const frostSwordMult = this.getSlotLevel('ice') >= 4 ? 1.65 : 1.45;
+        p.damage = Math.round(p.damage * frostSwordMult);
+        p.scale *= 1.18;
+        p.color.setHex(0x67e8f9);
+        sfx.playIceShatter(false);
+        this.glowBursts.emitBurst(p.x, 1.0, p.z, 0x7ef9ff, 6, { speedMin: 3, speedMax: 8, sizeMin: 0.65, sizeMax: 1.15 });
+        this.recordCausalTrigger('sword_frost', '玄冰剑气', '❄️⚔️', '#67e8f9', p.x, p.z, true);
+      } else if (p.fireInfused && !p.steamBurstDone && fs.ice > 0.16) {
+        p.steamBurstDone = true;
+        this.glowBursts.emitFrostMist(p.x, 1.1, p.z, 0xe0f2fe, 4);
+      }
+
+      if (p.ribbonId >= 0) {
+        const ribbonTint = p.frostInfused ? 0x7ef9ff : p.fireInfused ? 0xff5a26 : undefined;
+        const ribbonW = p.fireInfused || p.frostInfused ? (p.isMega ? 0.82 : 0.3 * p.scale) : undefined;
+        this.swordRibbons.updateRibbonHead(p.ribbonId, p.x, p.y, p.z, dt, ribbonTint, ribbonW);
+      }
+
+      if (p.life <= 0 || p.x > 34 || p.x < -25 || Math.abs(p.z) > 17) {
+        p.alive = false;
+        this.swordRibbons.detachRibbon(p.ribbonId);
+        p.ribbonId = -1;
+        continue;
+      }
+
+      const hitRadius = p.isMega ? 1.55 * p.scale * 0.75 : 0.95 * p.scale;
+      this.minionGrid.queryRadius(p.x, p.z, hitRadius, (i) => {
+        if (!p.alive || p.hitSet.has(i)) return;
+        const m = this.minions[i];
+        if (!m.alive || m.dying) return;
+        if (Math.hypot(m.x - p.x, m.z - p.z) < hitRadius) {
+          p.hitSet.add(i);
+          const wasFrozen = m.freezeTimer > 0;
+          const hadStatus =
+            wasFrozen || m.burnTimer > 0 || m.shockTimer > 0 || m.poisonTimer > 0 || m.fragileTimer > 0;
+          this.damageMinion(i, p.damage, p.element, p.isMega ? 7.2 : 4.4, p.isMega ? 2.8 : 1.6, p.triggers);
+
+          // Lv.4 Sword Imprint 「剑意回流」: hitting a status-afflicted enemy refunds 0.06s CD across all unlocked slots!
+          if (hadStatus && this.getSlotLevel('sword') >= 4 && this.elapsed - this.lv4SwordCdRefundAt >= 0.08) {
+            this.lv4SwordCdRefundAt = this.elapsed;
+            for (const sl of this.spellSlots) {
+              if (sl.unlocked && sl.cooldownLeft > 0.25) {
+                sl.cooldownLeft = Math.max(0.25, sl.cooldownLeft - 0.06);
+              }
+            }
+          }
+
+          // SYNERGY #9 Bonus + Fusion 「太阴碎星剑河」: preserve freeze & erupt 3 piercing ice lances!
+          if (p.frostInfused && wasFrozen) {
+            const fusionSwordIce = this.activeFusions.has('fusion_sword_ice');
+            if (fusionSwordIce && m.alive && !m.dying) {
+              m.freezeTimer = Math.max(m.freezeTimer, 1.45);
+            }
+            this.slashArcs.spawnSlash(m.x, 1.08, m.z, -Math.atan2(p.vz, p.vx), 2.5, 0x7ef9ff, 0.2);
+            this.glowBursts.emitBurst(m.x, 1.0, m.z, 0xa5f3fc, 6, { speedMin: 4, speedMax: 11, sizeMin: 0.65, sizeMax: 1.2 });
+            const splashDmg = Math.round(p.damage * (fusionSwordIce ? 0.95 : this.swordFrostResonance ? 0.85 : 0.5));
+            let splashed = 0;
+            this.minionGrid.queryRadius(m.x, m.z, 3.2, (j) => {
+              if (j === i) return;
+              const other = this.minions[j];
+              if (other.alive && !other.dying && Math.hypot(other.x - m.x, other.z - m.z) <= 3.2) {
+                other.freezeTimer = Math.max(other.freezeTimer, 1.2);
+                this.damageMinion(j, splashDmg, 'water', 3.5, 1.8, [], false);
+                splashed++;
+                if (splashed >= 5) return true;
+              }
+            });
+            if ((this.swordFrostResonance || fusionSwordIce) && !p.isChild) {
+              const offsets = fusionSwordIce ? [-0.5, 0, 0.5] : [-0.55, 0.55];
+              for (const off of offsets) {
+                const ang = Math.atan2(p.vz, p.vx) + off;
+                this.spawnProjectile({
+                  x: m.x,
+                  z: m.z,
+                  vx: Math.cos(ang) * 30,
+                  vz: Math.sin(ang) * 30,
+                  damage: Math.round(p.damage * (fusionSwordIce ? 0.8 : 0.65)),
+                  element: 'water',
+                  pierce: fusionSwordIce ? 4 : 2,
+                  scale: fusionSwordIce ? 0.84 : 0.72,
+                  colorHex: 0x7ef9ff,
+                  trajectory: 'homing',
+                  triggers: [],
+                  isChild: true,
+                });
+              }
+            }
+          }
+
+          // Trigger: on_hit_split -> spawn 3 mini seeking shards!
+          if (!p.isChild && p.triggers.includes('on_hit_split')) {
+            for (let k = 0; k < 3; k++) {
+              const ang = Math.atan2(p.vz, p.vx) + (k - 1) * 0.72;
+              this.spawnProjectile({
+                x: p.x,
+                z: p.z,
+                vx: Math.cos(ang) * 26,
+                vz: Math.sin(ang) * 26,
+                damage: Math.round(p.damage * 0.55),
+                element: p.element,
+                pierce: 2,
+                scale: 0.68,
+                colorHex: p.color.getHex(),
+                trajectory: 'homing',
+                triggers: p.triggers.filter((t) => t !== 'on_hit_split'),
+                isChild: true,
+              });
+            }
+          }
+
+          p.pierceLeft -= 1;
+          if (p.pierceLeft <= 0) {
+            p.alive = false;
+            this.swordRibbons.detachRibbon(p.ribbonId);
+            p.ribbonId = -1;
+            return true;
+          }
+        }
+      });
+
+      if (p.alive && this.boss && this.boss.alive && !p.hitSet.has(-99)) {
+        if (Math.hypot(this.boss.x - p.x, this.boss.z - p.z) < 3.0) {
+          p.hitSet.add(-99);
+          this.damageBoss(p.damage, p.element);
+          p.pierceLeft -= 1;
+          if (p.pierceLeft <= 0) {
+            p.alive = false;
+            this.swordRibbons.detachRibbon(p.ribbonId);
+            p.ribbonId = -1;
+          }
+        }
+      }
+    }
+
+    // 8. Frame-Budgeted Delayed Domino Corpse Explosions (max 5 detonations/frame to guarantee flat P99!)
+    let bombsSettled = 0;
+    for (let i = this.corpseBombs.length - 1; i >= 0; i--) {
+      const cb = this.corpseBombs[i];
+      cb.delay -= dt;
+      if (cb.delay <= 0 && bombsSettled < 5) {
+        bombsSettled++;
+        this.corpseBombs.splice(i, 1);
+        const meta = ELEMENT_META[cb.element];
+        this.spawnShockwave(cb.x, cb.z, 3.8, meta.colorHex);
+        this.spawnDebrisBurst(cb.x, 0.5, cb.z, meta.colorHex, 6);
+        this.flipbookExplosions.spawnExplosion(cb.x, 1.1, cb.z, 4.8, meta.colorHex, 0.42);
+        this.glowBursts.emitBurst(cb.x, 0.7, cb.z, meta.colorHex, 8, {
+          speedMin: 4,
+          speedMax: 12,
+          sizeMin: 0.7,
+          sizeMax: 1.35,
+        });
+        sfx.playSliceHit(true);
+        this.recordCausalTrigger('domino_corpse', `连环尸爆 ×${cb.depth}`, '💣⛓️', '#f43f5e', cb.x, cb.z, true);
+        this.minionGrid.queryRadius(cb.x, cb.z, 3.8, (mIdx) => {
+          const m = this.minions[mIdx];
+          if (m.alive && !m.dying && Math.hypot(m.x - cb.x, m.z - cb.z) <= 3.8) {
+            this.damageMinion(mIdx, cb.damage, cb.element, 6.5, 3.8, ['on_kill_explode'], true, cb.depth);
+          }
+        });
+      }
+    }
+
+    // 8b. Settle Frame-Budgeted Aggregated Field Reactions (max 6/frame!)
+    this.flushDeferredCausalQueue();
+
+    // 9. Update 3D Area Effects (Ice Dragon, Sword Domain, Black Hole Devour Fire, Meteors, Grand Sword, Sky Rain)
+    for (let i = this.areaEffects.length - 1; i >= 0; i--) {
+      const ae = this.areaEffects[i];
+      ae.life += dt;
+
+      if (ae.kind === 'impact_decal') {
+        const prog = Math.min(1, ae.life / ae.maxLife);
+        updateImpactDecalMesh(ae.mesh as THREE.Group, prog);
+      } else if (ae.kind === 'ice_dragon') {
+        const phaseOffset = ae.phaseOffset ?? 0;
+        ae.x += ae.vx * dt;
+        ae.z = (ae.baseZ ?? 0) + Math.sin(ae.life * 6.5 + phaseOffset) * 3.6;
+        ae.mesh.position.set(ae.x, 0, ae.z);
+        updateIceDragonMesh(ae.mesh as THREE.Group, ae.life);
+        if (ae.segments) {
+          ae.segments.forEach((seg, sIdx) => {
+            const phase = ae.life * 6.5 + phaseOffset - sIdx * 0.34;
+            seg.position.z = Math.sin(phase) * 1.08;
+            seg.position.y = 1.18 + Math.cos(ae.life * 7 + phaseOffset - sIdx * 0.34) * 0.22;
+            seg.rotation.y = -Math.cos(phase) * 0.32;
+          });
+        }
+        if (ae.dragonRibbon) {
+          ae.dragonRibbon.update(ae.x, 1.18, ae.z, dt);
+        }
+
+        // Subtle crisp frost mist trail particles off the slithering dragon (avoiding additive whiteout)
+        ae.vfxTimer = (ae.vfxTimer ?? 0) - dt;
+        if (ae.vfxTimer <= 0) {
+          ae.vfxTimer = 0.11;
+          this.glowBursts.emitFrostMist(ae.x - 0.5, 1.2, ae.z, 0x38bdf8, 1);
+        }
+
+        // Paint continuous zero-GC Glacial Frost River directly into the 288-cell GPU Spirit Field!
+        ae.trailTimer = (ae.trailTimer ?? 0) - dt;
+        if (ae.trailTimer <= 0 && ae.x < 28) {
+          const isMeteor = ae.branch === 'ice_meteor';
+          const isTwin = ae.branch === 'ice_twin';
+          ae.trailTimer = isMeteor ? 0.26 : 0.1;
+          const frostRadius = isMeteor ? 1.7 : isTwin ? 4.0 : (ae.level ?? 1) >= 2 ? 3.5 : 2.95;
+          this.elementalField.paintCircle('water', ae.x, ae.z, frostRadius, isMeteor ? 0.68 : 1.0);
+        }
+
+        // Branch B 「玄冰陨笋」: erupt glacial spires along flight path!
+        if (ae.branch === 'ice_meteor') {
+          ae.meteorTimer = (ae.meteorTimer ?? 0.35) - dt;
+          if (ae.meteorTimer <= 0 && ae.x < 25) {
+            ae.meteorTimer = 0.36;
+            this.spawnGlacialEruptionEffect(ae.x, ae.z, 2.8, 0xa5f3fc, Math.round(ae.damage * 0.9), ae.triggers);
+          }
+        }
+
+        ae.tickTimer -= dt;
+        if (ae.tickTimer <= 0) {
+          ae.tickTimer = 0.08;
+          this.minionGrid.queryRadius(ae.x, ae.z, ae.radius, (mIdx) => {
+            const m = this.minions[mIdx];
+            if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) < ae.radius) {
+              // Lv.5 Branch B Capstone 「绝对零度」: execute non-elite minions below 18% HP!
+              const doAbsoluteZero =
+                ae.branch === 'ice_meteor' &&
+                (ae.level ?? 1) >= 5 &&
+                !m.isElite &&
+                m.hp <= m.maxHp * 0.18;
+              const hitDmg = doAbsoluteZero
+                ? m.hp + 999
+                : ae.branch === 'ice_meteor' && m.freezeTimer > 0
+                  ? Math.round(ae.damage * 2.2)
+                  : ae.damage;
+              this.damageMinion(mIdx, hitDmg, ae.element, 5.2, 2.4, ae.triggers);
+            }
+          });
+          if (this.boss && this.boss.alive && Math.hypot(this.boss.x - ae.x, this.boss.z - ae.z) < ae.radius + 2.4) {
+            this.damageBoss(ae.damage * 1.7, ae.element);
+            if (!ae.bossErupted) {
+              ae.bossErupted = true;
+              this.spawnGlacialEruptionEffect(
+                this.boss.x,
+                this.boss.z,
+                ae.radius * 0.95,
+                0x38bdf8,
+                Math.round(ae.damage * 1.45),
+                ae.triggers
+              );
+            }
+          }
+        }
+      } else if (ae.kind === 'grand_sword') {
+        ae.x += ae.vx * dt;
+        ae.z += ae.vz * dt;
+        ae.mesh.position.x = ae.x;
+        ae.mesh.position.z = ae.z;
+        updateGrandSwordMesh(ae.mesh as THREE.Group, ae.life, dt);
+
+        ae.vfxTimer = (ae.vfxTimer ?? 0) - dt;
+        if (ae.vfxTimer <= 0) {
+          ae.vfxTimer = 0.09;
+          const hex = ae.primaryHex ?? 0xfde047;
+          this.glowBursts.emitDirectionalSparks(ae.x, 1.15, ae.z, Math.cos(ae.angle ?? 0), Math.sin(ae.angle ?? 0), hex, 5, 0.65);
+          this.slashArcs.spawnSlash(ae.x, 1.05, ae.z, -(ae.angle ?? 0), 3.6, hex, 0.2);
+        }
+
+        // O(1) Spirit Field Ice Synergy check for Grand Sword!
+        if (!ae.empowered && this.elementalField.isOnIce(ae.x, ae.z)) {
+          ae.empowered = true;
+          this.recordCausalTrigger('sword_frost', '玄冰巨剑', '❄️⚔️', '#67e8f9', ae.x, ae.z, true);
+          this.spawnGlacialEruptionEffect(ae.x, ae.z, 3.8, 0x67e8f9, Math.round(ae.damage * 0.65), ae.triggers);
+        }
+
+        const hitSet = ae.hitSet ?? (ae.hitSet = new Set<number>());
+        this.minionGrid.queryRadius(ae.x, ae.z, ae.radius, (mIdx) => {
+          if (hitSet.has(mIdx)) return;
+          const m = this.minions[mIdx];
+          if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) <= ae.radius) {
+            hitSet.add(mIdx);
+            this.damageMinion(mIdx, ae.damage, ae.element, 8.8, 3.6, ae.triggers);
+          }
+        });
+        if (this.boss && this.boss.alive && !hitSet.has(-99) && Math.hypot(this.boss.x - ae.x, this.boss.z - ae.z) <= 3.8) {
+          hitSet.add(-99);
+          this.damageBoss(ae.damage * 1.45, ae.element);
+          this.slashArcs.spawnCrossSlash(this.boss.x, 2.0, this.boss.z, 4.4, ae.primaryHex ?? 0xfde047);
+        }
+        if (ae.x > 34 || ae.x < -25 || Math.abs(ae.z) > 18) {
+          ae.life = ae.maxLife;
+        }
+      } else if (ae.kind === 'sky_sword_rain') {
+        const { newlyLanded, detonated } = updateSkySwordRainMesh(ae.mesh as THREE.Group, ae.life, dt);
+        const hex = ae.primaryHex ?? 0xfde047;
+        for (const pt of newlyLanded) {
+          this.glowBursts.emitBurst(pt.x, 0.55, pt.z, hex, 5, { speedMin: 3, speedMax: 9, sizeMin: 0.55, sizeMax: 1.05 });
+          sfx.playSliceHit(false);
+          const pierceDmg = Math.round(ae.damage * 0.28);
+          this.minionGrid.queryRadius(pt.x, pt.z, 2.4, (mIdx) => {
+            const m = this.minions[mIdx];
+            if (m.alive && !m.dying && Math.hypot(m.x - pt.x, m.z - pt.z) <= 2.4) {
+              this.damageMinion(mIdx, pierceDmg, ae.element, 3.0, 1.4, [], false);
+            }
+          });
+        }
+        if (detonated) {
+          sfx.playHeavySlam();
+          this.triggerShake(0.32, 0.78);
+          this.flipbookExplosions.spawnExplosion(ae.x, 1.5, ae.z, ae.radius * 1.5, hex, 0.5);
+          this.spawnImpactDecal(ae.x, ae.z, ae.radius * 1.05, hex);
+          this.spawnShockwave(ae.x, ae.z, ae.radius * 1.3, hex);
+          this.slashArcs.spawnCrossSlash(ae.x, 1.35, ae.z, ae.radius * 1.0, 0xffe066);
+          this.glowBursts.emitBurst(ae.x, 1.0, ae.z, hex, 22, {
+            speedMin: 6,
+            speedMax: 17,
+            upMin: 4,
+            upMax: 11,
+            sizeMin: 0.8,
+            sizeMax: 1.55,
+          });
+          const detR = ae.radius * 1.08;
+          this.minionGrid.queryRadius(ae.x, ae.z, detR, (mIdx) => {
+            const m = this.minions[mIdx];
+            if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) <= detR) {
+              this.damageMinion(mIdx, ae.damage, ae.element, 7.5, 4.4, ae.triggers);
+            }
+          });
+          if (this.boss && this.boss.alive && Math.hypot(this.boss.x - ae.x, this.boss.z - ae.z) <= ae.radius + 2.6) {
+            this.damageBoss(ae.damage * 1.5, ae.element);
+          }
+          if (ae.triggers.includes('on_expire_nova')) {
+            this.fireExpireNova(ae.x, ae.z, ae.damage, ae.element);
+          }
+        }
+      } else if (ae.kind === 'glacial_eruption') {
+        updateGlacialEruptionMesh(ae.mesh as THREE.Group, ae.life, ae.maxLife);
+      } else if (ae.kind === 'sword_domain') {
+        updateSwordDomainMesh(ae.mesh as THREE.Group, ae.life, ae.maxLife, dt);
+        ae.vfxTimer = (ae.vfxTimer ?? 0) - dt;
+        if (ae.vfxTimer <= 0) {
+          ae.vfxTimer = 0.09;
+          this.glowBursts.emitRisingQi(ae.x, ae.z, ae.radius * 0.92, ELEMENT_META[ae.element].colorHex, 3);
+        }
+        ae.tickTimer -= dt;
+        if (ae.tickTimer <= 0) {
+          ae.tickTimer = 0.34;
+          this.minionGrid.queryRadius(ae.x, ae.z, ae.radius, (mIdx) => {
+            const m = this.minions[mIdx];
+            if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) <= ae.radius) {
+              this.damageMinion(mIdx, ae.damage, ae.element, 2.2, 1.5, ae.triggers);
+            }
+          });
+          if (this.boss && this.boss.alive && Math.hypot(this.boss.x - ae.x, this.boss.z - ae.z) <= ae.radius + 2.2) {
+            this.damageBoss(ae.damage, ae.element);
+          }
+        }
+      } else if (ae.kind === 'meteor') {
+        const prog = Math.min(1, ae.life / ae.maxLife);
+        const { worldOffsetX, worldOffsetY } = updateMeteorEffectMesh(ae.mesh as THREE.Group, ae.radius, prog, dt);
+        ae.vfxTimer = (ae.vfxTimer ?? 0) - dt;
+        if (ae.vfxTimer <= 0 && prog < 0.98) {
+          ae.vfxTimer = 0.035;
+          this.glowBursts.emitTrail(ae.x + worldOffsetX, worldOffsetY, ae.z, 0xff7833, 2.1);
+          this.glowBursts.emitTrail(ae.x + worldOffsetX, worldOffsetY + 0.5, ae.z, 0xffe066, 1.35);
+        }
+        if (prog >= 1 && !ae.triggered) {
+          ae.triggered = true;
+          const impactHex = ELEMENT_META[ae.element].colorHex;
+          sfx.playHeavySlam();
+          this.triggerShake(0.32, 0.82);
+          this.spawnShockwave(ae.x, ae.z, ae.radius * 1.32, impactHex);
+          this.spawnShockwave(ae.x, ae.z, ae.radius * 0.85, 0xffe066);
+          this.spawnImpactDecal(ae.x, ae.z, ae.radius * 1.05, impactHex);
+          this.spawnDebrisBurst(ae.x, 0.5, ae.z, impactHex, 16);
+          this.slashArcs.spawnCrossSlash(ae.x, 1.3, ae.z, ae.radius * 1.05, 0xffe066);
+          this.flipbookExplosions.spawnExplosion(ae.x, 1.5, ae.z, ae.radius * 1.55, impactHex, 0.5);
+          this.glowBursts.emitBurst(ae.x, 0.9, ae.z, impactHex, 24, {
+            speedMin: 6,
+            speedMax: 18,
+            upMin: 4,
+            upMax: 12,
+            sizeMin: 0.85,
+            sizeMax: 1.7,
+            lifeMin: 0.32,
+            lifeMax: 0.65,
+          });
+          this.minionGrid.queryRadius(ae.x, ae.z, ae.radius, (mIdx) => {
+            const m = this.minions[mIdx];
+            if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) <= ae.radius) {
+              // Execute mechanic: frozen enemies take instant lethal crushing blow!
+              const execDmg = m.freezeTimer > 0 ? m.hp + 999 : ae.damage;
+              this.damageMinion(mIdx, execDmg, 'earth', 6.5, 4.8, ae.triggers);
+            }
+          });
+          if (this.boss && this.boss.alive && Math.hypot(this.boss.x - ae.x, this.boss.z - ae.z) <= ae.radius + 2.5) {
+            this.damageBoss(ae.damage * 1.4, ae.element);
+          }
+        }
+      } else if (ae.kind === 'frost_wave') {
+        ae.x += ae.vx * dt;
+        ae.mesh.position.set(ae.x, 0, ae.z);
+        updateFrostWaveMesh(ae.mesh as THREE.Group, ae.life);
+        ae.vfxTimer = (ae.vfxTimer ?? 0) - dt;
+        if (ae.vfxTimer <= 0) {
+          ae.vfxTimer = 0.085;
+          this.glowBursts.emitFrostMist(ae.x - 0.5, 1.15, ae.z + (Math.random() - 0.5) * ae.radius * 1.2, 0x38bdf8, 1);
+          this.elementalField.paintCircle('water', ae.x, ae.z, ae.radius * 0.72, 0.9);
+        }
+        ae.tickTimer -= dt;
+        if (ae.tickTimer <= 0) {
+          ae.tickTimer = 0.09;
+          this.minionGrid.queryRect(ae.x - 2.3, ae.x + 2.3, ae.z - ae.radius, ae.z + ae.radius, (mIdx) => {
+            const m = this.minions[mIdx];
+            if (m.alive && !m.dying && Math.abs(m.x - ae.x) < 2.2 && Math.abs(m.z - ae.z) < ae.radius) {
+              this.damageMinion(mIdx, ae.damage, ae.element, 4.0, 1.5, ae.triggers);
+            }
+          });
+          if (this.boss && this.boss.alive && Math.abs(this.boss.x - ae.x) < 3.0 && Math.abs(this.boss.z - ae.z) < ae.radius + 2.0) {
+            this.damageBoss(ae.damage * 1.6, ae.element);
+          }
+        }
+      } else if (ae.kind === 'vortex' || ae.kind === 'black_hole') {
+        ae.x += ae.vx * dt;
+        ae.z += ae.vz * dt;
+        ae.mesh.position.set(ae.x, 0, ae.z);
+        if (ae.kind === 'black_hole') {
+          updateBlackHoleMesh(ae.mesh as THREE.Group, ae.life, dt, Boolean(ae.empowered));
+        } else {
+          updateFlameVortexMesh(ae.mesh as THREE.Group, ae.life, dt);
+        }
+
+        ae.vfxTimer = (ae.vfxTimer ?? 0) - dt;
+        if (ae.vfxTimer <= 0) {
+          ae.vfxTimer = 0.055;
+          if (ae.kind === 'black_hole') {
+            this.glowBursts.emitInwardSpiral(
+              ae.x,
+              1.85,
+              ae.z,
+              ae.radius * 1.45,
+              ae.empowered ? 0xff7833 : 0xa855f7,
+              3
+            );
+          } else {
+            this.glowBursts.emitRisingQi(ae.x, ae.z, ae.radius * 0.72, ELEMENT_META[ae.element].colorHex, 3);
+            if (ae.element === 'fire') {
+              this.elementalField.paintCircle('fire', ae.x, ae.z, ae.radius * 0.88, 0.92);
+            }
+          }
+        }
+
+        // SYNERGY #3: Black Hole Devours Nearby Fire Vortex -> 3D Orange-Violet Devour Tether + Supernova Boost!
+        if (ae.kind === 'black_hole' && !ae.empowered) {
+          for (const other of this.areaEffects) {
+            if (other.kind === 'vortex' && other.life < other.maxLife && Math.hypot(other.x - ae.x, other.z - ae.z) < 7.8) {
+              this.spawnCausalTether(other.x, 2.0, other.z, ae.x, 1.9, ae.z, 0xff7833, 2.1, 0.45);
+              this.spawnCausalTether(other.x, 1.4, other.z, ae.x, 1.9, ae.z, 0xc084fc, 1.2, 0.45);
+              other.life = other.maxLife; // Devour tornado!
+              ae.empowered = true;
+              ae.radius *= 1.45;
+              ae.damage = Math.round(ae.damage * 1.8);
+              ae.mesh.scale.setScalar(1.45);
+              this.spawnShockwave(ae.x, ae.z, ae.radius, 0xff5a26);
+              this.flipbookExplosions.spawnExplosion(ae.x, 2.0, ae.z, ae.radius * 1.4, 0xff7833, 0.5);
+              this.glowBursts.emitBurst(ae.x, 1.9, ae.z, 0xff7833, 24, { speedMin: 5, speedMax: 16, sizeMin: 0.9, sizeMax: 1.7 });
+              this.slashArcs.spawnCrossSlash(ae.x, 1.9, ae.z, ae.radius * 0.85, 0xff7833);
+              this.recordCausalTrigger('blackhole_fire', '黑洞吞火 · 星炎超新星', '🌀🔥', '#c084fc', ae.x, ae.z, true);
+              sfx.playShieldBreak();
+              break;
+            }
+          }
+        }
+
+        const pullRadius = ae.radius * (ae.kind === 'black_hole' ? 1.75 : 1.45);
+        this.minionGrid.queryRadius(ae.x, ae.z, pullRadius, (mIdx) => {
+          const m = this.minions[mIdx];
+          if (!m.alive || m.dying) return;
+          const dx = ae.x - m.x;
+          const dz = ae.z - m.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist < pullRadius && dist > 0.1) {
+            const pullStrength = ae.kind === 'black_hole' ? 15 : 10;
+            m.x += (dx / dist) * pullStrength * dt;
+            m.z += (dz / dist) * pullStrength * dt;
+            if (ae.kind === 'vortex' && dist < ae.radius * 0.78) {
+              m.y = Math.min(3.8, m.y + dt * 7.2);
+              m.rotY += dt * 12;
+            }
+          }
+        });
+
+        // Fusion 「焚天诛仙剑阵」: active Fire Vortex periodically fires 6 fiery radial blades every 0.6s!
+        if (ae.kind === 'vortex' && ae.element === 'fire' && this.activeFusions.has('fusion_sword_fire')) {
+          ae.meteorTimer = (ae.meteorTimer ?? 0.6) - dt;
+          if (ae.meteorTimer <= 0) {
+            ae.meteorTimer = 0.6;
+            for (let b = 0; b < 6; b++) {
+              const ang = (b / 6) * Math.PI * 2 + ae.life * 1.4;
+              this.spawnProjectile({
+                x: ae.x,
+                z: ae.z,
+                vx: Math.cos(ang) * 28,
+                vz: Math.sin(ang) * 28,
+                damage: Math.round(ae.damage * 1.15),
+                element: 'fire',
+                pierce: 4,
+                scale: 1.15,
+                colorHex: 0xfb923c,
+                trajectory: 'homing',
+                triggers: ae.triggers,
+                isChild: true,
+              });
+            }
+          }
+        }
+
+        ae.tickTimer -= dt;
+        if (ae.tickTimer <= 0) {
+          ae.tickTimer = 0.24;
+          const hasLv4Vortex = ae.kind === 'vortex' && ae.element === 'fire' && this.getSlotLevel('vortex') >= 4;
+          this.minionGrid.queryRadius(ae.x, ae.z, ae.radius, (mIdx) => {
+            const m = this.minions[mIdx];
+            if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) < ae.radius) {
+              this.damageMinion(mIdx, ae.damage, ae.element, 1.4, ae.kind === 'vortex' ? 3.8 : 0.8, ae.triggers);
+              // Lv.4 Vortex Imprint 「真火炼丹」: every 5 demons burned heals 3% Gate HP & lights Orbit Fire!
+              if (hasLv4Vortex) {
+                this.lv4VortexBurnCounter += 1;
+                if (this.lv4VortexBurnCounter >= 5) {
+                  this.lv4VortexBurnCounter = 0;
+                  this.gateHp = Math.min(this.gateMaxHp, this.gateHp + Math.max(1, Math.round(this.gateMaxHp * 0.03)));
+                  this.orbitFireTimer = Math.max(this.orbitFireTimer, 6.0);
+                }
+              }
+            }
+          });
+          if (this.boss && this.boss.alive && Math.hypot(this.boss.x - ae.x, this.boss.z - ae.z) < ae.radius + 2.5) {
+            this.damageBoss(ae.damage, ae.element);
+          }
+        }
+
+        if (ae.kind === 'black_hole' && ae.life >= ae.maxLife) {
+          const novaHex = ae.empowered ? 0xff5a26 : 0xa855f7;
+          sfx.playHeavySlam();
+          this.triggerShake(0.32, 0.82);
+          this.spawnShockwave(ae.x, ae.z, ae.radius * 1.45, novaHex);
+          this.spawnImpactDecal(ae.x, ae.z, ae.radius * 0.95, novaHex);
+          this.flipbookExplosions.spawnExplosion(ae.x, 1.8, ae.z, ae.radius * 1.5, novaHex, 0.52);
+          this.glowBursts.emitBurst(ae.x, 1.8, ae.z, novaHex, 24, {
+            speedMin: 6,
+            speedMax: 18,
+            sizeMin: 0.9,
+            sizeMax: 1.7,
+          });
+          const bhBlastR = ae.radius * 1.35;
+          this.minionGrid.queryRadius(ae.x, ae.z, bhBlastR, (mIdx) => {
+            const m = this.minions[mIdx];
+            if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) < bhBlastR) {
+              this.damageMinion(mIdx, ae.damage * 2.2, ae.element, 9, 6.8, ae.triggers);
+            }
+          });
+        }
+      }
+
+      if (ae.life >= ae.maxLife) {
+        // Ice Dragon expiry climax -> 「玄冰龙吟爆」 translucent glacial spires burst!
+        if (ae.kind === 'ice_dragon') {
+          this.spawnGlacialEruptionEffect(
+            Math.min(24, ae.x),
+            ae.z,
+            ae.radius * 1.05,
+            0x38bdf8,
+            Math.round(ae.damage * 1.35),
+            ae.triggers
+          );
+        }
+        // Fire Vortex expiry burst + Lv3/Lv5 Branch A 「太古炎炉 -> 红莲业火阵」 & Lv5 Branch B 「焚天火海」
+        if (ae.kind === 'vortex') {
+          this.flipbookExplosions.spawnExplosion(ae.x, 1.5, ae.z, ae.radius * 1.2, 0xff5a26, 0.44);
+          this.spawnShockwave(ae.x, ae.z, ae.radius * 1.15, 0xff7833);
+          const isFurnaceLv5 = ae.branch === 'vortex_furnace' && (ae.level ?? 1) >= 5;
+          if ((ae.level ?? 1) >= 5 || ae.branch === 'vortex_furnace') {
+            const meteorCount = isFurnaceLv5 ? 5 : 3;
+            for (let k = 0; k < meteorCount; k++) {
+              const ang = (k / meteorCount) * Math.PI * 2 + Math.random() * 0.5;
+              this.spawnMeteorEffect({
+                x: Math.max(-14, Math.min(22, ae.x + Math.cos(ang) * 3.8)),
+                z: Math.max(-10, Math.min(10, ae.z + Math.sin(ang) * 3.8)),
+                delay: 0.34 + k * 0.1,
+                radius: 4.2,
+                damage: Math.round(ae.damage * 2.1),
+                element: 'fire',
+                primaryHex: 0xff5a26,
+                secondaryHex: 0xfde047,
+                triggers: ae.triggers,
+              });
+            }
+          }
+          // Lv.5 Branch A Capstone 「红莲业火阵」: implode burning demons inside furnace for 280% burst true damage!
+          if (isFurnaceLv5) {
+            const detR = ae.radius * 1.25;
+            this.minionGrid.queryRadius(ae.x, ae.z, detR, (mIdx) => {
+              const m = this.minions[mIdx];
+              if (m.alive && !m.dying && m.burnTimer > 0 && Math.hypot(m.x - ae.x, m.z - ae.z) <= detR) {
+                const burnBurst = Math.round(ae.damage * 2.8);
+                m.burnTimer = 0;
+                this.damageMinion(mIdx, burnBurst, 'fire', 8.0, 4.5, ae.triggers, false);
+              }
+            });
+            this.addPop(ae.x, 3.2, ae.z, '🌋 红莲业火阵 · 业火坍缩!', '#f97316', 1.25, 'synergy');
+          }
+        }
+        // Trigger: on_expire_nova!
+        if (
+          ae.triggers.includes('on_expire_nova') &&
+          (ae.kind === 'vortex' || ae.kind === 'black_hole' || ae.kind === 'ice_dragon' || ae.kind === 'sword_domain')
+        ) {
+          this.fireExpireNova(ae.x, ae.z, ae.damage, ae.element);
+        }
+        this.scene.remove(ae.mesh);
+        disposeVfxObject(ae.mesh);
+        if (ae.dragonRibbon) {
+          this.scene.remove(ae.dragonRibbon.mesh);
+          ae.dragonRibbon.dispose();
+        }
+        this.areaEffects.splice(i, 1);
+      }
+    }
+
+    // 10. Dash Ghosts
+    for (let i = this.dashGhosts.length - 1; i >= 0; i--) {
+      const dg = this.dashGhosts[i];
+      dg.life -= dt * 3.8;
+      (dg.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, dg.life * 0.55);
+      if (dg.life <= 0) {
+        this.scene.remove(dg.mesh);
+        disposeVfxObject(dg.mesh);
+        this.dashGhosts.splice(i, 1);
+      }
+    }
+
+    // 11. Minions (+ Fusion 「九霄极导天狱」 superconductive ice river aura!)
+    const hasIceThunderFusion = this.activeFusions.has('fusion_ice_thunder');
+    let fusionZapTick = false;
+    if (hasIceThunderFusion) {
+      this.fusionSuperconductTimer -= dt;
+      if (this.fusionSuperconductTimer <= 0) {
+        this.fusionSuperconductTimer = 0.45;
+        fusionZapTick = true;
+      }
+    }
+    for (let i = 0; i < MAX_MINIONS; i++) {
+      const m = this.minions[i];
+      if (!m.alive) continue;
+
+      if (m.hitFlash > 0) m.hitFlash -= dt;
+      if (m.squash < 1) m.squash = Math.min(1, m.squash + dt * 3.2);
+      if (m.shockTimer > 0) m.shockTimer -= dt;
+      if (m.conductiveTimer > 0) m.conductiveTimer = Math.max(0, m.conductiveTimer - dt);
+      if (m.fragileTimer > 0) m.fragileTimer = Math.max(0, m.fragileTimer - dt);
+
+      if (m.dying) {
+        m.dieTimer -= dt;
+        m.x += m.vx * dt;
+        m.y += m.vy * dt;
+        m.vy -= 22 * dt;
+        m.rotX += m.spinVel * dt;
+        if (m.dieTimer <= 0 || m.y < -1) m.alive = false;
+        continue;
+      }
+
+      if (m.burnTimer > 0) {
+        m.burnTimer -= dt;
+        m.hp -= 12 * dt;
+        if (m.hp <= 0) {
+          this.damageMinion(i, 10, 'fire', 3, 2, [], false);
+          continue;
+        }
+      }
+      if (m.poisonTimer > 0) {
+        m.poisonTimer -= dt;
+        m.hp -= 10 * dt;
+        if (m.hp <= 0) {
+          this.damageMinion(i, 10, 'wood', 2, 1.5, [], false);
+          continue;
+        }
+      }
+
+      if (m.freezeTimer > 0) {
+        m.freezeTimer -= dt;
+        if (fusionZapTick && this.elementalField.isOnIce(m.x, m.z)) {
+          m.fragileTimer = Math.max(m.fragileTimer, 5.2);
+          m.shockTimer = Math.max(m.shockTimer, 0.35);
+          this.damageMinion(i, Math.round((22 + this.level * 5) * this.getEffectiveDamageMult()), 'thunder', 1.2, 0.8, [], false);
+          continue;
+        }
+      } else {
+        // Walking across frozen Ice Spirit Field cells chills & freezes demons in O(1)!
+        if (this.elementalField.isOnIce(m.x, m.z)) {
+          m.freezeTimer = 1.25;
+          if (hasIceThunderFusion) {
+            m.fragileTimer = Math.max(m.fragileTimer, 5.2);
+          }
+        } else {
+          const driftZ = Math.sin(this.elapsed * 2 + i) * 0.5;
+          m.x += (-m.speed + m.vx) * dt;
+          m.z += (driftZ + m.vz) * dt;
+        }
+      }
+
+      if (m.y > 0 || m.vy !== 0) {
+        m.y += m.vy * dt;
+        m.vy -= 20 * dt;
+        if (m.y <= 0) {
+          m.y = 0;
+          m.vy = 0;
+        }
+      }
+
+      m.vx *= Math.exp(-8 * dt);
+      m.vz *= Math.exp(-8 * dt);
+      m.z = Math.max(ARENA_BOUNDS.minZ, Math.min(ARENA_BOUNDS.maxZ, m.z));
+
+      if (this.heroInvuln <= 0 && Math.hypot(m.x - this.heroX, m.z - this.heroZ) < 0.85) {
+        this.heroHp = Math.max(0, this.heroHp - 5);
+        this.heroInvuln = 0.55;
+        this.triggerShake(0.14, 0.35);
+        platform.vibrate('light');
+        if (this.heroHp <= 0) {
+          this.triggerDefeat();
+          return;
+        }
+      }
+
+      if (m.x <= ARENA_BOUNDS.gateX + 0.5) {
+        m.alive = false;
+        if (this.tryAbsorbGateHitWithShield(m.z)) {
+          continue;
+        }
+        this.gateHp = Math.max(0, this.gateHp - m.gateDamage);
+        this.gateFlash = 1.0;
+        this.triggerShake(0.15, 0.38);
+        this.spawnDebrisBurst(ARENA_BOUNDS.gateX + 0.5, 1.1, m.z, 0xff5a5a, 4);
+        this.glowBursts.emitBurst(ARENA_BOUNDS.gateX + 0.6, 1.1, m.z, 0xff5a5a, 6, {
+          speedMin: 3,
+          speedMax: 9,
+          sizeMin: 0.9,
+          sizeMax: 1.6,
+        });
+        if (this.gateHp <= 0) {
+          this.triggerDefeat();
+          return;
+        }
+      }
+    }
+
+    // 12. Boss AI + Tactical Trait (Wood Boss Regen vs Fire Anti-Heal!)
+    if (this.boss && this.boss.alive) {
+      const b = this.boss;
+      if (b.hitFlash > 0) b.hitFlash -= dt;
+      if (b.burnAntiHealTimer > 0) b.burnAntiHealTimer -= dt;
+      const tenacityDecay = Math.exp(-2.2 * dt);
+      b.recentHpDmg *= tenacityDecay;
+      b.recentShieldDmg *= tenacityDecay;
+
+      if (b.spec.trait === 'regen_roots' && b.burnAntiHealTimer <= 0 && b.stunTimer <= 0) {
+        b.hp = Math.min(b.maxHp, b.hp + b.maxHp * 0.022 * dt);
+      }
+
+      if (b.stunTimer > 0) {
+        b.stunTimer -= dt;
+        b.visual.root.position.set(b.x + Math.sin(this.elapsed * 32) * 0.16, 0, b.z);
+      } else {
+        b.x = Math.max(ARENA_BOUNDS.gateX + 3.6, b.x - b.spec.speed * dt);
+        b.z += (this.heroZ - b.z) * 0.45 * dt;
+        b.visual.root.position.set(b.x, Math.abs(Math.sin(this.elapsed * 3.5)) * 0.28, b.z);
+        b.visual.leftArm.rotation.z = Math.sin(this.elapsed * 4) * 0.45;
+        b.visual.rightArm.rotation.z = -Math.sin(this.elapsed * 4) * 0.45;
+
+        b.attackTimer -= dt;
+        if (b.attackTimer <= 0) {
+          b.attackTimer = b.spec.telegraphInterval * (b.phase === 2 ? 0.78 : 1.0);
+          this.spawnBossTelegraph(this.heroX, this.heroZ, 2.8);
+          for (let k = 1; k < b.spec.telegraphCount; k++) {
+            this.spawnBossTelegraph(
+              Math.max(-17, Math.min(20, this.heroX + (Math.random() - 0.5) * 14)),
+              (Math.random() - 0.5) * 18,
+              2.5
+            );
+          }
+        }
+
+        if (b.x <= ARENA_BOUNDS.gateX + 3.8) {
+          if (this.bossGateShieldGrace > 0) {
+            // Brief invuln grace right after Rune Gate Shield blocked a Boss siege strike
+          } else if (this.tryAbsorbGateHitWithShield(b.z)) {
+            this.bossGateShieldGrace = 1.25;
+            b.x = Math.min(ARENA_BOUNDS.maxX - 2, b.x + 3.2);
+          } else {
+            this.gateHp = Math.max(0, this.gateHp - 8 * dt);
+            this.gateFlash = 0.7;
+            if (this.gateHp <= 0) {
+              this.triggerDefeat();
+              return;
+            }
+          }
+        }
+      }
+
+      if (b.visual.shieldMesh.visible) {
+        b.visual.shieldMesh.rotation.y += dt * 1.1;
+        if (b.fresnelShieldMat) {
+          b.fresnelShieldMat.uniforms.uTime.value = this.elapsed;
+          b.fresnelShieldMat.uniforms.uCrack.value = 1 - b.shield / Math.max(1, b.maxShield);
+        }
+      }
+
+      for (const bm of b.visual.bodyMeshes) {
+        const mat = bm.material;
+        if (mat instanceof THREE.MeshStandardMaterial) {
+          if (b.hitFlash > 0) {
+            mat.emissive.setHex(0xffffff);
+            mat.emissiveIntensity = 1.4;
+          } else {
+            mat.emissive.setHex(ELEMENT_META[b.spec.element].colorHex);
+            mat.emissiveIntensity = b.stunTimer > 0 ? 0.1 : 0.4;
+          }
+        } else if (mat instanceof THREE.MeshBasicMaterial) {
+          if (b.hitFlash > 0) {
+            mat.color.setRGB(1.85, 1.85, 1.85);
+          } else if (b.stunTimer > 0) {
+            mat.color.setHex(0x94a3b8);
+          } else {
+            mat.color.setHex(0xffffff);
+          }
+        } else if (mat instanceof THREE.ShaderMaterial && mat.uniforms?.uFlash) {
+          mat.uniforms.uFlash.value = b.hitFlash > 0 ? 1.0 : 0.0;
+        }
+      }
+    }
+
+    // 13. Boss Telegraphs
+    for (let i = this.telegraphs.length - 1; i >= 0; i--) {
+      const tg = this.telegraphs[i];
+      tg.timer += dt;
+      const prog = Math.min(1, tg.timer / tg.duration);
+      tg.outerRing.rotation.z += dt * 2.2;
+      const fillRadius = Math.max(0.02, prog * tg.radius);
+      tg.fillDisc.scale.set(fillRadius, fillRadius, 1);
+      if (prog >= 1) {
+        this.scene.remove(tg.outerRing);
+        this.scene.remove(tg.fillDisc);
+        disposeVfxObject(tg.outerRing);
+        disposeVfxObject(tg.fillDisc);
+        this.telegraphs.splice(i, 1);
+
+        sfx.playHeavySlam();
+        this.spawnShockwave(tg.x, tg.z, tg.radius * 1.25, 0xff4422);
+        this.spawnImpactDecal(tg.x, tg.z, tg.radius * 0.95, 0xff4422);
+        this.spawnDebrisBurst(tg.x, 0.6, tg.z, 0xff5a26, 10);
+        this.flipbookExplosions.spawnExplosion(tg.x, 1.2, tg.z, tg.radius * 1.45, 0xff5a26, 0.44);
+        this.glowBursts.emitBurst(tg.x, 0.8, tg.z, 0xff5a26, 14, {
+          speedMin: 4,
+          speedMax: 13,
+          sizeMin: 0.75,
+          sizeMax: 1.45,
+        });
+        if (this.heroInvuln <= 0 && Math.hypot(this.heroX - tg.x, this.heroZ - tg.z) <= tg.radius) {
+          this.heroHp = Math.max(0, this.heroHp - 18);
+          this.heroInvuln = 0.7;
+          this.triggerShake(0.28, 0.7);
+          this.addPop(this.heroX, 2.8, this.heroZ, '-18 闪避!', '#ff6b6b', 1.1);
+          if (this.heroHp <= 0) {
+            this.triggerDefeat();
+            return;
+          }
+        }
+      }
+    }
+
+    // 14. Debris & XP Crystals
+    for (let i = 0; i < MAX_DEBRIS; i++) {
+      const d = this.debris[i];
+      if (!d.alive) continue;
+      d.life += dt;
+      if (d.life >= d.maxLife) {
+        d.alive = false;
+        continue;
+      }
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      d.z += d.vz * dt;
+      d.vy -= 24 * dt;
+      if (d.y < 0.12) {
+        d.y = 0.12;
+        d.vy = Math.abs(d.vy) * 0.35;
+        d.vx *= 0.7;
+        d.vz *= 0.7;
+      }
+      d.rx += d.vrx * dt;
+      d.ry += d.vry * dt;
+    }
+
+    const magnetRadius = (9.5 + this.level * 0.45) * (1 + this.appliedMetaBonuses.xpPickupBonus);
+    for (let i = 0; i < MAX_XP; i++) {
+      const g = this.xpGems[i];
+      if (!g.alive) continue;
+      g.life += dt;
+      if (g.life > 16) {
+        g.alive = false;
+        continue;
+      }
+      const dx = this.heroX - g.x;
+      const dz = this.heroZ - g.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < magnetRadius) g.magnetized = true;
+
+      if (g.magnetized) {
+        const speed = 26;
+        g.x += (dx / Math.max(0.1, dist)) * speed * dt;
+        g.z += (dz / Math.max(0.1, dist)) * speed * dt;
+        g.y += (1.0 - g.y) * 10 * dt;
+        if (dist < 1.1) {
+          g.alive = false;
+          sfx.playXpPickup();
+          this.gainXp(g.value);
+        }
+      } else {
+        g.x += g.vx * dt;
+        g.z += g.vz * dt;
+        g.vx *= Math.exp(-5 * dt);
+        g.vz *= Math.exp(-5 * dt);
+        g.y += g.vy * dt;
+        g.vy -= 22 * dt;
+        if (g.y < 0.28) {
+          g.y = 0.28;
+          g.vy = 0;
+        }
+      }
+    }
+
+    for (let i = this.pops.length - 1; i >= 0; i--) {
+      const pop = this.pops[i];
+      pop.life += dt;
+      pop.worldY += pop.vy * dt;
+      if (pop.life >= pop.maxLife) this.pops.splice(i, 1);
+    }
+
+    // 15. Zero-GC Pooled Glow Particles, Slash Arcs, Flipbook Explosions, Sword Ribbons, Beams & Shockwaves
+    this.minionIceMat.uniforms.uTime.value = this.elapsed;
+    this.glowBursts.update(dt);
+    this.slashArcs.update(dt);
+    this.flipbookExplosions.update(dt, this.camera.quaternion);
+    this.swordRibbons.update(dt);
+    this.castSeals.update(dt);
+    this.beamPool.update(dt);
+    this.shockwavePool.update(dt);
+  }
+
+  private spawnQiNode(x: number, z: number): void {
+    const qx = Math.max(-14, Math.min(18, x));
+    const qz = Math.max(-9, Math.min(9, z));
+    const mesh = buildQiNodeMesh(3.2);
+    mesh.position.set(qx, 0, qz);
+    this.scene.add(mesh);
+    this.fieldEvents.push({
+      kind: 'qi_node',
+      x: qx,
+      z: qz,
+      radius: 3.2,
+      progress: 0,
+      timeLeft: 12.0,
+      maxTime: 12.0,
+      mesh,
+    });
+    this.addPop(qx, 3.6, qz, '⛩️ 聚灵阵眼降临！踏入占点充剑心!', '#fde047', 1.22, 'synergy');
+    this.events.onToast('⛩️ 场内出现【聚灵阵眼】！走入光圈 2.5 秒可立充 +45% 剑心大招并回血！');
+  }
+
+  private spawnTreasureChest(x: number, z: number): void {
+    const cx = Math.max(-15, Math.min(20, x));
+    const cz = Math.max(-10, Math.min(10, z));
+    const mesh = buildTreasureChestMesh();
+    mesh.position.set(cx, 0, cz);
+    this.scene.add(mesh);
+    this.fieldEvents.push({
+      kind: 'chest',
+      x: cx,
+      z: cz,
+      radius: 2.3,
+      progress: 0,
+      timeLeft: 24.0,
+      maxTime: 24.0,
+      mesh,
+    });
+  }
+
+  private updateFieldEvents(dt: number): void {
+    for (let i = this.fieldEvents.length - 1; i >= 0; i--) {
+      const fe = this.fieldEvents[i];
+      fe.timeLeft -= dt;
+      const dist = Math.hypot(this.heroX - fe.x, this.heroZ - fe.z);
+
+      if (fe.kind === 'qi_node') {
+        if (dist <= fe.radius + 0.35) {
+          fe.progress = Math.min(1, fe.progress + dt / 2.5);
+          if (Math.random() < dt * 8) {
+            this.glowBursts.emitRisingQi(fe.x, fe.z, fe.radius * 0.7, 0x7ef9ff, 2);
+          }
+        }
+        updateQiNodeMesh(fe.mesh, fe.radius, fe.progress, this.elapsed, dt);
+
+        if (fe.progress >= 1) {
+          this.scene.remove(fe.mesh);
+          disposeVfxObject(fe.mesh);
+          this.fieldEvents.splice(i, 1);
+
+          sfx.playChestPickup();
+          sfx.playBreakthrough();
+          this.addUltimateChargeInternal(45);
+          this.heroHp = Math.min(this.heroMaxHp, this.heroHp + 20);
+          this.gateHp = Math.min(this.gateMaxHp, this.gateHp + 15);
+          this.spawnShockwave(fe.x, fe.z, 7.6, 0xfde047);
+          this.glowBursts.emitRisingQi(fe.x, fe.z, 3.8, 0x7ef9ff, 20);
+          for (let k = 0; k < 12; k++) {
+            this.spawnXpGem(fe.x + (Math.random() - 0.5) * 3.5, fe.z + (Math.random() - 0.5) * 3.5, 3);
+          }
+          this.addPop(fe.x, 3.6, fe.z, '⛩️ 聚灵圆满！剑心+45% · 气血+20!', '#fde047', 1.32, 'boss_counter');
+          continue;
+        }
+      } else {
+        updateTreasureChestMesh(fe.mesh, this.elapsed, dt);
+        if (dist <= fe.radius) {
+          this.scene.remove(fe.mesh);
+          disposeVfxObject(fe.mesh);
+          this.fieldEvents.splice(i, 1);
+
+          sfx.playChestPickup();
+          this.addUltimateChargeInternal(18);
+          this.spawnShockwave(fe.x, fe.z, 6.4, 0xfde047);
+          this.glowBursts.emitRisingQi(fe.x, fe.z, 2.8, 0xfde047, 18);
+          this.addPop(fe.x, 3.4, fe.z, '🎁 启封仙宝灵匣 · 免费悟道三选一!', '#fde047', 1.3, 'boss_counter');
+          this.paused = true;
+          const buildState = this.getUpgradeBuildState();
+          this.events.onLevelUpChoices(rollUpgrades(buildState, 3), '🎁 仙宝灵匣奇遇', buildState);
+          return;
+        }
+      }
+
+      if (fe.timeLeft <= 0) {
+        this.scene.remove(fe.mesh);
+        disposeVfxObject(fe.mesh);
+        this.fieldEvents.splice(i, 1);
+      }
+    }
+  }
+
+  private getActiveFieldEventHud(): FieldEventHud | null {
+    if (this.fieldEvents.length === 0) return null;
+    // Prioritize treasure chest pickup prompt, otherwise nearest Qi Node
+    const chest = this.fieldEvents.find((f) => f.kind === 'chest');
+    if (chest) {
+      return {
+        kind: 'chest',
+        label: '🎁 仙宝灵匣掉落 · 走近拾取免费三选一！',
+        progress: 1,
+        timeLeft: Math.ceil(chest.timeLeft),
+      };
+    }
+    const qn = this.fieldEvents[0];
+    return {
+      kind: 'qi_node',
+      label: qn.progress > 0.02 ? '⛩️ 正在占领聚灵阵眼...' : '⛩️ 聚灵阵眼降临 · 走入光圈 2.5s 充剑心',
+      progress: qn.progress,
+      timeLeft: Math.ceil(qn.timeLeft),
+    };
+  }
+
+  private spawnBossTelegraph(x: number, z: number, radius: number): void {
+    const { outerRing, fillDisc } = buildBossTelegraphRings(radius);
+    outerRing.position.set(x, 0.09, z);
+    fillDisc.position.set(x, 0.07, z);
+    this.scene.add(outerRing);
+    this.scene.add(fillDisc);
+
+    this.telegraphs.push({ x, z, radius, timer: 0, duration: 1.35, outerRing, fillDisc });
+  }
+
+  private spawnDashGhost(): void {
+    const dashHex = this.dashElement ? ELEMENT_META[this.dashElement].colorHex : 0x7ef9ff;
+    const ghost = new THREE.Mesh(
+      new THREE.ConeGeometry(0.42, 1.35, 5),
+      new THREE.MeshBasicMaterial({
+        color: dashHex,
+        transparent: true,
+        opacity: 0.55,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    ghost.position.set(this.heroX, 1.0, this.heroZ);
+    this.scene.add(ghost);
+    this.dashGhosts.push({ mesh: ghost, life: 1 });
+    this.glowBursts.emitTrail(this.heroX, 1.0, this.heroZ, dashHex, 1.45);
+  }
+
+  /** Rune Affix 「护山玄盾」: completely absorbs the first N gate hits with golden shockwave & knockback! */
+  private tryAbsorbGateHitWithShield(z: number): boolean {
+    if (this.gateShieldBlocksLeft <= 0) return false;
+    this.gateShieldBlocksLeft -= 1;
+    this.gateFlash = 0.4;
+    sfx.playShieldBreak();
+    this.spawnShockwave(ARENA_BOUNDS.gateX + 1.2, z, 6.2, 0x34d399);
+    this.glowBursts.emitBurst(ARENA_BOUNDS.gateX + 1.0, 1.4, z, 0x34d399, 14, {
+      speedMin: 4,
+      speedMax: 12,
+      sizeMin: 0.8,
+      sizeMax: 1.5,
+    });
+    this.addPop(
+      ARENA_BOUNDS.gateX + 2.2,
+      3.4,
+      z,
+      `🛡️ 护山玄盾免疫！（余 ${this.gateShieldBlocksLeft} 次）`,
+      '#34d399',
+      1.22,
+      'synergy'
+    );
+    return true;
+  }
+
+  private triggerDefeat(): void {
+    if (this.ended) return;
+    this.ended = true;
+    this.paused = true;
+    const runRes = sectMeta.recordRun(
+      this.kills,
+      this.wave,
+      this.bossKillsThisRun,
+      this.maxCausalComboThisRun
+    );
+    const bonusStones = Math.round(runRes.earnedStones * this.appliedMetaBonuses.stoneGainBonus);
+    if (bonusStones > 0) {
+      sectMeta.grantStones(bonusStones);
+    }
+    const totalEarned = runRes.earnedStones + bonusStones;
+    compendium.flush();
+    platform.setKeepScreenOn(false);
+    analytics.track('stage_end', {
+      stage_id: this.currentStageId,
+      wave: this.wave,
+      result: 'lose',
+      duration_sec: Number(Math.max(1, this.elapsed - this.runStartElapsed).toFixed(1)),
+      max_causal_combo: this.maxCausalComboThisRun,
+      avg_fps: this.perfStats.fps,
+      p99_ms: this.perfStats.p99FrameMs,
+      kills: this.kills,
+    });
+    this.pushHud();
+    this.events.onGameOver(
+      this.kills,
+      this.wave,
+      this.getRealmName(),
+      this.bossKillsThisRun,
+      this.maxCausalComboThisRun,
+      totalEarned
+    );
+  }
+
+  private syncInstancedVisuals(): void {
+    const uvArr = this.minionUvOffsets;
+    const tintArr = this.minionTints;
+    const flashArr = this.minionFlashes;
+    const squashArr = this.minionSquashes;
+
+    for (let i = 0; i < MAX_MINIONS; i++) {
+      const m = this.minions[i];
+      const i2 = i * 2;
+      const i3 = i * 3;
+      if (!m.alive) {
+        squashArr[i2] = 0;
+        squashArr[i2 + 1] = 0;
+        this.dummy.position.set(0, -60, 0);
+        this.dummy.rotation.set(0, 0, 0);
+        this.dummy.scale.set(0, 0, 0);
+        this.dummy.updateMatrix();
+        this.minionShadowMesh.setMatrixAt(i, this.dummy.matrix);
+        this.minionIceMesh.setMatrixAt(i, this.dummy.matrix);
+        continue;
+      }
+
+      const jitterX = m.shockTimer > 0 ? (Math.random() - 0.5) * 0.28 : 0;
+      const bounceY = m.y === 0 && m.freezeTimer <= 0 ? Math.abs(Math.sin(this.elapsed * 9.5 + i)) * 0.16 : 0;
+      const baseSize = m.scale * 2.55;
+      const wScale = baseSize * (m.squash < 0.8 ? 1.45 : 1.0);
+      const hScale = baseSize * m.squash;
+      const rollAngle = m.dying
+        ? m.rotX
+        : m.freezeTimer > 0
+          ? 0
+          : Math.sin(this.elapsed * 9.5 + i) * 0.085;
+
+      this.dummy.position.set(m.x + jitterX, m.y + bounceY, m.z);
+      this.dummy.rotation.set(0, 0, rollAngle);
+      this.dummy.scale.set(1, 1, 1);
+      this.dummy.updateMatrix();
+      this.minionSpriteMesh.setMatrixAt(i, this.dummy.matrix);
+
+      uvArr[i2] = m.uvOffsetX;
+      uvArr[i2 + 1] = m.uvOffsetY;
+      squashArr[i2] = wScale;
+      squashArr[i2 + 1] = hScale;
+
+      if (m.hitFlash > 0) {
+        flashArr[i] = 1.0;
+      } else if (m.freezeTimer > 0) {
+        flashArr[i] = -1.0;
+      } else {
+        flashArr[i] = 0.0;
+      }
+
+      if (m.burnTimer > 0 && Math.floor(this.elapsed * 12) % 2 === 0) {
+        tintArr[i3] = 1.28;
+        tintArr[i3 + 1] = 0.65;
+        tintArr[i3 + 2] = 0.34;
+      } else if (m.poisonTimer > 0 && Math.floor(this.elapsed * 8) % 2 === 0) {
+        tintArr[i3] = 0.55;
+        tintArr[i3 + 1] = 1.24;
+        tintArr[i3 + 2] = 0.62;
+      } else if (m.isElite) {
+        tintArr[i3] = 1.32;
+        tintArr[i3 + 1] = 1.12;
+        tintArr[i3 + 2] = 0.55;
+      } else {
+        tintArr[i3] = 1.0;
+        tintArr[i3 + 1] = 1.0;
+        tintArr[i3 + 2] = 1.0;
+      }
+
+      this.dummy.position.set(m.x, 0.04, m.z);
+      this.dummy.rotation.set(0, 0, 0);
+      const shScale = m.scale * Math.max(0.35, 1 - m.y * 0.12) * 1.15;
+      this.dummy.scale.set(shScale, shScale, shScale);
+      this.dummy.updateMatrix();
+      this.minionShadowMesh.setMatrixAt(i, this.dummy.matrix);
+
+      if (m.freezeTimer > 0 && !m.dying) {
+        this.dummy.position.set(m.x, m.y + 0.68 * m.scale, m.z);
+        this.dummy.rotation.set(0, i + this.elapsed * 0.6, 0);
+        this.dummy.scale.set(m.scale * 1.12, m.scale * 1.35, m.scale * 1.12);
+      } else {
+        this.dummy.position.set(0, -60, 0);
+        this.dummy.scale.set(0, 0, 0);
+      }
+      this.dummy.updateMatrix();
+      this.minionIceMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    this.minionSpriteMesh.instanceMatrix.needsUpdate = true;
+    this.minionUvAttr.needsUpdate = true;
+    this.minionTintAttr.needsUpdate = true;
+    this.minionFlashAttr.needsUpdate = true;
+    this.minionSquashAttr.needsUpdate = true;
+    this.minionShadowMesh.instanceMatrix.needsUpdate = true;
+    this.minionIceMesh.instanceMatrix.needsUpdate = true;
+
+    for (let i = 0; i < MAX_DEBRIS; i++) {
+      const d = this.debris[i];
+      if (!d.alive) {
+        this.dummy.position.set(0, -60, 0);
+        this.dummy.scale.set(0, 0, 0);
+      } else {
+        const s = d.scale * (1 - d.life / d.maxLife);
+        this.dummy.position.set(d.x, d.y, d.z);
+        this.dummy.rotation.set(d.rx, d.ry, 0);
+        this.dummy.scale.set(s, s, s);
+        this.debrisMesh.setColorAt(i, d.color);
+      }
+      this.dummy.updateMatrix();
+      this.debrisMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    this.debrisMesh.instanceMatrix.needsUpdate = true;
+    if (this.debrisMesh.instanceColor) this.debrisMesh.instanceColor.needsUpdate = true;
+
+    for (let i = 0; i < MAX_XP; i++) {
+      const g = this.xpGems[i];
+      if (!g.alive) {
+        this.dummy.position.set(0, -60, 0);
+        this.dummy.scale.set(0, 0, 0);
+      } else {
+        this.dummy.position.set(g.x, g.y + Math.sin(this.elapsed * 6 + i) * 0.1, g.z);
+        this.dummy.rotation.set(0, this.elapsed * 3 + i, 0);
+        this.dummy.scale.set(0.88, 1.25, 0.88);
+      }
+      this.dummy.updateMatrix();
+      this.xpMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    this.xpMesh.instanceMatrix.needsUpdate = true;
+
+    for (let i = 0; i < MAX_PROJECTILES; i++) {
+      const p = this.projectiles[i];
+      if (!p.alive) {
+        this.dummy.position.set(0, -60, 0);
+        this.dummy.scale.set(0, 0, 0);
+      } else {
+        this.dummy.position.set(p.x, p.y, p.z);
+        if (p.trajectory === 'boomerang' && p.returning) {
+          this.dummy.rotation.set(0, this.elapsed * 22 + i, 0);
+        } else {
+          this.dummy.rotation.set(0, -Math.atan2(p.vz, p.vx), 0);
+        }
+        const swordVisScale = p.scale * 1.32;
+        this.dummy.scale.set(swordVisScale, swordVisScale, swordVisScale);
+        this.projMesh.setColorAt(i, p.color);
+      }
+      this.dummy.updateMatrix();
+      this.projMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    this.projMesh.instanceMatrix.needsUpdate = true;
+    if (this.projMesh.instanceColor) this.projMesh.instanceColor.needsUpdate = true;
+  }
+
+  private updateCamera(dt: number): void {
+    const targetX = this.baseCamPos.x + (this.heroX + 8) * 0.18;
+    const targetZ = this.baseCamPos.z + this.heroZ * 0.14;
+    this.camera.position.x += (targetX - this.camera.position.x) * Math.min(1, dt * 4);
+    this.camera.position.y += (this.baseCamPos.y - this.camera.position.y) * Math.min(1, dt * 4);
+    this.camera.position.z += (targetZ - this.camera.position.z) * Math.min(1, dt * 4);
+
+    if (this.shakeTimer > 0) {
+      this.shakeTimer = Math.max(0, this.shakeTimer - dt);
+      const decay = this.shakeTimer * 2.5;
+      this.camera.position.x += (Math.random() - 0.5) * this.shakeMag * Math.min(1, decay);
+      this.camera.position.z += (Math.random() - 0.5) * this.shakeMag * Math.min(1, decay);
+    }
+
+    this.camera.lookAt(this.camLookAt.x + (this.heroX + 8) * 0.12, 0.2, this.heroZ * 0.08);
+  }
+
+  private renderHudOverlay(): void {
+    const ctx = this.hudCtx;
+    ctx.save();
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.clearRect(0, 0, this.viewW, this.viewH);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    interface ProjectedPop {
+      pop: FloatingPop;
+      sx: number;
+      sy: number;
+      alpha: number;
+      elastic: number;
+      fontSize: number;
+    }
+    const normalItems: ProjectedPop[] = [];
+    const pillItems: ProjectedPop[] = [];
+
+    for (const pop of this.pops) {
+      this.projVec.set(pop.worldX, pop.worldY, pop.worldZ).project(this.camera);
+      if (this.projVec.z > 1) continue;
+      const sx = (this.projVec.x * 0.5 + 0.5) * this.viewW;
+      const sy = (-this.projVec.y * 0.5 + 0.5) * this.viewH;
+      const prog = pop.life / pop.maxLife;
+      const alpha = Math.max(0, prog < 0.68 ? 1 : 1 - (prog - 0.68) / 0.32);
+      const elastic = prog < 0.14 ? 0.6 + (prog / 0.14) * 0.58 : prog < 0.24 ? 1.18 - ((prog - 0.14) / 0.1) * 0.14 : 1.04;
+      const fontSize =
+        pop.tier === 'boss_counter' ? 19 : pop.tier === 'synergy' ? 17 : pop.tier === 'reaction' ? 17 : 15;
+      const entry: ProjectedPop = { pop, sx, sy, alpha, elastic, fontSize };
+      if (pop.tier === 'normal') normalItems.push(entry);
+      else pillItems.push(entry);
+    }
+
+    // Lightweight vertical anti-overlap relaxation for special pills (>= 28px spacing when horizontally close!)
+    if (pillItems.length > 1) {
+      pillItems.sort((a, b) => a.sy - b.sy);
+      for (let i = 1; i < pillItems.length; i++) {
+        const curr = pillItems[i];
+        for (let j = i - 1; j >= 0; j--) {
+          const prev = pillItems[j];
+          if (Math.abs(curr.sx - prev.sx) < 185 && curr.sy - prev.sy < 28) {
+            curr.sy = prev.sy + 28;
+          }
+        }
+      }
+    }
+
+    const drawList = [...normalItems, ...pillItems];
+    for (const item of drawList) {
+      const { pop, sx, sy, alpha, elastic, fontSize } = item;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      const effScale = pop.scale * elastic;
+      ctx.font = `900 ${fontSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+
+      let drawX = sx;
+      let tw = 0;
+      if (pop.tier !== 'normal') {
+        tw = ctx.measureText(pop.text).width;
+        const halfPillScreenW = (tw * 0.5 + 10) * effScale;
+        drawX = Math.max(halfPillScreenW + 10, Math.min(this.viewW - halfPillScreenW - 10, sx));
+      }
+
+      ctx.translate(drawX, sy);
+      ctx.scale(effScale, effScale);
+
+      if (pop.tier !== 'normal') {
+        const padX = 9;
+        const pillH = fontSize + 8;
+        const r = pillH * 0.5;
+        const x0 = -tw * 0.5 - padX;
+        const y0 = -pillH * 0.5;
+        const w = tw + padX * 2;
+        ctx.beginPath();
+        ctx.moveTo(x0 + r, y0);
+        ctx.lineTo(x0 + w - r, y0);
+        ctx.arcTo(x0 + w, y0, x0 + w, y0 + r, r);
+        ctx.arcTo(x0 + w, y0 + pillH, x0 + w - r, y0 + pillH, r);
+        ctx.lineTo(x0 + r, y0 + pillH);
+        ctx.arcTo(x0, y0 + pillH, x0, y0 + r, r);
+        ctx.arcTo(x0, y0, x0 + r, y0, r);
+        ctx.closePath();
+        ctx.fillStyle =
+          pop.tier === 'boss_counter'
+            ? 'rgba(12, 22, 34, 0.82)'
+            : pop.tier === 'synergy'
+              ? 'rgba(18, 16, 30, 0.78)'
+              : 'rgba(8, 22, 26, 0.74)';
+        ctx.fill();
+        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = pop.color;
+        ctx.stroke();
+      }
+
+      ctx.lineWidth = pop.tier === 'normal' ? 3.8 : 4.2;
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgba(5, 12, 16, 0.92)';
+      ctx.strokeText(pop.text, 0, 0);
+      ctx.fillStyle = pop.color;
+      ctx.fillText(pop.text, 0, 0);
+      ctx.restore();
+    }
+
+    if (!this.onTitleScreen) {
+      const jx = this.joystick.active ? this.joystick.originX : 78;
+      const jy = this.joystick.active ? this.joystick.originY : this.viewH - 78;
+      const kx = this.joystick.active ? jx + this.joystick.dx * 46 : jx;
+      const ky = this.joystick.active ? jy + this.joystick.dz * 46 : jy;
+
+      ctx.save();
+      ctx.globalAlpha = this.joystick.active ? 0.85 : 0.32;
+      ctx.beginPath();
+      ctx.arc(jx, jy, 46, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(12, 30, 38, 0.55)';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#5ce1e6';
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(kx, ky, 19, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(126, 249, 255, 0.78)';
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  private pushHud(): void {
+    const enemyCount = this.minions.reduce((s, m) => s + (m.alive && !m.dying ? 1 : 0), 0);
+
+    const hudSlots: SpellSlotHud[] = this.spellSlots.map((slot) => {
+      const brSpec = getBranchSpec(slot.branch);
+      const lv4 = slot.level >= 4 ? getLv4Imprint(slot.slotKey) : null;
+      return {
+        slotKey: slot.slotKey,
+        name: slot.spec.isCustom ? slot.spec.name.slice(0, 4) : slot.spec.name,
+        icon: slot.spec.icon,
+        element: slot.spec.primary,
+        level: slot.level,
+        cooldownRatio: slot.unlocked ? Math.max(0, slot.cooldownLeft / Math.max(0.1, slot.maxCooldown)) : 0,
+        active: slot.unlocked,
+        unlocked: slot.unlocked,
+        branchName: brSpec?.name,
+        isCustom: slot.spec.isCustom,
+        triggerCount: slot.spec.triggers.length + (slot.infusedCore ? 1 : 0),
+        nextMilestone: formatNextMilestone(slot.slotKey, slot.level, slot.branch),
+        evolvedTier: getSpellEvolvedTier(slot.level),
+        trajectory: slot.spec.trajectory,
+        infusedCoreName: slot.infusedCore ? formatSoulCoreLabel(slot.infusedCore) : undefined,
+        infusedCoreElement: slot.infusedCore?.element,
+        ascendStacks: slot.ascendStacks,
+        lv4ImprintTitle: lv4?.title,
+      };
+    });
+
+    if (!this.customSpell) {
+      hudSlots.push({
+        slotKey: 'custom',
+        name: 'AI创法',
+        icon: '☯️',
+        element: 'void',
+        level: 0,
+        cooldownRatio: 0,
+        active: false,
+        unlocked: false,
+        isCustom: true,
+        triggerCount: 0,
+        nextMilestone: formatNextMilestone('custom', 0),
+        evolvedTier: 0,
+        trajectory: 'homing',
+      });
+    }
+
+    const stage = getStageSpec(this.currentStageId);
+    this.events.onHudUpdate({
+      realmName: this.getRealmName(),
+      level: this.level,
+      xp: this.xp,
+      xpNext: this.xpNext,
+      gateHp: Math.ceil(this.gateHp),
+      gateMaxHp: this.gateMaxHp,
+      heroHp: Math.ceil(this.heroHp),
+      heroMaxHp: this.heroMaxHp,
+      wave: this.wave,
+      kills: this.kills,
+      enemyCount,
+      activeTowerCount: this.towers.length,
+      towerLinkCount: this.towerLinks.length,
+      maxTowers: MAX_ACTIVE_TOWERS,
+      towerCharges: this.towerCharges,
+      selectedTowerKind: this.selectedTowerKind,
+      inDomainBuff: this.inDomainBuff,
+      dashElement: this.dashElement,
+      speed2x: this.speed2x,
+      dashCooldownRatio: Math.max(0, this.dashCooldown / 1.4),
+      boss:
+        this.boss && this.boss.alive
+          ? {
+              id: this.boss.spec.id,
+              phase: this.boss.phase,
+              name: this.boss.spec.name,
+              element: this.boss.spec.element,
+              weakness: this.boss.weakness,
+              traitHint: this.boss.spec.traitHint,
+              antiHealActive: this.boss.burnAntiHealTimer > 0,
+              hp: Math.max(0, Math.ceil(this.boss.hp)),
+              maxHp: this.boss.maxHp,
+              shield: Math.max(0, Math.ceil(this.boss.shield)),
+              maxShield: this.boss.maxShield,
+              stunned: this.boss.stunTimer > 0,
+            }
+          : null,
+      slots: hudSlots,
+      customSpell: this.customSpell,
+      freeForgesLeft: this.freeForgesLeft,
+      causalCombo: this.causalCombo,
+      causalBonusPct: Math.round((this.getCausalDamageMult() - 1) * 100),
+      causalTier: getCausalTierLevel(this.causalCombo),
+      causalTierName: getCausalTierForCombo(this.causalCombo)?.name,
+      omniscientElementLeft: this.omniscientElementLeft,
+      activeFusions: [...this.activeFusions].map(toActiveFusionInfo),
+      causalFeed: this.causalFeed.map((f) => ({ ...f })),
+      activeBonds: this.computeActiveBonds(),
+      triTowerActive: this.triTowerArrays.length > 0,
+      orbitFireActive: this.orbitFireMastery || this.orbitFireTimer > 0,
+      freeRerollsLeft: this.freeRerollsLeft,
+      unlockedTowers: [...this.unlockedTowers],
+      perfectDashBuffLeft: this.perfectDashBuffLeft,
+      perfStats: { ...this.perfStats },
+      qualityPreset: this.qualityPreset,
+      spiritStones: sectMeta.getProfile().spiritStones,
+      bossKillsThisRun: this.bossKillsThisRun,
+      stageId: stage.id,
+      stageName: stage.name,
+      totalWaves: stage.totalWaves,
+      endlessMode: this.endlessMode,
+      ultimateCharge: Math.floor(this.ultimateCharge),
+      ultimateActiveLeft: this.ultimateActiveLeft,
+      activeFieldEvent: this.getActiveFieldEventHud(),
+      oathTags: [...this.oathTags],
+      towerSealed: this.towerSealed,
+      unclaimedCodexCount: compendium.getUnclaimedCount(),
+    });
+  }
+}

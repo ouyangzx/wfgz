@@ -1,0 +1,17 @@
+# Dependencies
+node_modules/
+
+# Build artifacts
+dist/
+dist-minigame/
+
+# Local tooling / graph cache
+.graphflow/
+
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# Logs & local env secrets
+*.log
+.env*

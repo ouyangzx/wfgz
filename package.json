@@ -1,0 +1,21 @@
+{
+  "name": "wanfa-guizong-minigame",
+  "version": "0.9.5",
+  "private": true,
+  "description": "万法归宗 - 3D 国潮修仙割草与悟道创法塔防（微信/抖音小游戏）",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "tsc --noEmit && vite build",
+    "build:minigame": "npm run build && node scripts/build-minigame.mjs",
+    "preview": "vite preview --host"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.2.0"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  }
+}

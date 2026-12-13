@@ -1,0 +1,1061 @@
+/* ==================== 《万法归宗》商业化局外仙阁样式 (Scoped .comm-*) ==================== */
+
+.comm-stamina-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px 5px 11px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, rgba(13, 46, 54, 0.94), rgba(7, 24, 30, 0.96));
+  border: 1px solid rgba(66, 227, 206, 0.45);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.36);
+  cursor: pointer;
+  pointer-events: auto;
+  transition: transform 0.16s ease, border-color 0.16s ease;
+}
+
+.comm-stamina-pill:hover {
+  transform: translateY(-1px);
+  border-color: var(--gold-main, #e8c26b);
+}
+
+.comm-stamina-pill.is-low {
+  border-color: rgba(248, 113, 113, 0.78);
+  background: linear-gradient(135deg, rgba(56, 16, 22, 0.92), rgba(24, 10, 14, 0.96));
+}
+
+.comm-stamina-icon {
+  font-size: 16px;
+  line-height: 1;
+}
+
+.comm-stamina-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+}
+
+.comm-stamina-val {
+  font-size: 12px;
+  color: var(--ink-ivory, #f6f3e4);
+  font-weight: 700;
+}
+
+.comm-stamina-val strong {
+  color: var(--jade-gem, #42e3ce);
+  font-size: 13px;
+}
+
+.comm-stamina-val small {
+  color: rgba(185, 228, 226, 0.72);
+  font-size: 11px;
+}
+
+.comm-stamina-sub {
+  font-size: 10px;
+  color: rgba(232, 194, 107, 0.85);
+}
+
+.comm-stamina-add {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid rgba(232, 194, 107, 0.7);
+  background: linear-gradient(135deg, #f6d57a, #c78b2a);
+  color: #1c1204;
+  font-weight: 900;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+/* ==================== MAIN HUB MODAL ==================== */
+
+.comm-modal {
+  width: min(980px, 94vw);
+  max-height: 88vh;
+  border-radius: 18px;
+  padding: 18px 20px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+  pointer-events: auto;
+  color: var(--ink-ivory, #f6f3e4);
+}
+
+.comm-modal-narrow {
+  width: min(500px, 92vw);
+}
+
+.comm-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(232, 194, 107, 0.22);
+}
+
+.comm-title-block h2 {
+  margin: 2px 0 0;
+  font-family: var(--font-display, serif);
+  font-size: 22px;
+  color: var(--gold-bright, #fff2be);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.comm-kicker {
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  color: var(--jade-gem, #42e3ce);
+  font-weight: 700;
+}
+
+.comm-power-pill {
+  font-family: var(--font-ui, sans-serif);
+  font-size: 12px;
+  font-weight: 800;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(232, 194, 107, 0.18);
+  border: 1px solid rgba(232, 194, 107, 0.55);
+  color: var(--gold-bright, #fff2be);
+}
+
+.comm-resource-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.comm-res-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(8, 26, 32, 0.85);
+  border: 1px solid rgba(232, 194, 107, 0.3);
+  font-size: 12px;
+  color: var(--ink-jade, #b9e4e2);
+}
+
+.comm-res-chip strong {
+  color: var(--gold-bright, #fff2be);
+}
+
+/* ==================== TABS ==================== */
+
+.comm-tab-bar {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.comm-tab-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(232, 194, 107, 0.28);
+  background: rgba(8, 25, 31, 0.78);
+  color: var(--ink-jade, #b9e4e2);
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.comm-tab-btn:hover {
+  border-color: rgba(232, 194, 107, 0.65);
+  color: var(--gold-bright, #fff2be);
+}
+
+.comm-tab-btn.active {
+  background: linear-gradient(135deg, rgba(232, 194, 107, 0.28), rgba(66, 227, 206, 0.18));
+  border-color: var(--gold-main, #e8c26b);
+  color: var(--gold-bright, #fff2be);
+  box-shadow: 0 0 14px rgba(232, 194, 107, 0.22);
+}
+
+.comm-dot {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.7);
+}
+
+.comm-body {
+  flex: 1;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+/* ==================== SHARED CARDS & METERS ==================== */
+
+.comm-card {
+  background: linear-gradient(160deg, rgba(14, 42, 50, 0.92), rgba(7, 20, 26, 0.95));
+  border: 1px solid rgba(232, 194, 107, 0.28);
+  border-radius: 14px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.comm-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.comm-card h3 {
+  margin: 0;
+  font-size: 16px;
+  color: var(--gold-bright, #fff2be);
+}
+
+.comm-sub {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: rgba(185, 228, 226, 0.82);
+  line-height: 1.45;
+}
+
+.comm-rate-badge {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(66, 227, 206, 0.16);
+  border: 1px solid rgba(66, 227, 206, 0.45);
+  color: #9efcf0;
+  font-size: 12px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.comm-progress-track {
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(4, 13, 18, 0.85);
+  border: 1px solid rgba(232, 194, 107, 0.24);
+  overflow: hidden;
+}
+
+.comm-progress-lg {
+  height: 14px;
+}
+
+.comm-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #27b4a6, #42e3ce, #f6d57a);
+  box-shadow: 0 0 12px rgba(66, 227, 206, 0.55);
+  transition: width 0.3s ease;
+}
+
+.comm-action-full {
+  width: 100%;
+  padding: 11px 14px;
+  font-size: 14px;
+}
+
+.comm-mini-btn {
+  padding: 7px 12px;
+  font-size: 12px;
+  border-radius: 9px;
+}
+
+.comm-tiny-btn {
+  padding: 6px 10px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+
+.comm-empty-box {
+  padding: 20px;
+  text-align: center;
+  border-radius: 12px;
+  border: 1px dashed rgba(232, 194, 107, 0.28);
+  background: rgba(6, 19, 24, 0.65);
+  color: rgba(185, 228, 226, 0.78);
+  font-size: 13px;
+}
+
+/* ==================== STAMINA MODAL ==================== */
+
+.comm-stamina-hero-card {
+  padding: 16px;
+  border-radius: 14px;
+  text-align: center;
+  background: radial-gradient(circle at 50% 0%, rgba(66, 227, 206, 0.18), rgba(7, 21, 27, 0.92));
+  border: 1px solid rgba(66, 227, 206, 0.35);
+}
+
+.comm-stamina-big {
+  font-size: 38px;
+  font-weight: 900;
+  color: var(--jade-gem, #42e3ce);
+  line-height: 1.1;
+}
+
+.comm-stamina-big span {
+  font-size: 18px;
+  color: rgba(185, 228, 226, 0.7);
+}
+
+.comm-stamina-meta {
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--ink-ivory, #f6f3e4);
+}
+
+.comm-rule-note {
+  margin-top: 6px;
+  font-size: 11px;
+  color: rgba(232, 194, 107, 0.85);
+}
+
+.comm-refill-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* ==================== PATROL TAB ==================== */
+
+.comm-patrol-layout {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  gap: 14px;
+}
+
+.comm-patrol-meter {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.comm-meter-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--ink-jade, #b9e4e2);
+}
+
+.comm-meter-row strong {
+  color: var(--gold-bright, #fff2be);
+}
+
+.comm-meter-hint {
+  font-size: 11px;
+  color: rgba(232, 194, 107, 0.85);
+}
+
+.comm-reward-trio {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.comm-reward-box {
+  background: rgba(5, 16, 21, 0.82);
+  border: 1px solid rgba(232, 194, 107, 0.25);
+  border-radius: 12px;
+  padding: 12px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.comm-reward-icon {
+  font-size: 20px;
+}
+
+.comm-reward-box strong {
+  font-size: 22px;
+  color: var(--gold-bright, #fff2be);
+}
+
+.comm-reward-box small {
+  font-size: 11px;
+  color: rgba(185, 228, 226, 0.78);
+}
+
+.comm-fast-preview {
+  display: flex;
+  justify-content: space-around;
+  padding: 10px;
+  border-radius: 10px;
+  background: rgba(232, 194, 107, 0.1);
+  border: 1px solid rgba(232, 194, 107, 0.3);
+  font-size: 13px;
+}
+
+.comm-fast-btns {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ==================== AD MILESTONE BAR ==================== */
+
+.comm-ms-widget {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(6, 18, 24, 0.78);
+  border: 1px solid rgba(232, 194, 107, 0.26);
+}
+
+.comm-ms-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+}
+
+.comm-ms-title {
+  color: var(--gold-bright, #fff2be);
+  font-weight: 800;
+}
+
+.comm-ms-count {
+  color: var(--ink-jade, #b9e4e2);
+}
+
+.comm-ms-nodes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.comm-ms-node {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 7px 6px;
+  border-radius: 10px;
+  background: rgba(11, 33, 41, 0.85);
+  border: 1px solid rgba(185, 228, 226, 0.2);
+  color: var(--ink-ivory, #f6f3e4);
+  cursor: pointer;
+}
+
+.comm-ms-node.is-claimable {
+  border-color: var(--gold-bright, #fff2be);
+  background: linear-gradient(145deg, rgba(232, 194, 107, 0.3), rgba(66, 227, 206, 0.18));
+  box-shadow: 0 0 12px rgba(232, 194, 107, 0.35);
+}
+
+.comm-ms-node.is-claimed {
+  opacity: 0.65;
+}
+
+.comm-ms-chest {
+  font-size: 16px;
+}
+
+.comm-ms-name {
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.comm-ms-req {
+  font-size: 10px;
+  color: var(--gold-main, #e8c26b);
+}
+
+.comm-ms-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.comm-ms-card {
+  padding: 12px;
+  border-radius: 12px;
+  background: rgba(6, 19, 24, 0.85);
+  border: 1px solid rgba(232, 194, 107, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.comm-ms-card.is-claimable {
+  border-color: var(--gold-bright, #fff2be);
+  box-shadow: 0 0 14px rgba(232, 194, 107, 0.25);
+}
+
+.comm-ms-card-top {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.comm-ms-badge {
+  font-size: 11px;
+  color: var(--jade-gem, #42e3ce);
+  font-weight: 700;
+}
+
+.comm-ms-desc {
+  margin: 0;
+  font-size: 12px;
+  color: rgba(185, 228, 226, 0.85);
+  flex: 1;
+}
+
+/* ==================== RUNES WORKSHOP ==================== */
+
+.comm-runes-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.comm-chest-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.comm-odds-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(4, 14, 19, 0.88);
+  border: 1px solid rgba(232, 194, 107, 0.26);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.comm-odds-title {
+  color: var(--gold-bright, #fff2be);
+  font-weight: 700;
+}
+
+.comm-odds-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-weight: 700;
+}
+
+.comm-odds-pity {
+  font-size: 11px;
+  color: rgba(185, 228, 226, 0.82);
+}
+
+.comm-affix-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.comm-affix-chip {
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: rgba(6, 20, 26, 0.8);
+  border: 1px solid rgba(185, 228, 226, 0.2);
+  color: rgba(185, 228, 226, 0.65);
+}
+
+.comm-affix-chip.lit {
+  border-color: rgba(66, 227, 206, 0.6);
+  color: #d8fff9;
+  background: rgba(66, 227, 206, 0.14);
+}
+
+.comm-slots-row {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.comm-slot-card {
+  padding: 9px 8px;
+  border-radius: 12px;
+  background: rgba(8, 25, 31, 0.86);
+  border: 1px solid rgba(232, 194, 107, 0.24);
+  color: var(--ink-ivory, #f6f3e4);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.comm-slot-card:hover {
+  transform: translateY(-1px);
+  border-color: rgba(232, 194, 107, 0.6);
+}
+
+.comm-slot-card.is-selected {
+  border-color: var(--gold-bright, #fff2be);
+  background: linear-gradient(155deg, rgba(232, 194, 107, 0.22), rgba(10, 34, 42, 0.94));
+}
+
+.comm-slot-top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.comm-socket-row {
+  display: flex;
+  gap: 4px;
+}
+
+.comm-socket-pip {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.comm-socket-pip.is-empty {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.comm-slot-count {
+  font-size: 10px;
+  color: rgba(185, 228, 226, 0.78);
+}
+
+.comm-merge-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(232, 194, 107, 0.18), rgba(192, 132, 252, 0.16));
+  border: 1px solid rgba(232, 194, 107, 0.55);
+}
+
+.comm-merge-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.comm-merge-chip {
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(253, 224, 71, 0.55);
+  background: rgba(12, 34, 42, 0.88);
+  color: var(--gold-bright, #fff2be);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.comm-merge-empty {
+  font-size: 12px;
+  color: rgba(185, 228, 226, 0.74);
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(6, 19, 24, 0.55);
+}
+
+.comm-rune-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+  gap: 10px;
+}
+
+.comm-rune-card {
+  padding: 11px 12px;
+  border-radius: 12px;
+  background: linear-gradient(160deg, var(--rune-bg, rgba(16, 46, 56, 0.85)), rgba(7, 20, 26, 0.96));
+  border: 1.5px solid var(--rune-color, rgba(232, 194, 107, 0.4));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.comm-rune-card.is-equipped {
+  box-shadow: inset 0 0 0 1px rgba(255, 242, 190, 0.35), 0 0 12px rgba(66, 227, 206, 0.18);
+}
+
+.comm-rune-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+}
+
+.comm-rune-tier {
+  font-weight: 800;
+  color: var(--rune-color, #38bdf8);
+}
+
+.comm-rune-slot {
+  color: var(--ink-jade, #b9e4e2);
+}
+
+.comm-rune-affix {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 13px;
+}
+
+.comm-rune-val {
+  color: var(--gold-bright, #fff2be);
+  font-weight: 800;
+}
+
+.comm-rune-desc {
+  margin: 0;
+  font-size: 11px;
+  color: rgba(246, 243, 228, 0.82);
+  line-height: 1.4;
+  flex: 1;
+}
+
+.comm-rune-btns {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.comm-rune-btns button {
+  flex: 1;
+}
+
+/* ==================== SEVEN-DAY & CODEX ==================== */
+
+.comm-seven-wrap,
+.comm-codex-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.comm-seven-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(232, 194, 107, 0.16), rgba(10, 34, 42, 0.92));
+  border: 1px solid rgba(232, 194, 107, 0.36);
+}
+
+.comm-seven-banner h3 {
+  margin: 0;
+  font-size: 16px;
+  color: var(--gold-bright, #fff2be);
+}
+
+.comm-seven-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.comm-day-card {
+  padding: 12px;
+  border-radius: 12px;
+  background: rgba(8, 25, 31, 0.88);
+  border: 1px solid rgba(232, 194, 107, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.comm-day-card.is-highlight {
+  border-color: rgba(251, 146, 60, 0.55);
+}
+
+.comm-day-card.is-claimable {
+  border-color: var(--gold-bright, #fff2be);
+  box-shadow: 0 0 14px rgba(232, 194, 107, 0.25);
+}
+
+.comm-day-card.is-claimed {
+  opacity: 0.7;
+}
+
+.comm-day-top {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.comm-day-num {
+  color: var(--jade-gem, #42e3ce);
+}
+
+.comm-day-status {
+  color: var(--gold-main, #e8c26b);
+}
+
+.comm-day-card h4 {
+  margin: 0;
+  font-size: 14px;
+  color: var(--gold-bright, #fff2be);
+}
+
+.comm-day-sub {
+  margin: 0;
+  font-size: 11px;
+  color: rgba(185, 228, 226, 0.8);
+}
+
+.comm-day-rewards {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(4, 14, 19, 0.72);
+  flex: 1;
+}
+
+.comm-day-btn {
+  width: 100%;
+  margin-top: 4px;
+}
+
+.comm-codex-kpis {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.comm-codex-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.comm-codex-card {
+  padding: 12px;
+  border-radius: 12px;
+  background: rgba(8, 25, 31, 0.9);
+  border: 1.5px solid var(--rune-color, rgba(232, 194, 107, 0.35));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.comm-codex-card.is-pinned {
+  box-shadow: 0 0 16px rgba(253, 224, 71, 0.28);
+  border-color: var(--gold-bright, #fff2be);
+}
+
+.comm-codex-top,
+.comm-codex-title,
+.comm-codex-stats {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.comm-serial-tag {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(232, 194, 107, 0.16);
+  color: var(--gold-bright, #fff2be);
+  font-weight: 700;
+}
+
+.comm-rank-tag {
+  font-size: 11px;
+  color: var(--jade-gem, #42e3ce);
+  font-weight: 700;
+}
+
+.comm-star-row {
+  color: #facc15;
+  font-size: 13px;
+  letter-spacing: 1px;
+}
+
+.comm-codex-stats {
+  font-size: 12px;
+  color: rgba(185, 228, 226, 0.85);
+}
+
+.comm-codex-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.comm-codex-actions button {
+  flex: 1 1 auto;
+}
+
+.comm-danger-btn {
+  border-color: rgba(248, 113, 113, 0.5) !important;
+  color: #fca5a5 !important;
+}
+
+/* ==================== TELEMETRY TAB ==================== */
+
+.comm-telemetry-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.comm-tel-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.comm-tel-box {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(7, 22, 28, 0.9);
+  border: 1px solid rgba(232, 194, 107, 0.26);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.comm-tel-box small {
+  font-size: 11px;
+  color: rgba(185, 228, 226, 0.75);
+}
+
+.comm-tel-box strong {
+  font-size: 15px;
+  color: var(--gold-bright, #fff2be);
+}
+
+.comm-tel-box span {
+  font-size: 11px;
+  color: var(--jade-gem, #42e3ce);
+}
+
+.comm-tel-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.comm-tel-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.comm-tel-table th,
+.comm-tel-table td {
+  padding: 6px 6px;
+  text-align: left;
+  border-bottom: 1px solid rgba(232, 194, 107, 0.14);
+}
+
+.comm-tel-table th {
+  color: var(--gold-main, #e8c26b);
+  font-weight: 700;
+}
+
+.comm-event-stream {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 310px;
+  overflow-y: auto;
+}
+
+.comm-event-row {
+  display: grid;
+  grid-template-columns: 58px 110px 1fr;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: rgba(5, 15, 20, 0.78);
+  font-size: 11px;
+  align-items: center;
+}
+
+.comm-event-time {
+  color: rgba(185, 228, 226, 0.65);
+}
+
+.comm-event-name {
+  color: var(--gold-bright, #fff2be);
+  font-weight: 700;
+}
+
+.comm-event-params {
+  color: rgba(246, 243, 228, 0.8);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ==================== MOBILE PORTRAIT RESPONSIVE ==================== */
+
+@media (max-width: 780px) {
+  .comm-modal {
+    width: 96vw;
+    max-height: 92vh;
+    padding: 14px;
+  }
+
+  .comm-patrol-layout,
+  .comm-tel-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .comm-tel-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .comm-slots-row {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .comm-ms-detail-grid {
+    grid-template-columns: 1fr;
+  }
+}
