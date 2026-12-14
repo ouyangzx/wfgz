@@ -62,6 +62,12 @@ import {
 import { artifactStore } from './meta/artifacts';
 import { beastStore } from './meta/beasts';
 import { TOWER_MAX_FLOOR, dungeonStore } from './meta/dungeons';
+import {
+  DANTIAN_CIRCUITS,
+  DantianCircuitId,
+  GENERATING_CYCLE_CODEX,
+  loadSelectedDantianCircuit,
+} from './core/dantianCircuit';
 import { progression } from './meta/progression';
 import {
   RetentionTargetTab,
@@ -85,6 +91,8 @@ export interface UiHandlers {
   onDash: () => void;
   onDeployTower: () => void;
   onCycleTower: () => void;
+  onSelectDantianCircuit?: (id: DantianCircuitId) => void;
+  getDantianCircuitId?: () => DantianCircuitId;
   onTriggerUltimate: () => void;
   onContinueEndless: () => void;
   onApplyBranchEvolution: (slotKey: string, branchId: SkillBranchId) => void;
@@ -487,6 +495,17 @@ export class XianxiaUiController {
             </div>
           </div>
 
+          <button class="hud-dantian-pill jade-panel hidden" id="hud-dantian-pill" title="点击切换丹田周天因果回路">
+            <span class="dantian-pill-icon" id="hud-dantian-icon">⚔️🔥</span>
+            <div class="dantian-pill-meta">
+              <div class="dantian-pill-top">
+                <strong id="hud-dantian-name">剑火周天</strong>
+                <span class="dantian-pill-cycles" id="hud-dantian-cycles">0转</span>
+              </div>
+              <div class="dantian-pill-track"><div class="dantian-pill-fill" id="hud-dantian-fill"></div></div>
+            </div>
+          </button>
+
           <div class="causal-hud-bar jade-panel hidden" id="hud-causal-bar">
             <div class="causal-combo-row hidden" id="hud-causal-combo-row">
               <span class="causal-combo-pill" id="hud-causal-combo">⛓️ 因果 ×0</span>
@@ -668,6 +687,13 @@ export class XianxiaUiController {
 
     this.hudWrap.querySelector('#btn-cycle-tower')?.addEventListener('click', () => {
       this.handlers.onCycleTower();
+    });
+
+    this.hudWrap.querySelector('#hud-dantian-pill')?.addEventListener('click', () => {
+      const curId = this.handlers.getDantianCircuitId?.() ?? loadSelectedDantianCircuit();
+      const idx = DANTIAN_CIRCUITS.findIndex((c) => c.id === curId);
+      const next = DANTIAN_CIRCUITS[(idx + 1) % DANTIAN_CIRCUITS.length];
+      this.handlers.onSelectDantianCircuit?.(next.id);
     });
 
     this.hudWrap.querySelector('#btn-dash')?.addEventListener('click', () => {
@@ -1088,6 +1114,27 @@ export class XianxiaUiController {
           bFill.style.width = `${readyPct}%`;
         }
         beastPill.classList.toggle('is-casting', Boolean(b.readyFlash));
+      }
+    }
+
+    const dantianPill = q('#hud-dantian-pill');
+    if (dantianPill) {
+      const dc = hud.dantianCircuit;
+      dantianPill.classList.toggle('hidden', !dc);
+      if (dc) {
+        const dIcon = q('#hud-dantian-icon');
+        const dName = q('#hud-dantian-name');
+        const dCycles = q('#hud-dantian-cycles');
+        const dFill = q('#hud-dantian-fill');
+        if (dIcon && dIcon.textContent !== dc.icon) dIcon.textContent = dc.icon;
+        if (dName && dName.textContent !== dc.shortName) dName.textContent = dc.shortName;
+        const cycTxt = `${dc.cyclesCompleted}转 · ${dc.charge}%`;
+        if (dCycles && dCycles.textContent !== cycTxt) dCycles.textContent = cycTxt;
+        if (dFill) {
+          dFill.style.width = `${Math.max(0, Math.min(100, dc.charge))}%`;
+          dFill.style.background = dc.accentCss;
+        }
+        dantianPill.classList.toggle('is-surging', dc.surgeReadyFlash > 0.05);
       }
     }
 
@@ -1880,6 +1927,56 @@ export class XianxiaUiController {
             `;
           }).join('')}
         </div>
+        <div class="codex-sec-head" style="margin-top:8px">
+          <span class="codex-sec-title">🌿 五行相生 · 七行灵脉循环</span>
+          <span class="codex-sec-sub">288 格七行场域支持木火土金水相生增益，首次触发均可领 💎+${COMPENDIUM_REWARD_STONES} 灵石！</span>
+        </div>
+        <div class="reaction-grid is-compact">
+          ${GENERATING_CYCLE_CODEX.map((g) => {
+            const cnt = counts[g.id] ?? 0;
+            const discovered = cnt > 0;
+            return `
+              <div class="reaction-card" style="--rc:${g.colorCss}">
+                <div class="reaction-top">
+                  <span class="reaction-name">${g.icon} ${discovered ? g.name : '未探相生灵脉'}</span>
+                  <span class="reaction-mult">${discovered ? g.elementsLabel : '五行线索'}</span>
+                </div>
+                ${
+                  discovered
+                    ? `<div class="reaction-desc">${g.effectDesc}</div>`
+                    : `<div class="misty-clue-text">${g.clue}</div>`
+                }
+                <div class="comp-card-foot">
+                  <span class="comp-cnt">累计触发 ${cnt} 次</span>
+                  ${renderClaimButton(`causal:${g.id}`)}
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+        <div class="codex-sec-head" style="margin-top:8px">
+          <span class="codex-sec-title">☯ 丹田周天 · 轻量因果回路</span>
+          <span class="codex-sec-sub">点击任一周天即可随时切换运转，实战因果蓄满百分百触发大周天圆满爆发！</span>
+        </div>
+        <div class="dantian-circuit-grid">
+          ${(() => {
+            const activeDantian = this.handlers.getDantianCircuitId?.() ?? loadSelectedDantianCircuit();
+            return DANTIAN_CIRCUITS.map((c) => {
+              const isActive = c.id === activeDantian;
+              return `
+                <button class="dantian-circuit-card ${isActive ? 'is-active' : ''}" data-select-dantian="${c.id}" style="--dc:${c.accentCss}">
+                  <div class="synergy-top">
+                    <span class="synergy-name">${c.icon} ${c.name}</span>
+                    <span class="arch-mini-pill" style="--ac:${c.accentCss}">${isActive ? '✦ 运转中' : '点击装配'}</span>
+                  </div>
+                  <div class="synergy-formula">${c.chainLabel}</div>
+                  <div class="synergy-effect">${c.passiveSummary}</div>
+                  <div class="dantian-surge-note">${c.surgeSummary}</div>
+                </button>
+              `;
+            }).join('');
+          })()}
+        </div>
       `;
     };
 
@@ -2129,6 +2226,14 @@ export class XianxiaUiController {
         btn.addEventListener('click', () => {
           const id = btn.getAttribute('data-comp-del')!;
           spellCodex.removeSpell(id);
+          renderModal();
+        });
+      });
+
+      this.modalWrap.querySelectorAll('[data-select-dantian]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.getAttribute('data-select-dantian') as DantianCircuitId;
+          this.handlers.onSelectDantianCircuit?.(id);
           renderModal();
         });
       });

@@ -265,3 +265,26 @@
 
 
 
+
+---
+
+## 十一、Round 16 国潮重塑特效全量接入主战斗、七行灵脉场 2.0 与丹田周天因果回路实测台账
+
+> 核验环境：本地热重载开发服 `http://localhost:5173` + 生产分包 `npm run build:minigame` · 无头 Chromium SwiftShader WebGL（`1280×720` 横屏、`390×844` 竖屏触控与 `/vfx-preview.html`）
+
+### 1. 构建、分包优化与运行态门禁（100% PASS）
+| 核验项 | Round 15 基线 | Round 16 实测 | 结论 |
+|---|---:|---:|---|
+| TypeScript 编译 (`tsc --noEmit`) | 0 报错（64 modules） | **0 报错**（68 modules，2.03s） | ✅ PASS |
+| Vite 分包与体积告警 | 0 条告警 | **0 条告警**（新增独立 `game-vfx` 188.47 KB 分包，`index` 588.76 KB / `vendor-three` 566.54 KB / `game-meta` 184.68 KB） | ✅ 告警清零 |
+| `dist-minigame/` 首包总计 | 2,109.55 KB（51.50%） | **2,206.48 KB（2.15 MB / 占 4 MB 上限 53.87%）** | ✅ 余量 1.85 MB |
+| 横竖屏与 `/vfx-preview.html` 异常 | 0 / 0 / 0 | **横屏 + 竖屏(`390===390px`) + 特效检阅台全程 0 console / 0 pageerror / 0 404 / 0 破图 / 0 英文缩写** | ✅ 清零 |
+
+### 2. 核心融合交付清单
+- **14 套国潮重塑 3D 特效全量接入主战斗 (`vfxRedesigned.ts` + `vfxGeometry.ts` + `palette.ts` + `shaders.ts` + `textures.ts` + `engine.ts`)**：
+  - 正式打通 `vfx-preview.html` 检阅台与主游戏引擎：太古炎炉/红莲业火阵（`vortex_furnace`/火域 3–5 重）、黑洞 V2（`black_hole`）、紫霄天雷柱（`thunder_pillar` 限同屏 ≤3）、陨石 V2（`meteor_slam`）、番天印（土系陨石/法域）、极冰彗枪（水系坠落）、绝对零度冰域（玄冰龙吟爆）、旋风剑轮（`sword_tempest` 实时过火/过冰染色 `setChakramInfusion`）、万剑归宗悬剑阵心（`sword_myriad` 限同屏 1 尊）、四大合道超武实景（焚天诛仙剑阵/九霄极导天狱/寒霜诛仙剑域/浑天星轨大阵）以及六大元素反应差异化 3D 爆点（严格限同屏 ≤2 且在 `VfxBudgetDirector` L2/L3 压力档自动跳过）。
+- **288 格七行灵脉场 2.0 与五行相生生态循环 (`elementalField.ts` + `shaders.ts` + `engine.ts`)**：
+  - 新增第二张零 GC 1.15 KB `DataTexture`（`textureB`：`R=金剑意 / G=土岩裂 / B=虚星渊 / A=相生翠金涟漪`），单地面网格合批 **严格保持 1 DrawCall**（`NormalBlending` 防 Bloom 过曝）。
+  - 落地全部 5 条五行相生链路（**木生火·焚灵助燃 / 火生土·熔岩凝石 / 土生金·砥砺剑锋 / 金生水·寒泉剑涌 / 水生木·灵泉催生**），全部自动写入图鉴 `causalCounts` 支持首次收录领 `💎+10` 灵石。
+- **☯ 丹田周天 · 轻量因果回路 (`dantianCircuit.ts` + `engine.ts` + `ui.ts` + `style.css` + `main.ts`)**：
+  - 落地 4 套可一键热切换周天回路（**焚天剑火周天 / 冰雷极导周天 / 五行相生大周天 / 归墟镇岳周天**），连入多跳因果衰减（`0.68 → 0.84`）、剑火/冰雷增伤、相生减调息与蓄满 100% 触发「大周天圆满」爆发；实机核验图鉴「灵脉因果」4 卡装配与战中左上角 `#hud-dantian-pill` 一键轮切（`相生周天 -> 归墟周天`）横竖屏均清晰零遮挡。

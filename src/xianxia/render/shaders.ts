@@ -1,4 +1,12 @@
 import * as THREE from 'three';
+import type { DunhuangTriad } from './palette';
+import {
+  getBronzeOrnamentStripTexture,
+  getDaoistGlyphAtlasTexture,
+  getInkScorchGroundTexture,
+  getVfxNoiseFlowTexture,
+  getXianxiaBrushRibbonTexture,
+} from './textures';
 
 /**
  * 1. Animated 2D FBM Flame Vortex Shader:
@@ -667,13 +675,30 @@ export function createFrostGroundShaderMaterial(frostTex: THREE.Texture): THREE.
  * directly in world space x in [-18,30], z in [-12,12], fusing tiled crystalline frost cracks,
  * molten fire ember veins, crackling conductive thunder arcs, venom mist, and detonation flashes!
  */
+let sharedEmptyFieldTexB: THREE.DataTexture | null = null;
+function getFallbackFieldTexB(): THREE.DataTexture {
+  if (!sharedEmptyFieldTexB) {
+    sharedEmptyFieldTexB = new THREE.DataTexture(
+      new Uint8Array([0, 0, 0, 0]),
+      1,
+      1,
+      THREE.RGBAFormat,
+      THREE.UnsignedByteType
+    );
+    sharedEmptyFieldTexB.needsUpdate = true;
+  }
+  return sharedEmptyFieldTexB;
+}
+
 export function createElementalFieldGroundShaderMaterial(
   fieldTex: THREE.DataTexture,
-  frostTex: THREE.Texture
+  frostTex: THREE.Texture,
+  fieldTexB?: THREE.DataTexture
 ): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       uFieldMap: { value: fieldTex },
+      uFieldMapB: { value: fieldTexB ?? getFallbackFieldTexB() },
       uFrostMap: { value: frostTex },
       uTime: { value: 0 },
     },
@@ -689,6 +714,7 @@ export function createElementalFieldGroundShaderMaterial(
     `,
     fragmentShader: `
       uniform sampler2D uFieldMap;
+      uniform sampler2D uFieldMapB;
       uniform sampler2D uFrostMap;
       uniform float uTime;
 
@@ -717,13 +743,19 @@ export function createElementalFieldGroundShaderMaterial(
         if (fieldUv.x < 0.0 || fieldUv.x > 1.0 || fieldUv.y < 0.0 || fieldUv.y > 1.0) discard;
 
         vec4 field = texture2D(uFieldMap, fieldUv);
+        vec4 fieldB = texture2D(uFieldMapB, fieldUv);
         float fire = field.r;
         float ice = field.g;
         float thunder = field.b;
         float aux = field.a;
+        float metal = fieldB.r;
+        float earth = fieldB.g;
+        float voidF = fieldB.b;
+        float sheng = fieldB.a;
 
-        float peak = max(max(fire, ice), max(thunder, aux));
-        if (peak < 0.03) discard;
+        float peakA = max(max(fire, ice), max(thunder, aux));
+        float peakB = max(max(metal, earth), max(voidF, sheng));
+        if (max(peakA, peakB) < 0.03) discard;
 
         // Soft arena border vignette so painted field cells fade cleanly at bridge edges
         float edgeMask =
@@ -773,16 +805,51 @@ export function createElementalFieldGroundShaderMaterial(
         vec3 flashCol = mix(vec3(0.92, 1.08, 1.18), vec3(1.18, 1.02, 0.65), fireMask);
         float flashAlpha = flashMask * 0.46;
 
-        // Clean weighted NormalBlending composite (never whiteouts even when all 4 layers overlap!)
-        float totalW = iceAlpha + fireAlpha + thunderAlpha + poisonAlpha + flashAlpha + 0.0001;
+        // 5. Layer B · Metal Sword-Intent Geometric Array (金 · 青金剑意阵纹)
+        float metalMask = smoothstep(0.06, 0.44, metal);
+        vec2 mGrid = abs(fract(vWorldPos.xz * 0.36 + vec2(uTime * 0.08, -uTime * 0.06)) - 0.5);
+        float mLine = smoothstep(0.42, 0.48, max(mGrid.x, mGrid.y));
+        vec3 metalCol = mix(vec3(0.24, 0.58, 0.56), vec3(0.98, 0.88, 0.44), clamp(mLine * 0.85 + crackVeins * 0.25, 0.0, 1.0));
+        float metalAlpha = metalMask * (0.18 + mLine * 0.34);
+
+        // 6. Layer B · Earth Tectonic Fissures (土 · 暖赭岩裂)
+        float earthMask = smoothstep(0.06, 0.44, earth);
+        float eNoise = vnoise(vWorldPos.xz * 0.95);
+        float eCrack = smoothstep(0.46, 0.82, crackVeins * 0.65 + eNoise * 0.5);
+        vec3 earthCol = mix(vec3(0.38, 0.22, 0.10), vec3(0.95, 0.66, 0.24), eCrack);
+        float earthAlpha = earthMask * (0.22 + eCrack * 0.36);
+
+        // 7. Layer B · Void Starlight Rift (虚 · 归墟星渊)
+        float voidMask = smoothstep(0.06, 0.44, voidF);
+        float vSwirl = vnoise(vWorldPos.xz * 0.85 + vec2(sin(uTime * 1.4), cos(uTime * 1.1)) * 0.6);
+        float vStar = step(0.84, hash21(floor(vWorldPos.xz * 3.8 + floor(uTime * 2.0) * 0.1)));
+        vec3 voidCol = mix(vec3(0.14, 0.08, 0.32), vec3(0.68, 0.44, 0.98), vSwirl) + vec3(0.92, 0.88, 1.05) * vStar * 0.45;
+        float voidAlpha = voidMask * (0.24 + vSwirl * 0.34);
+
+        // 8. Layer B · Five-Element Generating Ripple (五行相生翠金涟漪)
+        float shengMask = smoothstep(0.06, 0.45, sheng);
+        float sRing = 0.5 + 0.5 * sin(length(vWorldPos.xz) * 2.4 - uTime * 9.0);
+        vec3 shengCol = mix(vec3(0.18, 0.78, 0.58), vec3(1.06, 0.94, 0.54), sRing);
+        float shengAlpha = shengMask * (0.22 + sRing * 0.30);
+
+        // Clean weighted NormalBlending composite (never whiteouts even when all 7 layers overlap!)
+        float totalW =
+          iceAlpha + fireAlpha + thunderAlpha + poisonAlpha + flashAlpha +
+          metalAlpha + earthAlpha + voidAlpha + shengAlpha + 0.0001;
         vec3 col =
           (iceCol * iceAlpha +
             fireCol * fireAlpha +
             thunderCol * thunderAlpha +
             poisonCol * poisonAlpha +
-            flashCol * flashAlpha) / totalW;
+            flashCol * flashAlpha +
+            metalCol * metalAlpha +
+            earthCol * earthAlpha +
+            voidCol * voidAlpha +
+            shengCol * shengAlpha) / totalW;
 
-        float alpha = clamp(max(max(iceAlpha, fireAlpha), max(thunderAlpha, max(poisonAlpha, flashAlpha))) + 0.14 * min(iceAlpha, thunderAlpha), 0.0, 0.76) * edgeMask;
+        float maxA = max(max(iceAlpha, fireAlpha), max(thunderAlpha, max(poisonAlpha, flashAlpha)));
+        float maxB = max(max(metalAlpha, earthAlpha), max(voidAlpha, shengAlpha));
+        float alpha = clamp(max(maxA, maxB) + 0.14 * min(iceAlpha, thunderAlpha) + 0.10 * shengAlpha, 0.0, 0.78) * edgeMask;
         if (alpha < 0.015) discard;
 
         gl_FragColor = vec4(col, alpha);
@@ -847,6 +914,826 @@ export function createInstancedShockwaveShaderMaterial(): THREE.ShaderMaterial {
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+}
+
+/**
+ * 11. Relativistic Logarithmic-Spiral Black Hole Accretion Disk Shader (虚空黑洞 / 星炎超新星):
+ * Renders a razor-sharp inner photon ring, swirling spiral plasma arms, and smooth outer starlight
+ * dissolve. Smoothly morphs from Void Violet (uEmpower=0) to Solar Supernova Flame (uEmpower=1)!
+ */
+export function createBlackHoleAccretionShaderMaterial(
+  primaryHex = 0x818cf8,
+  secondaryHex = 0xc084fc
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uPrimary: { value: new THREE.Color(primaryHex) },
+      uSecondary: { value: new THREE.Color(secondaryHex) },
+      uEmpower: { value: 0.0 },
+      uOpacity: { value: 0.94 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform vec3 uPrimary;
+      uniform vec3 uSecondary;
+      uniform float uEmpower;
+      uniform float uOpacity;
+
+      varying vec2 vUv;
+
+      float hash21(vec2 p) {
+        p = fract(p * vec2(127.1, 311.7));
+        p += dot(p, p + 34.23);
+        return fract(p.x * p.y);
+      }
+
+      float vnoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+          mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
+
+      void main() {
+        vec2 p = vUv * 2.0 - 1.0;
+        float r = length(p);
+        if (r > 1.0 || r < 0.25) discard;
+
+        float angle = atan(p.y, p.x);
+        // Logarithmic spiral coordinates accelerating inward toward event horizon
+        float spin = uTime * (2.6 + uEmpower * 1.4);
+        float spiralA = angle * 3.0 + log(r + 0.06) * 8.5 - spin;
+        float spiralB = angle * 5.0 + log(r + 0.08) * 12.0 - spin * 1.35;
+
+        float armA = 0.5 + 0.5 * sin(spiralA + vnoise(vec2(angle * 2.0, r * 6.0 - uTime * 2.2)) * 2.4);
+        float armB = 0.5 + 0.5 * sin(spiralB - vnoise(vec2(angle * 3.0, r * 9.0 - uTime * 3.0)) * 2.0);
+        float arms = pow(armA * 0.62 + armB * 0.38, 1.55);
+
+        // Razor bright Einstein photon ring hugging r ~ 0.30 (leaves event horizon pitch black!)
+        float photonRing = exp(-pow((r - 0.30) * 22.0, 2.0));
+        float innerCut = smoothstep(0.25, 0.295, r);
+        float outerFade = smoothstep(1.0, 0.44, r);
+        float midBand = smoothstep(0.28, 0.40, r) * smoothstep(0.98, 0.48, r);
+
+        vec3 voidInner = mix(uSecondary, vec3(0.84, 0.78, 1.08), 0.48);
+        vec3 voidOuter = mix(uPrimary * 0.52, uSecondary * 0.90, arms);
+        vec3 fireInner = vec3(1.06, 0.74, 0.34);
+        vec3 fireOuter = mix(vec3(0.76, 0.14, 0.03), vec3(1.02, 0.44, 0.10), arms);
+
+        vec3 innerCol = mix(voidInner, fireInner, uEmpower);
+        vec3 outerCol = mix(voidOuter, fireOuter, uEmpower);
+
+        vec3 col = mix(outerCol, innerCol, clamp(photonRing * 0.88 + smoothstep(0.56, 0.30, r) * 0.45, 0.0, 1.0));
+        col += vec3(0.98, 0.94, 1.06) * photonRing * 0.32;
+
+        float alpha = innerCut * clamp(photonRing * 0.9 + midBand * (0.24 + arms * 0.58) * outerFade, 0.0, 0.88) * uOpacity;
+        if (alpha < 0.015) discard;
+
+        gl_FragColor = vec4(col, alpha * 0.76);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+}
+
+/**
+ * 12. Crimson Lotus Fire Petal Shader (太古炎炉 / 红莲业火阵):
+ * Organic lotus-petal vein striations, flickering fiery tips, incandescent gold inner heart,
+ * and dynamic implosion glow (uCollapse) for the Lv.5 Crimson Lotus Finale!
+ */
+export function createLotusFlameShaderMaterial(
+  primaryHex = 0xff4518,
+  secondaryHex = 0xfde047
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uPrimary: { value: new THREE.Color(primaryHex) },
+      uSecondary: { value: new THREE.Color(secondaryHex) },
+      uCollapse: { value: 0.0 },
+      uOpacity: { value: 0.88 },
+    },
+    vertexShader: `
+      uniform float uTime;
+      uniform float uCollapse;
+      varying vec2 vUv;
+      varying vec3 vNormal;
+      varying vec3 vViewDir;
+
+      void main() {
+        vUv = uv;
+        vec3 p = position;
+        // Gentle breathing flame flicker strongest near lotus petal tip (uv.y -> 1)
+        float flutter = sin(uTime * 7.5 + p.x * 3.5 + p.y * 2.2) * 0.09 * smoothstep(0.25, 1.0, uv.y);
+        p += normal * flutter;
+        // Pull tip slightly inward as collapse approaches
+        p.z -= uCollapse * 0.42 * uv.y * uv.y;
+
+        vNormal = normalize(normalMatrix * normal);
+        vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform vec3 uPrimary;
+      uniform vec3 uSecondary;
+      uniform float uCollapse;
+      uniform float uOpacity;
+
+      varying vec2 vUv;
+      varying vec3 vNormal;
+      varying vec3 vViewDir;
+
+      void main() {
+        // Pointed lotus petal silhouette mask
+        float cx = abs(vUv.x - 0.5) * 2.0;
+        float widthAtY = sin(clamp(vUv.y, 0.0, 1.0) * 3.14159) * (1.0 - 0.22 * vUv.y);
+        float petalMask = 1.0 - smoothstep(max(0.02, widthAtY - 0.12), widthAtY + 0.02, cx);
+        if (petalMask < 0.02) discard;
+
+        // Fiery lotus veins radiating upward
+        float vein = pow(0.5 + 0.5 * cos(cx * 14.0 - vUv.y * 5.0 + uTime * 3.2), 3.0);
+        float rim = smoothstep(max(0.0, widthAtY - 0.22), widthAtY, cx);
+        float riseWave = 0.78 + 0.22 * sin(vUv.y * 12.0 - uTime * 8.5);
+
+        vec3 baseCrimson = uPrimary * 0.45;
+        vec3 midLotus = mix(baseCrimson, uPrimary * 1.15, smoothstep(0.06, 0.55, vUv.y));
+        vec3 tipGold = mix(midLotus, uSecondary * 1.24, smoothstep(0.52, 0.96, vUv.y) + rim * 0.45 + uCollapse * 0.4);
+        vec3 col = tipGold + vec3(0.32, 0.14, 0.04) * vein * riseWave;
+
+        float alpha = petalMask * (0.58 + rim * 0.34 + vein * 0.14) * smoothstep(0.0, 0.12, vUv.y) * uOpacity;
+        if (alpha < 0.02) discard;
+
+        gl_FragColor = vec4(col, alpha * 0.82);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+}
+
+/**
+ * 13. Volumetric Heavenly Thunder Pillar Shader (九霄天雷柱 / 太虚紫霄劫):
+ * Descending helical high-voltage plasma streaks, blazing white-violet axial core,
+ * Fresnel silhouette softening, and rapid thunder-surge strobing.
+ */
+export function createThunderPillarShaderMaterial(
+  primaryHex = 0xc084fc,
+  coreHex = 0xe0f2fe
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uPrimary: { value: new THREE.Color(primaryHex) },
+      uCore: { value: new THREE.Color(coreHex) },
+      uOpacity: { value: 0.92 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vNormal;
+      varying vec3 vViewDir;
+
+      void main() {
+        vUv = uv;
+        vNormal = normalize(normalMatrix * normal);
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform vec3 uPrimary;
+      uniform vec3 uCore;
+      uniform float uOpacity;
+
+      varying vec2 vUv;
+      varying vec3 vNormal;
+      varying vec3 vViewDir;
+
+      float hash21(vec2 p) {
+        p = fract(p * vec2(127.1, 311.7));
+        p += dot(p, p + 34.23);
+        return fract(p.x * p.y);
+      }
+
+      float vnoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+          mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
+
+      void main() {
+        vec3 N = normalize(vNormal);
+        vec3 V = normalize(vViewDir);
+        float centerMask = pow(abs(dot(N, V)), 0.72);
+
+        // High-speed downward cascading helical lightning ribbons
+        float jitter = vnoise(vec2(vUv.y * 8.0 + uTime * 18.0, vUv.x * 6.0));
+        float helixA = sin(vUv.x * 18.8495 + vUv.y * 10.0 + uTime * 22.0 + jitter * 3.6);
+        float helixB = sin(vUv.x * 31.4159 - vUv.y * 14.0 + uTime * 28.0 - jitter * 2.8);
+        float arcA = pow(clamp(1.0 - abs(helixA), 0.0, 1.0), 4.2);
+        float arcB = pow(clamp(1.0 - abs(helixB), 0.0, 1.0), 5.0);
+        float plasma = clamp(arcA * 0.85 + arcB * 0.65, 0.0, 1.0);
+
+        float vertFade = smoothstep(0.0, 0.08, vUv.y) * smoothstep(1.0, 0.84, vUv.y);
+        float flicker = 0.82 + 0.18 * sin(uTime * 46.0 + vUv.y * 6.0);
+
+        vec3 col = mix(uPrimary * 1.08, uCore * 1.24, clamp(plasma * 0.78 + pow(centerMask, 2.2) * 0.52, 0.0, 1.0));
+        float alpha = (centerMask * 0.42 + plasma * 0.78) * vertFade * flicker * uOpacity;
+        if (alpha < 0.02) discard;
+
+        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.92));
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+}
+
+/**
+ * 14. Molten Fissure Meteor / Xuan-Tian Boulder Shader (五指镇压 / 天降陨星):
+ * Cracked dark obsidian-basalt crust with animated pulsing molten magma veins and incandescent Fresnel heat rim!
+ */
+export function createMagmaRockShaderMaterial(
+  crustHex = 0x2a1814,
+  magmaHex = 0xff6b26
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uCrust: { value: new THREE.Color(crustHex) },
+      uMagma: { value: new THREE.Color(magmaHex) },
+    },
+    vertexShader: `
+      varying vec3 vNormal;
+      varying vec3 vViewDir;
+      varying vec3 vLocalPos;
+
+      void main() {
+        vLocalPos = position;
+        vNormal = normalize(normalMatrix * normal);
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform vec3 uCrust;
+      uniform vec3 uMagma;
+
+      varying vec3 vNormal;
+      varying vec3 vViewDir;
+      varying vec3 vLocalPos;
+
+      float hash31(vec3 p) {
+        p = fract(p * 0.1031);
+        p += dot(p, p.yzx + 33.33);
+        return fract((p.x + p.y) * p.z);
+      }
+
+      float noise3(vec3 x) {
+        vec3 i = floor(x);
+        vec3 f = fract(x);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(mix(hash31(i + vec3(0,0,0)), hash31(i + vec3(1,0,0)), f.x),
+              mix(hash31(i + vec3(0,1,0)), hash31(i + vec3(1,1,0)), f.x), f.y),
+          mix(mix(hash31(i + vec3(0,0,1)), hash31(i + vec3(1,0,1)), f.x),
+              mix(hash31(i + vec3(0,1,1)), hash31(i + vec3(1,1,1)), f.x), f.y),
+          f.z
+        );
+      }
+
+      void main() {
+        vec3 N = normalize(vNormal);
+        vec3 V = normalize(vViewDir);
+        vec3 L = normalize(vec3(-0.4, 0.85, 0.35));
+        float ndotl = clamp(dot(N, L) * 0.5 + 0.5, 0.0, 1.0);
+        float fresnel = pow(1.0 - abs(dot(N, V)), 2.2);
+
+        // Ridge noise produces crisp glowing tectonic magma fissures across the boulder
+        float n1 = noise3(vLocalPos * 2.1 + vec3(0.0, uTime * 0.45, 0.0));
+        float n2 = noise3(vLocalPos * 4.2 - vec3(uTime * 0.3, 0.0, uTime * 0.3));
+        float ridge = 1.0 - abs(n1 * 2.0 - 1.0);
+        float crack = smoothstep(0.66, 0.92, ridge + (n2 - 0.5) * 0.25);
+        float pulse = 0.82 + 0.18 * sin(uTime * 8.0 + n1 * 6.0);
+
+        vec3 basalt = uCrust * (0.45 + ndotl * 0.72);
+        vec3 lava = mix(uMagma * 1.15, vec3(1.32, 1.12, 0.56), smoothstep(0.78, 0.96, ridge) * pulse);
+        vec3 col = mix(basalt, lava, crack);
+        col += uMagma * fresnel * 0.85;
+
+        gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
+/**
+ * 15. Spinning Wind-Blade Chakram Motion-Blur Disc Shader (旋风剑轮 / 烈焰风火轮 / 玄冰霜轮):
+ * Renders 3 razor curved motion-blur crescent streaks spinning around a hollow Taiji hub,
+ * instantly distinguishing Boomerang Tempest Wheels from regular flying swords!
+ */
+export function createChakramDiscShaderMaterial(
+  primaryHex = 0x38bdf8,
+  secondaryHex = 0xfde047
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uPrimary: { value: new THREE.Color(primaryHex) },
+      uSecondary: { value: new THREE.Color(secondaryHex) },
+      uOpacity: { value: 0.9 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform vec3 uPrimary;
+      uniform vec3 uSecondary;
+      uniform float uOpacity;
+
+      varying vec2 vUv;
+
+      void main() {
+        vec2 p = vUv * 2.0 - 1.0;
+        float r = length(p);
+        if (r > 1.0 || r < 0.24) discard;
+
+        float ang = atan(p.y, p.x);
+        // 3 sweeping curved blade trails rotating rapidly
+        float phase = mod(ang * 3.0 - uTime * 16.0 - r * 3.2, 6.2831853) / 6.2831853;
+        float streak = smoothstep(0.0, 0.08, phase) * pow(1.0 - phase, 1.45);
+        float outerEdge = exp(-pow((r - 0.86) * 18.0, 2.0));
+        float band = smoothstep(0.28, 0.58, r) * smoothstep(1.0, 0.84, r);
+
+        float intensity = band * (0.24 + streak * 0.92) + outerEdge * (0.35 + streak * 0.65);
+        vec3 col = mix(uPrimary * 1.05, uSecondary * 1.2, clamp(outerEdge * 0.72 + streak * 0.45, 0.0, 1.0));
+        col = mix(col, vec3(1.18, 1.2, 1.24), outerEdge * streak * 0.6);
+
+        float alpha = clamp(intensity * uOpacity, 0.0, 0.92);
+        if (alpha < 0.02) discard;
+
+        gl_FragColor = vec4(col, alpha * 0.82);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+}
+
+// =============================================================================
+// PHASE P0 ANTI-PRIMITIVE GUOCHAO XIANXIA SHADERS (#16 - #19)
+// =============================================================================
+
+/**
+ * 16. Dark Ink / Soot / Abyssal Storm Underlay Shader (NormalBlending · 80% Dark Grounding):
+ * Lays down deep pine-soot black / crow-cyan / volcanic smoke behind bright highlights so
+ * foreground flames, lightning & frost pop with movie-grade contrast (zero Additive washout!).
+ */
+export function createInkSmokeUnderlayShaderMaterial(
+  darkHex: number,
+  edgeTintHex: number,
+  mode: 'radial' | 'column' = 'radial'
+): THREE.ShaderMaterial {
+  const noiseTex = getVfxNoiseFlowTexture();
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uNoiseTex: { value: noiseTex },
+      uDarkColor: { value: new THREE.Color(darkHex) },
+      uEdgeColor: { value: new THREE.Color(edgeTintHex) },
+      uOpacity: { value: 0.82 },
+      uDissolve: { value: 0.0 },
+      uScrollSpeed: { value: 0.55 },
+      uIsColumn: { value: mode === 'column' ? 1.0 : 0.0 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform sampler2D uNoiseTex;
+      uniform vec3 uDarkColor;
+      uniform vec3 uEdgeColor;
+      uniform float uOpacity;
+      uniform float uDissolve;
+      uniform float uScrollSpeed;
+      uniform float uIsColumn;
+
+      varying vec2 vUv;
+
+      void main() {
+        float mask = 1.0;
+        vec2 flowUv;
+        if (uIsColumn > 0.5) {
+          // Soft feathered top & bottom erosion (zero hard horizontal cut!)
+          float vFade = smoothstep(0.0, 0.18, vUv.y) * smoothstep(1.0, 0.72, vUv.y);
+          float uEdge = smoothstep(0.0, 0.12, vUv.x) * smoothstep(1.0, 0.88, vUv.x);
+          mask = vFade * (0.45 + 0.55 * uEdge);
+          flowUv = vec2(vUv.x * 1.6 - uTime * uScrollSpeed * 0.45, vUv.y * 1.35 - uTime * uScrollSpeed);
+        } else {
+          vec2 p = vUv * 2.0 - 1.0;
+          float r = length(p);
+          if (r > 1.0) discard;
+          float ang = atan(p.y, p.x);
+          float swirl = ang / 6.2831853 + r * 0.42 - uTime * uScrollSpeed * 0.35;
+          flowUv = vec2(swirl * 2.0, r * 1.35 - uTime * uScrollSpeed * 0.28);
+          mask = smoothstep(1.0, 0.34, r);
+        }
+
+        vec4 n1 = texture2D(uNoiseTex, flowUv);
+        vec4 n2 = texture2D(uNoiseTex, flowUv * 1.7 + vec2(n1.b * 0.18, -uTime * 0.18));
+        float density = (n1.r * 0.62 + n2.a * 0.38) * mask;
+
+        float cut = uDissolve * 0.92 + 0.14;
+        float alpha = smoothstep(cut, cut + 0.28, density);
+        if (alpha < 0.02) discard;
+
+        // Subtle mineral glow strictly along eroded outer wisps; 80% stays deep ink
+        float edgeBand = smoothstep(cut + 0.24, cut + 0.02, density) * smoothstep(cut - 0.03, cut + 0.06, density);
+        vec3 col = mix(uDarkColor, uEdgeColor * 0.75, clamp(edgeBand * 0.78 + n2.g * 0.16, 0.0, 1.0));
+
+        gl_FragColor = vec4(col, alpha * uOpacity);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
+    side: THREE.DoubleSide,
+  });
+}
+
+/**
+ * 17. Painterly Erosion Ribbon Shader (水墨飞白 + 敦煌三段色 + 边缘熔蚀):
+ * Replaces pure-math sin() strips with calligraphic brush-stroke silhouettes, Voronoi erosion,
+ * and strict 80/15/5 value contrast (dark ink edge -> mineral body -> 5% incandescent spine).
+ */
+export function createPainterlyErosionRibbonMaterial(
+  triad: DunhuangTriad,
+  options?: {
+    additive?: boolean;
+    scrollSpeed?: number;
+    opacity?: number;
+    noiseScale?: number;
+    coreBoost?: number;
+  }
+): THREE.ShaderMaterial {
+  const brushTex = getXianxiaBrushRibbonTexture();
+  const noiseTex = getVfxNoiseFlowTexture();
+  const additive = options?.additive ?? false;
+
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uBrushTex: { value: brushTex },
+      uNoiseTex: { value: noiseTex },
+      uDarkColor: { value: new THREE.Color(triad.darkHex) },
+      uMineralColor: { value: new THREE.Color(triad.mineralHex) },
+      uHotColor: { value: new THREE.Color(triad.hotHex) },
+      uOpacity: { value: options?.opacity ?? 0.92 },
+      uDissolve: { value: 0.0 },
+      uScrollSpeed: { value: options?.scrollSpeed ?? 1.45 },
+      uNoiseScale: { value: options?.noiseScale ?? 1.6 },
+      uCoreBoost: { value: options?.coreBoost ?? 1.28 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform sampler2D uBrushTex;
+      uniform sampler2D uNoiseTex;
+      uniform vec3 uDarkColor;
+      uniform vec3 uMineralColor;
+      uniform vec3 uHotColor;
+      uniform float uOpacity;
+      uniform float uDissolve;
+      uniform float uScrollSpeed;
+      uniform float uNoiseScale;
+      uniform float uCoreBoost;
+
+      varying vec2 vUv;
+
+      void main() {
+        // Sample turbulent noise flow for painterly distortion & edge erosion
+        vec2 nUv = vec2(vUv.x * uNoiseScale - uTime * uScrollSpeed, vUv.y * 1.2 + uTime * 0.18);
+        vec4 nSample = texture2D(uNoiseTex, nUv);
+        vec2 warpedUv = vec2(
+          clamp(vUv.x + (nSample.b - 0.5) * 0.09, 0.0, 1.0),
+          clamp(vUv.y + (nSample.r - 0.5) * 0.16, 0.0, 1.0)
+        );
+
+        vec4 brush = texture2D(uBrushTex, warpedUv);
+        // End-cap feather so ribbons never display hard start/end geometry cuts
+        float endFade = smoothstep(0.0, 0.14, vUv.x) * smoothstep(1.0, 0.82, vUv.x);
+        float shape = brush.r * endFade;
+        float erosionField = shape * (0.58 + 0.42 * nSample.a) + brush.b * 0.16 * endFade;
+
+        float cut = uDissolve * 0.9 + 0.12;
+        float alpha = smoothstep(cut, cut + 0.18, erosionField);
+        if (alpha < 0.025) discard;
+
+        // 3-stop Dunhuang mineral ramp: dark outer ink -> saturated mineral mid -> 5% hot spine/edge
+        float coreMask = smoothstep(0.42, 0.92, brush.g * (0.7 + 0.3 * nSample.g));
+        float dissolveRim = smoothstep(cut + 0.15, cut + 0.01, erosionField) * smoothstep(cut - 0.02, cut + 0.05, erosionField);
+        float hotMask = clamp(pow(coreMask, 2.2) * 0.88 + dissolveRim * uDissolve * 1.1, 0.0, 1.0);
+
+        vec3 col = mix(uDarkColor, uMineralColor * 1.12, smoothstep(0.14, 0.62, erosionField));
+        col = mix(col, uHotColor * uCoreBoost, hotMask);
+
+        gl_FragColor = vec4(col, alpha * uOpacity);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+    side: THREE.DoubleSide,
+  });
+}
+
+/**
+ * 18. Sculpted Mineral & Bronze Artifact Shader (硬折面青铜/玄冰晶簇/玄铁实体材质):
+ * Grounds the base in deep dark ink/patina while igniting strictly carved cloud-thunder grooves,
+ * astronomical ticks, ice cracks, and sharp facet edges into selective mineral/incandescent light.
+ * ornamentMode: 0 = bronze Yunlei fretwork (R), 1 = 28-mansion ticks (G), 2 = dark sculpted ice crystal
+ */
+export function createSculptedMineralArtifactMaterial(
+  triad: DunhuangTriad,
+  options?: {
+    ornamentMode?: 0 | 1 | 2;
+    grooveGlow?: number;
+    fresnelPower?: number;
+    uvRepeatX?: number;
+    opacity?: number;
+  }
+): THREE.ShaderMaterial {
+  const bronzeTex = getBronzeOrnamentStripTexture();
+  const noiseTex = getVfxNoiseFlowTexture();
+
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uBronzeTex: { value: bronzeTex },
+      uNoiseTex: { value: noiseTex },
+      uDarkColor: { value: new THREE.Color(triad.darkHex) },
+      uMineralColor: { value: new THREE.Color(triad.mineralHex) },
+      uHotColor: { value: new THREE.Color(triad.hotHex) },
+      uAccentColor: { value: new THREE.Color(triad.accentHex) },
+      uOrnamentMode: { value: options?.ornamentMode ?? 0 },
+      uGrooveGlow: { value: options?.grooveGlow ?? 1.05 },
+      uFresnelPower: { value: options?.fresnelPower ?? 2.8 },
+      uUvRepeatX: { value: options?.uvRepeatX ?? 2.0 },
+      uOpacity: { value: options?.opacity ?? 1.0 },
+      uDissolve: { value: 0.0 },
+      uPulse: { value: 0.0 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vNormalW;
+      varying vec3 vViewPos;
+      varying float vLocalY;
+      void main() {
+        vUv = uv;
+        vLocalY = uv.y;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vViewPos = -mvPos.xyz;
+        vNormalW = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform sampler2D uBronzeTex;
+      uniform sampler2D uNoiseTex;
+      uniform vec3 uDarkColor;
+      uniform vec3 uMineralColor;
+      uniform vec3 uHotColor;
+      uniform vec3 uAccentColor;
+      uniform float uOrnamentMode;
+      uniform float uGrooveGlow;
+      uniform float uFresnelPower;
+      uniform float uUvRepeatX;
+      uniform float uOpacity;
+      uniform float uDissolve;
+      uniform float uPulse;
+
+      varying vec2 vUv;
+      varying vec3 vNormalW;
+      varying vec3 vViewPos;
+      varying float vLocalY;
+
+      void main() {
+        vec4 nTex = texture2D(uNoiseTex, vUv * vec2(1.8, 1.8) + vec2(0.0, -uTime * 0.08));
+        if (uDissolve > 0.005) {
+          float cut = uDissolve * 1.05;
+          if (nTex.a < cut) discard;
+        }
+
+        // Key + rim directional light for crisp chiseled 3D facets
+        vec3 N = normalize(vNormalW);
+        vec3 V = normalize(vViewPos);
+        vec3 L = normalize(vec3(0.45, 0.82, 0.35));
+        float ndl = clamp(dot(N, L) * 0.55 + 0.45, 0.0, 1.0);
+        float fresnel = pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), uFresnelPower);
+
+        // Dark ground-contact gradient: base stays dark rooted into stone, upper tips catch light
+        float heightGrad = smoothstep(0.04, 0.88, vLocalY);
+        vec3 baseCol = mix(uDarkColor * 0.85, mix(uDarkColor, uMineralColor, 0.48) * (0.65 + 0.55 * ndl), heightGrad);
+
+        float groove = 0.0;
+        if (uOrnamentMode < 0.5) {
+          // Mode 0: Bronze Yunlei carved cloud-thunder fretwork
+          vec2 bUv = vec2(vUv.x * uUvRepeatX, clamp(vUv.y, 0.02, 0.98));
+          groove = texture2D(uBronzeTex, bUv).r;
+          baseCol = mix(baseCol, uMineralColor * 0.72, (0.3 + 0.5 * ndl) * 0.45);
+          float glowWave = 0.72 + 0.28 * sin(uTime * 4.5 + vUv.x * 12.0) + uPulse * 0.8;
+          baseCol += mix(uAccentColor, uHotColor, 0.55) * groove * uGrooveGlow * glowWave * (0.4 + 0.6 * heightGrad);
+        } else if (uOrnamentMode < 1.5) {
+          // Mode 1: 28-Mansion astronomical bronze ticks & patina
+          vec2 bUv = vec2(vUv.x * uUvRepeatX, clamp(vUv.y, 0.02, 0.98));
+          groove = texture2D(uBronzeTex, bUv).g;
+          baseCol = mix(baseCol, uAccentColor * 0.48, 0.28 * ndl);
+          baseCol += mix(uAccentColor, uHotColor, 0.68) * smoothstep(0.35, 0.82, groove) * uGrooveGlow * (0.85 + 0.25 * sin(uTime * 5.0));
+        } else {
+          // Mode 2: Sculpted Dark-Rooted Xianxia Ice Crystal Cluster (zero plastic look!)
+          float crack = 1.0 - smoothstep(0.0, 0.28, nTex.a);
+          float internalGlow = (0.25 + 0.75 * heightGrad) * (0.45 + 0.55 * nTex.r);
+          baseCol = mix(uDarkColor * 0.9, uMineralColor * 1.05, internalGlow * 0.78);
+          // Internal refracted violet-ice fracture veins + razor frost-white tip edges
+          baseCol += uAccentColor * crack * 0.62 * heightGrad;
+          baseCol += uHotColor * (fresnel * 0.85 + pow(heightGrad, 3.2) * 0.52 + uPulse * 0.45);
+        }
+
+        // Subtle rim highlight & dissolve burning edge
+        baseCol += uHotColor * fresnel * 0.36 * heightGrad;
+        if (uDissolve > 0.02) {
+          float dEdge = 1.0 - smoothstep(0.0, 0.12, nTex.a - uDissolve * 1.05);
+          baseCol += uHotColor * 1.35 * dEdge;
+        }
+
+        gl_FragColor = vec4(baseCol, uOpacity);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+    transparent: (options?.opacity ?? 1.0) < 0.99,
+    depthWrite: (options?.opacity ?? 1.0) >= 0.99,
+    side: THREE.DoubleSide,
+  });
+}
+
+/**
+ * 19. Ground Scorch & Carved Daoist Seal Stamp Shader (NormalBlending · T3 Ground Contact):
+ * Bolts skills firmly onto the bluestone floor with dark charred ink cracks + optional
+ * DaoistGlyphAtlas quadrant carving (strictly NormalBlending so it never whiteouts T0 Boss rings!).
+ */
+export function createGroundScorchGlyphShaderMaterial(
+  triad: DunhuangTriad,
+  options?: {
+    glyphQuad?: [0 | 1, 0 | 1] | null;
+    glyphIntensity?: number;
+    crackIntensity?: number;
+    opacity?: number;
+  }
+): THREE.ShaderMaterial {
+  const scorchTex = getInkScorchGroundTexture();
+  const glyphTex = getDaoistGlyphAtlasTexture();
+  const q = options?.glyphQuad ?? null;
+
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uScorchTex: { value: scorchTex },
+      uGlyphTex: { value: glyphTex },
+      uDarkColor: { value: new THREE.Color(triad.darkHex) },
+      uMineralColor: { value: new THREE.Color(triad.mineralHex) },
+      uHotColor: { value: new THREE.Color(triad.hotHex) },
+      uGlyphOffset: { value: new THREE.Vector2(q ? q[0] * 0.5 : 0, q ? (1 - q[1]) * 0.5 : 0) },
+      uUseGlyph: { value: q ? 1.0 : 0.0 },
+      uGlyphIntensity: { value: options?.glyphIntensity ?? 0.92 },
+      uCrackIntensity: { value: options?.crackIntensity ?? 0.95 },
+      uOpacity: { value: options?.opacity ?? 0.92 },
+      uDissolve: { value: 0.0 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform sampler2D uScorchTex;
+      uniform sampler2D uGlyphTex;
+      uniform vec3 uDarkColor;
+      uniform vec3 uMineralColor;
+      uniform vec3 uHotColor;
+      uniform vec2 uGlyphOffset;
+      uniform float uUseGlyph;
+      uniform float uGlyphIntensity;
+      uniform float uCrackIntensity;
+      uniform float uOpacity;
+      uniform float uDissolve;
+
+      varying vec2 vUv;
+
+      void main() {
+        vec4 sc = texture2D(uScorchTex, vUv);
+        float scorch = sc.r;
+        float crack = sc.g;
+        float debris = sc.b;
+
+        float glyph = 0.0;
+        if (uUseGlyph > 0.5) {
+          // Sample selected 2x2 quadrant scaled slightly inside crater
+          vec2 gLocal = (vUv - 0.5) * 1.28 + 0.5;
+          if (gLocal.x >= 0.0 && gLocal.x <= 1.0 && gLocal.y >= 0.0 && gLocal.y <= 1.0) {
+            vec2 gUv = uGlyphOffset + gLocal * 0.5;
+            glyph = texture2D(uGlyphTex, gUv).r;
+          }
+        }
+
+        float baseDensity = max(scorch, max(crack * 0.95, max(debris * 0.7, glyph * 0.85)));
+        float cut = uDissolve * 0.92 + 0.04;
+        float alpha = smoothstep(cut, cut + 0.16, baseDensity);
+        if (alpha < 0.02) discard;
+
+        float pulse = 0.76 + 0.24 * sin(uTime * 6.0);
+        vec3 col = uDarkColor * (0.55 + 0.45 * (1.0 - scorch));
+        // Glow strictly inside hairline cracks & carved glyph grooves (keeping <= 0.65 T3 floor restraint)
+        float glowMask = clamp(crack * uCrackIntensity * pulse + glyph * uGlyphIntensity * (0.72 + 0.28 * pulse), 0.0, 1.0);
+        col = mix(col, uMineralColor * 1.05, glowMask * 0.82);
+        col += uHotColor * pow(glowMask, 2.4) * 0.68;
+
+        gl_FragColor = vec4(col, alpha * uOpacity);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
     side: THREE.DoubleSide,
   });
 }

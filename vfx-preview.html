@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>万法归宗 · 青冥铸法阁 3D 技能特效与组合检阅台</title>
+  </head>
+  <body>
+    <div id="studio-root">
+      <!-- Full-bleed 3D Three.js Stage -->
+      <canvas id="vfx-canvas"></canvas>
+
+      <!-- Top Atmospheric Header Bar -->
+      <header class="studio-topbar">
+        <div class="brand-lockup">
+          <div class="brand-seal">法</div>
+          <div>
+            <h1>青冥铸法阁 · 3D 技能特效检阅台</h1>
+            <p class="brand-sub">《万法归宗》实机着色器管线 · 新旧特效对比 · 组合特征实验室</p>
+          </div>
+        </div>
+
+        <div class="camera-bar" role="group" aria-label="视角预设">
+          <button class="pill-btn active" data-cam="gameplay">45° 实机</button>
+          <button class="pill-btn" data-cam="heroic">低角特写</button>
+          <button class="pill-btn" data-cam="topdown">顶视可读</button>
+          <button class="pill-btn" data-cam="orbit">自动环绕</button>
+        </div>
+
+        <div class="telemetry-bar">
+          <div class="stat-chip"><span class="stat-k">FPS</span><span id="stat-fps" class="stat-v">60</span></div>
+          <div class="stat-chip"><span class="stat-k">DC</span><span id="stat-dc" class="stat-v">0</span></div>
+          <div class="stat-chip"><span class="stat-k">TRIS</span><span id="stat-tris" class="stat-v">0</span></div>
+          <a href="./index.html" class="pill-btn link-back" title="返回游戏实机页面">返回实机 ↗</a>
+        </div>
+      </header>
+
+      <!-- Left Catalog & Combo Lab Sidebar -->
+      <aside class="studio-sidebar left-panel">
+        <nav class="tab-strip" id="category-tabs">
+          <button class="tab-btn active" data-tab="redesign">重设计</button>
+          <button class="tab-btn" data-tab="carriers">载体分道</button>
+          <button class="tab-btn" data-tab="combo">组合实验</button>
+          <button class="tab-btn" data-tab="fusions">合道超武</button>
+          <button class="tab-btn" data-tab="reactions">反应异象</button>
+        </nav>
+
+        <!-- Preset List Container (shown for all tabs except Combo Lab) -->
+        <div class="panel-scroll" id="preset-list-wrap">
+          <div id="preset-list" class="preset-list"></div>
+        </div>
+
+        <!-- Interactive Modular Combo Lab (shown on 'combo' tab) -->
+        <div class="panel-scroll hidden" id="combo-lab-wrap">
+          <div class="combo-section">
+            <div class="section-label">1. 主元素基因 <span>7 Elements</span></div>
+            <div class="chip-grid" id="combo-elements"></div>
+          </div>
+
+          <div class="combo-section">
+            <div class="section-label">2. 弹道运动特征 <span>5 Trajectories</span></div>
+            <div class="chip-grid cols-2" id="combo-trajectories"></div>
+          </div>
+
+          <div class="combo-section">
+            <div class="section-label">3. 灵脉场域淬刃 <span>Field Infusion</span></div>
+            <div class="chip-grid cols-2" id="combo-infusions"></div>
+          </div>
+
+          <div class="combo-section">
+            <div class="section-label">4. 因果触发词条 <span>Multi-Select Triggers</span></div>
+            <div class="chip-grid cols-2" id="combo-triggers"></div>
+          </div>
+
+          <button id="btn-cast-combo" class="primary-cast-btn">
+            <span>⚡ 立即施放当前组合</span>
+            <kbd>Space</kbd>
+          </button>
+
+          <div class="combo-formula-box">
+            <div class="formula-title">当前组合视觉特征摘要</div>
+            <p id="combo-live-summary"></p>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Floating Center-Top Compare / Tier Action Bar -->
+      <div class="viewport-float-top">
+        <div id="compare-switch" class="compare-switch hidden">
+          <button class="cmp-btn" data-variant="legacy">旧版实机 (Legacy)</button>
+          <button class="cmp-btn active" data-variant="redesign">重设计新版 (V2 ✨)</button>
+        </div>
+
+        <div id="tier-switch" class="compare-switch hidden">
+          <button class="cmp-btn" data-tier="1">Lv.1 初阶</button>
+          <button class="cmp-btn active" data-tier="3">Lv.3 分道</button>
+          <button class="cmp-btn" data-tier="5">Lv.5 法相圆满</button>
+        </div>
+      </div>
+
+      <!-- Floating Bottom Playback Dock -->
+      <div class="playback-dock">
+        <button id="btn-replay" class="dock-btn accent" title="重播特效 (Space)">▶ 重播 <kbd>Space</kbd></button>
+        <button id="btn-loop" class="dock-btn active" title="自动循环播放">↻ 自动循环</button>
+        <div class="dock-sep"></div>
+        <button class="dock-btn speed-btn" data-speed="0.25">0.25×</button>
+        <button class="dock-btn speed-btn" data-speed="0.5">0.5×</button>
+        <button class="dock-btn speed-btn active" data-speed="1">1×</button>
+        <div class="dock-sep"></div>
+        <button id="btn-dummies" class="dock-btn active" title="显示目标妖潮木桩以测试可读性">👹 木桩靶标</button>
+        <button id="btn-bloom" class="dock-btn active" title="开关半分辨 UnrealBloomPass 辉光">✦ Bloom 辉光</button>
+        <button id="btn-toggle-inspector" class="dock-btn active" title="展开/收起右侧策划参数卡">📋 策划卡</button>
+      </div>
+
+      <!-- Right Design Spec Inspector Panel -->
+      <aside class="studio-sidebar right-panel" id="inspector-panel">
+        <div class="panel-scroll">
+          <div class="spec-header">
+            <div class="spec-badges" id="spec-badges"></div>
+            <h2 id="spec-title">太古炎炉 · 红莲业火阵</h2>
+            <p id="spec-subtitle" class="spec-subtitle"></p>
+          </div>
+
+          <div id="spec-redesign-box" class="redesign-diff-box hidden">
+            <div class="diff-row old">
+              <span class="diff-tag">旧版痛点</span>
+              <p id="spec-old-pain"></p>
+            </div>
+            <div class="diff-row new">
+              <span class="diff-tag">新版重设计</span>
+              <p id="spec-new-upgrade"></p>
+            </div>
+          </div>
+
+          <div class="grammar-card">
+            <div class="card-title">视觉语法四维规划</div>
+            <dl class="grammar-list">
+              <dt>轮廓 Silhouette</dt>
+              <dd id="spec-silhouette"></dd>
+              <dt>色板 Palette</dt>
+              <dd id="spec-palette"></dd>
+              <dt>节奏 Motion</dt>
+              <dd id="spec-motion"></dd>
+              <dt>场域与组合 Combo</dt>
+              <dd id="spec-combo"></dd>
+            </dl>
+          </div>
+
+          <div class="budget-card">
+            <div class="card-title">渲染与性能预算</div>
+            <div class="budget-grid">
+              <div class="budget-cell">
+                <span>目标 DrawCall</span>
+                <strong id="spec-dc-budget"></strong>
+              </div>
+              <div class="budget-cell">
+                <span>混合模式</span>
+                <strong id="spec-blend"></strong>
+              </div>
+              <div class="budget-cell full">
+                <span>代码与知识库锚点</span>
+                <code id="spec-anchor"></code>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="viewport-hint">
+          左键旋转 · 右键平移 · 滚轮缩放 · <kbd>Space</kbd> 重播
+        </div>
+      </aside>
+    </div>
+
+    <script type="module" src="/src/vfxPreview/main.ts"></script>
+  </body>
+</html>

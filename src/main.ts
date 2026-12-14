@@ -57,6 +57,10 @@ function bootstrap(): void {
     onCycleTower: () => {
       engine?.cycleTowerKind();
     },
+    onSelectDantianCircuit: (id) => {
+      engine?.selectDantianCircuit(id);
+    },
+    getDantianCircuitId: () => engine?.getDantianCircuitSnapshot().activeId ?? 'sword_fire_cycle',
     onTriggerUltimate: () => engine?.triggerUltimate(),
     onContinueEndless: () => engine?.continueEndless(),
     onApplyBranchEvolution: (slotKey, branchId) => engine?.applyBranchEvolution(slotKey, branchId),

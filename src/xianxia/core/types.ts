@@ -756,6 +756,17 @@ export interface GameHudSnapshot {
   bossTrialDamage?: number;
   weeklyAffixLabels?: string[];
   portalActive?: boolean;
+  dantianCircuit?: {
+    activeId: string;
+    name: string;
+    shortName: string;
+    icon: string;
+    accentCss: string;
+    chainLabel: string;
+    charge: number;
+    cyclesCompleted: number;
+    surgeReadyFlash: number;
+  };
   perfStats?: {
     fps: number;
     frameMs: number;

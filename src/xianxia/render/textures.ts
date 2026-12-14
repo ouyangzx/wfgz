@@ -1490,3 +1490,732 @@ export function createSwordSealTexture(colorCss = '#ffd566'): THREE.CanvasTextur
   }
   return finalizeTexture(canvas, { repeat: false, srgb: true });
 }
+
+// =============================================================================
+// PHASE P0 SHARED PROCEDURAL GUOCHAO XIANXIA VFX TEXTURES (6 TEXTURES, 0 KB BUNDLE)
+// =============================================================================
+
+const sharedVfxTexCache = new Map<string, THREE.CanvasTexture>();
+
+function makeRectCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D | null] {
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  return [canvas, canvas.getContext('2d')];
+}
+
+function cacheSharedVfxTexture(
+  key: string,
+  canvas: HTMLCanvasElement,
+  options: { repeatS?: boolean; repeatT?: boolean; srgb?: boolean }
+): THREE.CanvasTexture {
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = options.repeatS ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
+  tex.wrapT = options.repeatT ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
+  if (options.srgb) {
+    tex.colorSpace = THREE.SRGBColorSpace;
+  }
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  tex.userData.shared = true;
+  sharedVfxTexCache.set(key, tex);
+  return tex;
+}
+
+/** Deterministic periodic 2D hash for seamless tileable procedural noise */
+function tileHash2(ix: number, iy: number, period: number, seed: number): number {
+  const px = ((ix % period) + period) % period;
+  const py = ((iy % period) + period) % period;
+  let n = Math.imul(px, 374761393) + Math.imul(py, 668265263) + Math.imul(seed, 1442695041);
+  n = (n ^ (n >>> 13)) >>> 0;
+  n = Math.imul(n, 1274126177) >>> 0;
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+}
+
+function periodicValueNoise(u: number, v: number, period: number, seed: number): number {
+  const x = u * period;
+  const y = v * period;
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const a = tileHash2(ix, iy, period, seed);
+  const b = tileHash2(ix + 1, iy, period, seed);
+  const c = tileHash2(ix, iy + 1, period, seed);
+  const d = tileHash2(ix + 1, iy + 1, period, seed);
+  return (a + (b - a) * sx) + ((c + (d - c) * sx) - (a + (b - a) * sx)) * sy;
+}
+
+function periodicFbm(u: number, v: number, basePeriod: number, octaves: number, seed: number): number {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  let p = basePeriod;
+  for (let o = 0; o < octaves; o++) {
+    sum += periodicValueNoise(u, v, p, seed + o * 97) * amp;
+    norm += amp;
+    amp *= 0.52;
+    p *= 2;
+  }
+  return sum / Math.max(0.001, norm);
+}
+
+function periodicVoronoi(u: number, v: number, cells: number, seed: number): number {
+  const x = u * cells;
+  const y = v * cells;
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  let minD1 = 9;
+  let minD2 = 9;
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const cx = ix + dx;
+      const cy = iy + dy;
+      const jx = tileHash2(cx, cy, cells, seed + 11);
+      const jy = tileHash2(cx, cy, cells, seed + 29);
+      const d = Math.hypot(cx + jx - x, cy + jy - y);
+      if (d < minD1) {
+        minD2 = minD1;
+        minD1 = d;
+      } else if (d < minD2) {
+        minD2 = d;
+      }
+    }
+  }
+  // Crisp Voronoi ridge/cell mask (0 at crack veins, 1 inside cell cores)
+  return Math.min(1, Math.max(0, (minD2 - minD1) * 1.45));
+}
+
+/**
+ * P0 Texture #1: Seamless Tileable VFX Noise & Erosion Flow Map (256x256 RGBA, RepeatWrapping)
+ *  - R: Domain-warped curly smoke & flame tongues
+ *  - G: Directional ink flying-white & spark streaks
+ *  - B: Smooth UV flow distortion field
+ *  - A: Voronoi cellular dissolve & frost/magma vein mask
+ */
+export function getVfxNoiseFlowTexture(): THREE.CanvasTexture {
+  const key = 'p0_vfx_noise_flow_256';
+  const existing = sharedVfxTexCache.get(key);
+  if (existing) return existing;
+
+  const size = 256;
+  const [canvas, ctx] = makeCanvas(size);
+  if (ctx) {
+    const img = ctx.createImageData(size, size);
+    const d = img.data;
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        // Domain-warped curly flow for R
+        const wx = periodicFbm(u, v, 4, 3, 101) - 0.5;
+        const wy = periodicFbm(u, v, 4, 3, 211) - 0.5;
+        const curl = periodicFbm(u + wx * 0.24, v + wy * 0.24, 6, 4, 307);
+        // Stretched directional brush / spark fiber for G
+        const streak = periodicFbm(u, v * 0.35 + wx * 0.08, 8, 3, 409);
+        const crispStreak = Math.pow(Math.max(0, Math.min(1, (streak - 0.28) * 1.65)), 1.25);
+        // Smooth distortion field for B
+        const distort = periodicFbm(u, v, 4, 2, 521);
+        // Voronoi cellular erosion + crack network for A
+        const vor1 = periodicVoronoi(u + wx * 0.06, v + wy * 0.06, 6, 613);
+        const vor2 = periodicVoronoi(u, v, 12, 719);
+        const erosion = Math.min(1, Math.max(0, vor1 * 0.68 + vor2 * 0.32));
+
+        const idx = (y * size + x) * 4;
+        d[idx] = Math.round(curl * 255);
+        d[idx + 1] = Math.round(crispStreak * 255);
+        d[idx + 2] = Math.round(distort * 255);
+        d[idx + 3] = Math.round(erosion * 255);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+  return cacheSharedVfxTexture(key, canvas, { repeatS: true, repeatT: true, srgb: false });
+}
+
+/**
+ * P0 Texture #2: Xianxia Wild-Cursive Brush Ribbon Texture (256x128 RGBA, ClampToEdge)
+ *  - R: Tapered calligraphy stroke silhouette with splayed dry-brush flying-white tail
+ *  - G: Dense central ink/blade ridge
+ *  - B: Splayed dry-bristle texture & trailing ink splatter drops
+ */
+export function getXianxiaBrushRibbonTexture(): THREE.CanvasTexture {
+  const key = 'p0_xianxia_brush_ribbon_256x128';
+  const existing = sharedVfxTexCache.get(key);
+  if (existing) return existing;
+
+  const w = 256;
+  const h = 128;
+  const [canvas, ctx] = makeRectCanvas(w, h);
+  if (ctx) {
+    const img = ctx.createImageData(w, h);
+    const d = img.data;
+    const rng = mulberry32(88421);
+
+    // Pre-generate 16 organic dry-bristle filaments across V
+    const bristles: { vCenter: number; vHalf: number; uStart: number; uEnd: number; weight: number }[] = [];
+    for (let i = 0; i < 16; i++) {
+      const frac = i / 15;
+      const spread = (frac - 0.5) * 0.78;
+      bristles.push({
+        vCenter: 0.5 + spread + (rng() - 0.5) * 0.04,
+        vHalf: 0.018 + rng() * 0.036,
+        uStart: 0.02 + Math.abs(spread) * 0.35 + rng() * 0.14,
+        uEnd: 0.74 + (1 - Math.abs(spread)) * 0.23,
+        weight: 0.55 + rng() * 0.45,
+      });
+    }
+
+    for (let y = 0; y < h; y++) {
+      const v = y / (h - 1);
+      const dv = (v - 0.5) * 2.0; // -1..1
+      for (let x = 0; x < w; x++) {
+        const u = x / (w - 1); // 0 = frayed tail, 1 = sharp tip
+        // Calligraphic width envelope: pointed blade tip at u=1, swelling belly at u=0.68, frayed tail at u=0
+        const tipTaper = Math.pow(Math.max(0, Math.min(1, (1 - u) / 0.34)), 0.65);
+        const tailTaper = Math.pow(Math.max(0, Math.min(1, u / 0.28)), 0.55);
+        const belly = 0.32 + 0.52 * Math.sin(u * Math.PI * 0.92);
+        const halfWidth = Math.min(0.88, belly * tipTaper * tailTaper);
+
+        const n1 = periodicFbm(u * 1.5, v * 2.0, 6, 3, 911);
+        const n2 = periodicFbm(u * 2.5, v * 5.0, 8, 2, 977);
+        const distNorm = Math.abs(dv) / Math.max(0.03, halfWidth);
+
+        // Main stroke body with rough dry-brush flying-white gaps toward tail
+        let body = Math.max(0, Math.min(1, (1.0 - distNorm + (n1 - 0.48) * 0.42) * 2.1));
+        const dryGaps = u < 0.55 ? (1 - u / 0.55) * 0.68 : 0.08;
+        const flyingWhite = Math.max(0, Math.min(1, (n2 - dryGaps * 0.58) * 2.2));
+        body *= 0.35 + 0.65 * flyingWhite;
+
+        // Add explicit bristle fibers
+        let bristleSum = 0;
+        for (let i = 0; i < bristles.length; i++) {
+          const b = bristles[i];
+          if (u < b.uStart || u > b.uEnd) continue;
+          const bdv = Math.abs(v - (b.vCenter + (n1 - 0.5) * 0.07));
+          if (bdv < b.vHalf) {
+            const bFade = Math.sin(((u - b.uStart) / Math.max(0.01, b.uEnd - b.uStart)) * Math.PI);
+            bristleSum += (1 - bdv / b.vHalf) * bFade * b.weight;
+          }
+        }
+        const silhouette = Math.min(1, Math.max(body, bristleSum * 0.85));
+        // Razor core ridge along central spine
+        const core = Math.max(0, Math.min(1, (1.0 - Math.abs(dv) / Math.max(0.02, halfWidth * 0.36)) * tipTaper * Math.min(1, u * 3.2)));
+        const dryMask = Math.min(1, bristleSum * 0.9 + flyingWhite * silhouette * 0.4);
+
+        const idx = (y * w + x) * 4;
+        d[idx] = Math.round(silhouette * 255);
+        d[idx + 1] = Math.round(core * 255);
+        d[idx + 2] = Math.round(dryMask * 255);
+        d[idx + 3] = Math.round(silhouette * 255);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+
+    // Paint subtle flying ink splatter dots along edges (甩墨飞点)
+    ctx.fillStyle = 'rgba(255, 140, 220, 0.85)';
+    for (let i = 0; i < 24; i++) {
+      const sx = (0.1 + rng() * 0.78) * w;
+      const side = rng() > 0.5 ? 1 : -1;
+      const sy = h * 0.5 + side * (0.24 + rng() * 0.22) * h;
+      const r = 1.0 + rng() * 2.8;
+      ctx.beginPath();
+      ctx.ellipse(sx, sy, r * 1.9, r * 0.75, (rng() - 0.5) * 0.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  return cacheSharedVfxTexture(key, canvas, { repeatS: false, repeatT: false, srgb: false });
+}
+
+/**
+ * P0 Texture #3: Anisotropic 4/8-Point Starburst Impact Flare (256x256 RGBA, ClampToEdge)
+ * Razor-sharp needle rays + tight diamond core (zero muddy round blob!)
+ */
+export function getStarburstFlareTexture(): THREE.CanvasTexture {
+  const key = 'p0_starburst_flare_256';
+  const existing = sharedVfxTexCache.get(key);
+  if (existing) return existing;
+
+  const size = 256;
+  const [canvas, ctx] = makeCanvas(size);
+  if (ctx) {
+    const cx = size * 0.5;
+    const cy = size * 0.5;
+    ctx.clearRect(0, 0, size, size);
+
+    // 1. Subtle tight inner glow (strictly compact r <= 52 so it never blobs)
+    const coreGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, 56);
+    coreGrad.addColorStop(0, 'rgba(255,255,255,1.0)');
+    coreGrad.addColorStop(0.22, 'rgba(255,252,235,0.82)');
+    coreGrad.addColorStop(0.55, 'rgba(255,235,190,0.22)');
+    coreGrad.addColorStop(1, 'rgba(255,220,160,0.0)');
+    ctx.fillStyle = coreGrad;
+    ctx.fillRect(0, 0, size, size);
+
+    // 2. Helper to draw razor-sharp tapered diamond light needles
+    const drawNeedle = (angle: number, len: number, halfW: number, alpha: number) => {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(angle);
+      const grad = ctx.createLinearGradient(-len, 0, len, 0);
+      grad.addColorStop(0, 'rgba(255,255,255,0)');
+      grad.addColorStop(0.32, `rgba(255,255,255,${(alpha * 0.55).toFixed(3)})`);
+      grad.addColorStop(0.5, `rgba(255,255,255,${alpha.toFixed(3)})`);
+      grad.addColorStop(0.68, `rgba(255,255,255,${(alpha * 0.55).toFixed(3)})`);
+      grad.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(-len, 0);
+      ctx.quadraticCurveTo(0, -halfW, len, 0);
+      ctx.quadraticCurveTo(0, halfW, -len, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    };
+
+    // Primary 4-point cross spears (extra long horizontal for cinematic anamorphic slice)
+    drawNeedle(0, 124, 9.5, 0.96);
+    drawNeedle(Math.PI / 2, 114, 8.2, 0.94);
+    // Razor bright inner white filaments
+    drawNeedle(0, 118, 3.2, 1.0);
+    drawNeedle(Math.PI / 2, 108, 2.8, 1.0);
+    // Secondary 45-degree diagonal spears (shorter, sharp 8-point accent)
+    drawNeedle(Math.PI / 4, 72, 4.6, 0.68);
+    drawNeedle(-Math.PI / 4, 72, 4.6, 0.68);
+    drawNeedle(Math.PI / 4, 62, 1.6, 0.92);
+    drawNeedle(-Math.PI / 4, 62, 1.6, 0.92);
+
+    // 3. Crisp blazing diamond center heart
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(0, -18);
+    ctx.lineTo(14, 0);
+    ctx.lineTo(0, 18);
+    ctx.lineTo(-14, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+  return cacheSharedVfxTexture(key, canvas, { repeatS: false, repeatT: false, srgb: true });
+}
+
+/**
+ * P0 Texture #4: Dark Ink Scorch & Radial Impact Cracks Ground Map (256x256 RGBA, ClampToEdge)
+ *  - R: Organic ragged ink-wash scorch underlay (zero hard circular boundary!)
+ *  - G: Branching jagged fault cracks radiating from center
+ *  - B: Scattered dark rock/ash debris ring
+ */
+export function getInkScorchGroundTexture(): THREE.CanvasTexture {
+  const key = 'p0_ink_scorch_ground_256';
+  const existing = sharedVfxTexCache.get(key);
+  if (existing) return existing;
+
+  const size = 256;
+  const [canvas, ctx] = makeCanvas(size);
+  if (ctx) {
+    const img = ctx.createImageData(size, size);
+    const d = img.data;
+    for (let y = 0; y < size; y++) {
+      const ny = (y / (size - 1)) * 2 - 1;
+      for (let x = 0; x < size; x++) {
+        const nx = (x / (size - 1)) * 2 - 1;
+        const r = Math.hypot(nx, ny);
+        const ang = Math.atan2(ny, nx);
+        const warp = periodicFbm(x / size, y / size, 5, 3, 1201);
+        const angNoise = Math.sin(ang * 5.0 + warp * 4.5) * 0.09 + Math.cos(ang * 9.0 - warp * 3.0) * 0.05;
+        const radDist = r + angNoise + (warp - 0.5) * 0.24;
+        // Organic ink scorch puddle (dense center, frayed brushstroke outer edge)
+        const scorch = Math.max(0, Math.min(1, (0.86 - radDist) * 2.15)) * (0.62 + 0.38 * warp);
+        const debris =
+          r > 0.35 && r < 0.92
+            ? Math.max(0, Math.min(1, (periodicFbm(x / size, y / size, 16, 2, 1303) - 0.62) * 3.8)) *
+              (1 - Math.abs(r - 0.65) / 0.35)
+            : 0;
+        const idx = (y * size + x) * 4;
+        d[idx] = Math.round(scorch * 255);
+        d[idx + 1] = 0;
+        d[idx + 2] = Math.round(debris * 255);
+        d[idx + 3] = Math.round(Math.min(1, scorch + debris * 0.6) * 255);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+
+    // Draw 9 jagged branching radial fault cracks into G channel via temporary canvas
+    const [, cctx] = makeCanvas(size);
+    if (cctx) {
+      const rng = mulberry32(44197);
+      const cx = size * 0.5;
+      const cy = size * 0.5;
+      cctx.lineCap = 'round';
+      cctx.lineJoin = 'miter';
+      for (let i = 0; i < 9; i++) {
+        const baseA = (i / 9) * Math.PI * 2 + (rng() - 0.5) * 0.24;
+        const maxR = size * (0.31 + rng() * 0.15);
+        let px = cx + Math.cos(baseA) * 5;
+        let py = cy + Math.sin(baseA) * 5;
+        const segs = 6;
+        for (let s = 1; s <= segs; s++) {
+          const frac = s / segs;
+          const jitter = (rng() - 0.5) * 0.34;
+          const a = baseA + jitter * (1 - frac * 0.25);
+          const nx = cx + Math.cos(a) * maxR * frac;
+          const ny = cy + Math.sin(a) * maxR * frac;
+          cctx.strokeStyle = `rgba(255,255,255,${(1 - frac * 0.58).toFixed(2)})`;
+          cctx.lineWidth = Math.max(1.1, (1 - frac * 0.72) * 4.4);
+          cctx.beginPath();
+          cctx.moveTo(px, py);
+          cctx.lineTo(nx, ny);
+          cctx.stroke();
+
+          // Secondary fork crack at mid-span
+          if (s === 3 || s === 4) {
+            const forkA = a + (rng() > 0.5 ? 1 : -1) * (0.45 + rng() * 0.35);
+            const fl = 14 + rng() * 20;
+            cctx.lineWidth = 1.6;
+            cctx.beginPath();
+            cctx.moveTo(nx, ny);
+            cctx.lineTo(nx + Math.cos(forkA) * fl, ny + Math.sin(forkA) * fl);
+            cctx.stroke();
+          }
+          px = nx;
+          py = ny;
+        }
+      }
+      // Merge crack mask into G and boost Alpha
+      const cImg = cctx.getImageData(0, 0, size, size).data;
+      const out = ctx.getImageData(0, 0, size, size);
+      for (let p = 0; p < out.data.length; p += 4) {
+        const crackVal = cImg[p];
+        out.data[p + 1] = crackVal;
+        out.data[p + 3] = Math.min(255, Math.max(out.data[p + 3], crackVal));
+      }
+      ctx.putImageData(out, 0, 0);
+    }
+  }
+  return cacheSharedVfxTexture(key, canvas, { repeatS: false, repeatT: false, srgb: false });
+}
+
+/**
+ * P0 Texture #5 (Art Director Addition): 2x2 Daoist Glyph & Ritual Atlas (512x512, ClampToEdge)
+ * STRICTLY ZERO fillText()! 100% hand-crafted procedural brushwork curves:
+ *  - (0,0) Top-Left:     Maoshan Cinnabar Talisman Core (三清符头 + 雷纹符身 + 螺旋符胆)
+ *  - (1,0) Top-Right:    Han Nine-Fold Square Seal (汉印九叠篆方印, for Pantian Seal)
+ *  - (0,1) Bottom-Left:  Chuci Cloud-Bird / Nuo Ritual Totem (楚辞云鸟 / 招魂幡图腾)
+ *  - (1,1) Bottom-Right: Wild-Cursive Ink Splash (R) + Micro Cinnabar Chop Seal (G) + Star Notches (B)
+ */
+export function getDaoistGlyphAtlasTexture(): THREE.CanvasTexture {
+  const key = 'p0_daoist_glyph_atlas_512';
+  const existing = sharedVfxTexCache.get(key);
+  if (existing) return existing;
+
+  const size = 512;
+  const q = 256;
+  const [canvas, ctx] = makeCanvas(size);
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // --- Quadrant (0,0): Maoshan Cinnabar Talisman (茅山朱砂符胆) ---
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 220, 200, 0.96)';
+    // Subtle aged paper silhouette inside R, vivid sigil inside G/A
+    ctx.fillStyle = 'rgba(130, 0, 0, 0.52)';
+    ctx.fillRect(54, 16, 148, 224);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+    ctx.lineWidth = 5;
+    ctx.strokeRect(62, 24, 132, 208);
+
+    // Three Daoist check-hooks crown (三勾符头)
+    ctx.lineWidth = 8;
+    for (let i = 0; i < 3; i++) {
+      const gx = 92 + i * 36;
+      ctx.beginPath();
+      ctx.moveTo(gx - 10, 52);
+      ctx.lineTo(gx, 66);
+      ctx.lineTo(gx + 14, 42);
+      ctx.stroke();
+    }
+    // Sweeping horizontal command bar
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.moveTo(74, 84);
+    ctx.quadraticCurveTo(128, 72, 182, 86);
+    ctx.stroke();
+    // Jagged thunder spine (曲折雷纹符身)
+    ctx.lineWidth = 7.5;
+    ctx.beginPath();
+    ctx.moveTo(128, 82);
+    ctx.lineTo(92, 114);
+    ctx.lineTo(164, 128);
+    ctx.lineTo(96, 152);
+    ctx.lineTo(160, 166);
+    ctx.lineTo(128, 188);
+    ctx.stroke();
+    // Coiled spiral core (螺旋敕胆)
+    ctx.lineWidth = 5.5;
+    ctx.beginPath();
+    for (let t = 0; t <= 36; t++) {
+      const a = t * 0.42;
+      const r = 4 + t * 0.92;
+      const sx = 128 + Math.cos(a) * r;
+      const sy = 152 + Math.sin(a) * r * 0.78;
+      if (t === 0) ctx.moveTo(sx, sy);
+      else ctx.lineTo(sx, sy);
+    }
+    ctx.stroke();
+    // Grounding trident tail
+    ctx.lineWidth = 6.5;
+    ctx.beginPath();
+    ctx.moveTo(128, 188);
+    ctx.lineTo(128, 224);
+    ctx.moveTo(100, 206);
+    ctx.lineTo(156, 206);
+    ctx.stroke();
+    ctx.restore();
+
+    // --- Quadrant (1,0): Han Nine-Fold Square Seal (汉印九叠篆方印) ---
+    ctx.save();
+    ctx.translate(q, 0);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.96)';
+    // Outer bold carved stone frame with corner notches
+    ctx.lineWidth = 12;
+    ctx.strokeRect(24, 24, 208, 208);
+    ctx.lineWidth = 4;
+    ctx.strokeRect(42, 42, 172, 172);
+    // Vertical center divider + nine-fold maze fretwork (symmetrical ancient seal carving)
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.moveTo(128, 42);
+    ctx.lineTo(128, 214);
+    // Left half nine-fold serpentine strokes
+    for (let row = 0; row < 4; row++) {
+      const ry = 62 + row * 38;
+      ctx.moveTo(56, ry);
+      ctx.lineTo(114, ry);
+      ctx.lineTo(114, ry + 18);
+      ctx.lineTo(72, ry + 18);
+      if (row < 3) {
+        ctx.lineTo(72, ry + 38);
+      }
+    }
+    // Right half mirrored nine-fold strokes
+    for (let row = 0; row < 4; row++) {
+      const ry = 62 + row * 38;
+      ctx.moveTo(200, ry);
+      ctx.lineTo(142, ry);
+      ctx.lineTo(142, ry + 18);
+      ctx.lineTo(184, ry + 18);
+      if (row < 3) {
+        ctx.lineTo(184, ry + 38);
+      }
+    }
+    ctx.stroke();
+    // Carved center talisman diamond
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+    ctx.beginPath();
+    ctx.moveTo(128, 108);
+    ctx.lineTo(146, 128);
+    ctx.lineTo(128, 148);
+    ctx.lineTo(110, 128);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // --- Quadrant (0,1): Chuci Cloud-Bird / Nuo Ritual Totem (楚辞云鸟/傩面图腾) ---
+    ctx.save();
+    ctx.translate(0, q);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+    ctx.lineWidth = 7;
+    // Symmetrical sweeping bronze cloud-scrolls & celestial wings
+    for (const dir of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(128, 66);
+      ctx.bezierCurveTo(128 + dir * 48, 32, 128 + dir * 102, 54, 128 + dir * 94, 106);
+      ctx.bezierCurveTo(128 + dir * 88, 142, 128 + dir * 42, 140, 128 + dir * 52, 110);
+      ctx.stroke();
+
+      ctx.lineWidth = 5.5;
+      ctx.beginPath();
+      ctx.moveTo(128 + dir * 18, 146);
+      ctx.bezierCurveTo(128 + dir * 82, 152, 128 + dir * 108, 198, 128 + dir * 64, 224);
+      ctx.bezierCurveTo(128 + dir * 42, 232, 128 + dir * 24, 206, 128 + dir * 42, 192);
+      ctx.stroke();
+      ctx.lineWidth = 7;
+    }
+    // Central ritual diamond eye & vertical spirit spine
+    ctx.beginPath();
+    ctx.moveTo(128, 32);
+    ctx.lineTo(128, 228);
+    ctx.moveTo(128, 84);
+    ctx.lineTo(156, 118);
+    ctx.lineTo(128, 152);
+    ctx.lineTo(100, 118);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.restore();
+
+    // --- Quadrant (1,1): Wild-Cursive Ink Splash (R) + Cinnabar Leisure Seal (G) + Star Notches (B) ---
+    ctx.save();
+    ctx.translate(q, q);
+    // Bold sweeping wild-cursive ink loop in R+A
+    ctx.strokeStyle = 'rgba(255, 40, 40, 0.95)';
+    ctx.lineWidth = 18;
+    ctx.beginPath();
+    ctx.moveTo(46, 86);
+    ctx.bezierCurveTo(96, 26, 212, 42, 192, 116);
+    ctx.bezierCurveTo(172, 186, 56, 198, 72, 134);
+    ctx.bezierCurveTo(84, 92, 156, 120, 212, 188);
+    ctx.stroke();
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.moveTo(52, 198);
+    ctx.quadraticCurveTo(132, 174, 216, 144);
+    ctx.stroke();
+
+    // Micro Cinnabar Leisure Chop Seal (朱砂闲章) in bottom-right encoded cleanly in G!
+    ctx.fillStyle = 'rgba(40, 255, 40, 0.98)';
+    ctx.fillRect(190, 192, 34, 34);
+    ctx.fillStyle = 'rgba(0, 0, 0, 1)';
+    ctx.fillRect(196, 198, 22, 4);
+    ctx.fillRect(205, 198, 4, 22);
+    ctx.fillRect(196, 216, 22, 4);
+
+    // Subtle astronomical star-compass ticks encoded in B
+    ctx.strokeStyle = 'rgba(30, 30, 255, 0.95)';
+    ctx.lineWidth = 3;
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(128 + Math.cos(a) * 94, 128 + Math.sin(a) * 94);
+      ctx.lineTo(128 + Math.cos(a) * 114, 128 + Math.sin(a) * 114);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  return cacheSharedVfxTexture(key, canvas, { repeatS: false, repeatT: false, srgb: false });
+}
+
+/**
+ * P0 Texture #6 (Art Director Addition): Seamless Bronze Ornament & Chain Strip (256x128, U-Repeat)
+ *  - R: Shang-Zhou Bronze Cloud-Thunder Fretwork (商周云雷回纹) carved height
+ *  - G: 28-Mansion / 12-Branch Astronomical Ruler Ticks & Brushed Patina
+ *  - B: Seamless Interlocking Bronze Chain / Braided Golden Rope silhouette (1 DC chain ribbons!)
+ */
+export function getBronzeOrnamentStripTexture(): THREE.CanvasTexture {
+  const key = 'p0_bronze_ornament_strip_256x128';
+  const existing = sharedVfxTexCache.get(key);
+  if (existing) return existing;
+
+  const w = 256;
+  const h = 128;
+  const [canvas, ctx] = makeRectCanvas(w, h);
+  if (ctx) {
+    // Draw R, G, B separately on temp canvases then pack cleanly into one RGBA texture
+    const [, rCtx] = makeRectCanvas(w, h);
+    const [, gCtx] = makeRectCanvas(w, h);
+    const [, bCtx] = makeRectCanvas(w, h);
+
+    // R channel: Cloud-thunder squared spiral fretwork (4 repeating tiles across 256px)
+    if (rCtx) {
+      rCtx.fillStyle = '#000';
+      rCtx.fillRect(0, 0, w, h);
+      rCtx.strokeStyle = '#fff';
+      rCtx.lineWidth = 6;
+      // Top & bottom carved bronze rim bands
+      rCtx.beginPath();
+      rCtx.moveTo(0, 14);
+      rCtx.lineTo(w, 14);
+      rCtx.moveTo(0, h - 14);
+      rCtx.lineTo(w, h - 14);
+      rCtx.stroke();
+
+      // 4 repeating Yunlei (云雷纹) squared spirals
+      rCtx.lineWidth = 5;
+      const tileW = 64;
+      for (let i = 0; i < 4; i++) {
+        const ox = i * tileW;
+        rCtx.beginPath();
+        rCtx.moveTo(ox + 4, 96);
+        rCtx.lineTo(ox + 4, 32);
+        rCtx.lineTo(ox + 56, 32);
+        rCtx.lineTo(ox + 56, 86);
+        rCtx.lineTo(ox + 20, 86);
+        rCtx.lineTo(ox + 20, 48);
+        rCtx.lineTo(ox + 42, 48);
+        rCtx.lineTo(ox + 42, 70);
+        rCtx.lineTo(ox + 30, 70);
+        rCtx.stroke();
+      }
+    }
+
+    // G channel: 28-Mansion astronomical ruler ticks + brushed bronze patina grain
+    if (gCtx) {
+      gCtx.fillStyle = '#181818';
+      gCtx.fillRect(0, 0, w, h);
+      const rng = mulberry32(7331);
+      gCtx.fillStyle = 'rgba(255,255,255,0.12)';
+      for (let i = 0; i < 64; i++) {
+        gCtx.fillRect(0, rng() * h, w, 1 + rng() * 1.5);
+      }
+      gCtx.strokeStyle = '#fff';
+      // 32 precision ticks (every 4th is a major mansion pillar)
+      for (let i = 0; i < 32; i++) {
+        const tx = (i / 32) * w + 4;
+        const major = i % 4 === 0;
+        gCtx.lineWidth = major ? 3.5 : 1.5;
+        gCtx.beginPath();
+        gCtx.moveTo(tx, 10);
+        gCtx.lineTo(tx, major ? 44 : 26);
+        gCtx.moveTo(tx, h - 10);
+        gCtx.lineTo(tx, h - (major ? 44 : 26));
+        gCtx.stroke();
+        if (major) {
+          gCtx.fillStyle = '#fff';
+          gCtx.beginPath();
+          gCtx.arc(tx, h * 0.5, 4.2, 0, Math.PI * 2);
+          gCtx.fill();
+        }
+      }
+    }
+
+    // B channel: Seamless interlocking bronze chain / braided golden rope links (4 links across 256px)
+    if (bCtx) {
+      bCtx.fillStyle = '#000';
+      bCtx.fillRect(0, 0, w, h);
+      bCtx.strokeStyle = '#fff';
+      const linkW = 64;
+      for (let i = -1; i <= 4; i++) {
+        const cx = i * linkW + 32;
+        // Wide outer oval chain link
+        bCtx.lineWidth = 13;
+        bCtx.beginPath();
+        bCtx.ellipse(cx, h * 0.5, 28, 22, 0, 0, Math.PI * 2);
+        bCtx.stroke();
+        // Horizontal interlocking pin bridge
+        bCtx.lineWidth = 10;
+        bCtx.beginPath();
+        bCtx.moveTo(cx + 12, h * 0.5);
+        bCtx.lineTo(cx + linkW - 12, h * 0.5);
+        bCtx.stroke();
+      }
+    }
+
+    const rData = rCtx ? rCtx.getImageData(0, 0, w, h).data : null;
+    const gData = gCtx ? gCtx.getImageData(0, 0, w, h).data : null;
+    const bData = bCtx ? bCtx.getImageData(0, 0, w, h).data : null;
+    const out = ctx.createImageData(w, h);
+    for (let i = 0; i < out.data.length; i += 4) {
+      out.data[i] = rData ? rData[i] : 0;
+      out.data[i + 1] = gData ? gData[i] : 0;
+      out.data[i + 2] = bData ? bData[i] : 0;
+      out.data[i + 3] = 255;
+    }
+    ctx.putImageData(out, 0, 0);
+  }
+  return cacheSharedVfxTexture(key, canvas, { repeatS: true, repeatT: false, srgb: false });
+}

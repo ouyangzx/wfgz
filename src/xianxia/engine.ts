@@ -61,7 +61,14 @@ import {
   FIELD_DEPTH,
   FIELD_WIDTH,
   FieldReactionId,
+  GeneratingCycleId,
 } from './core/elementalField';
+import {
+  DantianCircuitId,
+  DantianCircuitRuntime,
+  DantianCircuitSnapshot,
+  getDantianCircuitSpec,
+} from './core/dantianCircuit';
 import {
   DualResonanceBonuses,
   ElementalIcdTracker,
@@ -157,7 +164,6 @@ import {
   SwordRibbonSystem,
   TowerLaserVisual,
   TriTowerArrayVisual,
-  buildBlackHoleMesh,
   buildBossTelegraphRings,
   buildFlameVortexMesh,
   buildFrostWaveMesh,
@@ -165,7 +171,6 @@ import {
   buildGrandSwordMesh,
   buildIceDragonMesh,
   buildImpactDecalMesh,
-  buildMeteorEffectMesh,
   buildQiNodeMesh,
   buildSkySwordRainMesh,
   buildSwordDomainMesh,
@@ -207,6 +212,38 @@ import {
   createElementalFieldGroundShaderMaterial,
   createFresnelShieldShaderMaterial,
 } from './render/shaders';
+import {
+  ReactionVisualKind,
+  buildAbsoluteZeroDomeMesh,
+  buildAncientFurnaceMesh,
+  buildArmillaryVoidMesh,
+  buildBlackHoleV2Mesh,
+  buildChakramWheelMesh,
+  buildFusionIceThunderMesh,
+  buildFusionSwordFireMesh,
+  buildFusionSwordIceMesh,
+  buildIceCometLanceMesh,
+  buildMeteorSlamV2Mesh,
+  buildMyriadSwordArrayMesh,
+  buildPantianSealMesh,
+  buildReactionBurstV2Mesh,
+  buildThunderPillarV2Mesh,
+  setChakramInfusion,
+  updateAbsoluteZeroDomeMesh,
+  updateAncientFurnaceMesh,
+  updateArmillaryVoidMesh,
+  updateBlackHoleV2Mesh,
+  updateChakramWheelMesh,
+  updateFusionIceThunderMesh,
+  updateFusionSwordFireMesh,
+  updateFusionSwordIceMesh,
+  updateIceCometLanceMesh,
+  updateMeteorSlamV2Mesh,
+  updateMyriadSwordArrayMesh,
+  updatePantianSealMesh,
+  updateReactionBurstV2Mesh,
+  updateThunderPillarV2Mesh,
+} from './render/vfxRedesigned';
 import { computeAtlasUvRect, polishSpriteTexture } from './render/texturePolish';
 import { loadSpriteTexture } from './render/textures';
 import { analytics } from '../platform/analytics';
@@ -432,7 +469,23 @@ interface ActiveAreaEffect {
     | 'impact_decal'
     | 'grand_sword'
     | 'sky_sword_rain'
-    | 'glacial_eruption';
+    | 'glacial_eruption'
+    | 'thunder_pillar_v2'
+    | 'chakram_wheel'
+    | 'ice_comet_lance'
+    | 'myriad_array'
+    | 'reaction_v2';
+  vfxVariant?:
+    | 'ancient_furnace'
+    | 'fusion_sword_fire'
+    | 'armillary_void'
+    | 'fusion_sword_ice'
+    | 'fusion_ice_thunder'
+    | 'absolute_zero'
+    | 'pantian_seal'
+    | 'black_hole_v2'
+    | 'meteor_v2';
+  chakramInfused?: ElementType | null;
   x: number;
   z: number;
   baseZ?: number;
@@ -750,6 +803,7 @@ export class Xianxia3DEngine {
   private beastVisual: SpiritBeastVisual;
   private portalVisual: QiankunPortalVisual;
   private elementalField = new ElementalFieldEngine();
+  private dantianCircuit = new DantianCircuitRuntime();
   private vfxBudget = new VfxBudgetDirector();
   private icdTracker = new ElementalIcdTracker();
   private causalScheduler = new CausalScheduler();
@@ -1128,10 +1182,11 @@ export class Xianxia3DEngine {
     this.beastVisual = new SpiritBeastVisual(this.scene);
     this.portalVisual = new QiankunPortalVisual(this.scene);
 
-    // Single-DrawCall 288-cell GPU Five-Element Spirit Field Ground Overlay (replaces all frost_patch meshes!)
+    // Single-DrawCall 288-cell GPU Seven-Element Spirit Field Ground Overlay 2.0 (Layer A + Layer B = 1 DC!)
     this.fieldGroundMat = createElementalFieldGroundShaderMaterial(
       this.elementalField.texture,
-      getCachedFrostIceTexture()
+      getCachedFrostIceTexture(),
+      this.elementalField.textureB
     );
     const fieldGeo = new THREE.PlaneGeometry(FIELD_WIDTH, FIELD_DEPTH);
     this.fieldGroundMesh = new THREE.Mesh(fieldGeo, this.fieldGroundMat);
@@ -1484,6 +1539,7 @@ export class Xianxia3DEngine {
     this.vfxBudget.reset(this.qualityPreset);
     this.icdTracker.reset();
     this.causalScheduler.clear();
+    this.dantianCircuit.resetRun();
     this.prevMinionCount = -1;
     this.prevIceCount = -1;
     this.prevDebrisCount = -1;
@@ -3509,6 +3565,12 @@ export class Xianxia3DEngine {
     if (!slot.unlocked) return;
     if (slot.slotKey === 'sword' && !isEcho && slot.branch === 'sword_myriad') {
       this.myriadVolleyIndex += 1;
+      this.spawnMyriadArrayCenterpiece(this.heroX, this.heroZ, slot.level >= 5 ? 16 : 12, ELEMENT_META[slot.spec.primary].colorHex);
+    } else if (slot.slotKey === 'sword' && !isEcho && slot.branch === 'sword_tempest') {
+      const chakramDmg = Math.round((46 + slot.level * 18) * this.getEffectiveDamageMult());
+      const tgt = this.findNearestEnemy(this.heroX, this.heroZ, 30);
+      const ang = tgt ? Math.atan2(tgt.z - this.heroZ, tgt.x - this.heroX) : 0;
+      this.spawnChakramWheelEffect(this.heroX + 1.0, this.heroZ, ang, chakramDmg, slot.spec.primary, slot.spec.triggers);
     }
     const ctx = this.buildCombatContext(slot);
     if (slot.spec.isCustom && !isEcho) {
@@ -4079,14 +4141,26 @@ export class Xianxia3DEngine {
       }
     }
 
-    const group = buildSwordDomainMesh(opts.radius, opts.primaryHex);
+    let group: THREE.Group;
+    let vfxVariant: ActiveAreaEffect['vfxVariant'];
+    if (this.activeFusions.has('fusion_sword_ice')) {
+      group = buildFusionSwordIceMesh(opts.radius);
+      vfxVariant = 'fusion_sword_ice';
+    } else if (opts.element === 'void' || this.activeFusions.has('fusion_tower_sword')) {
+      group = buildArmillaryVoidMesh(opts.radius);
+      vfxVariant = 'armillary_void';
+    } else {
+      group = buildSwordDomainMesh(opts.radius, opts.primaryHex);
+    }
     group.position.set(opts.x, 0, opts.z);
     this.scene.add(group);
+    this.elementalField.paintElement(opts.element === 'void' ? 'void' : 'metal', opts.x, opts.z, opts.radius * 0.9, 0.95);
     this.glowBursts.emitRisingQi(opts.x, opts.z, opts.radius * 0.9, opts.primaryHex, 18);
     this.slashArcs.spawnCrossSlash(opts.x, 1.3, opts.z, opts.radius * 0.72, opts.primaryHex);
 
     this.areaEffects.push({
       kind: 'sword_domain',
+      vfxVariant,
       x: opts.x,
       z: opts.z,
       vx: 0,
@@ -4153,25 +4227,40 @@ export class Xianxia3DEngine {
     level?: number;
     branch?: SkillBranchId;
   }): void {
-    const group =
-      opts.kind === 'black_hole'
-        ? buildBlackHoleMesh(opts.radius, opts.primaryHex, opts.secondaryHex)
-        : buildFlameVortexMesh(opts.radius, opts.primaryHex, opts.secondaryHex);
+    let group: THREE.Group;
+    let vfxVariant: ActiveAreaEffect['vfxVariant'];
+    if (opts.kind === 'black_hole') {
+      group = buildBlackHoleV2Mesh(opts.radius, opts.primaryHex, opts.secondaryHex);
+      vfxVariant = 'black_hole_v2';
+    } else if (opts.element === 'void') {
+      group = buildArmillaryVoidMesh(opts.radius);
+      vfxVariant = 'armillary_void';
+    } else if (opts.element === 'fire' && this.activeFusions.has('fusion_sword_fire')) {
+      group = buildFusionSwordFireMesh(opts.radius);
+      vfxVariant = 'fusion_sword_fire';
+    } else if (opts.branch === 'vortex_furnace' || (opts.level ?? 1) >= 3) {
+      group = buildAncientFurnaceMesh(opts.radius, (opts.level ?? 1) >= 5, opts.primaryHex, opts.secondaryHex);
+      vfxVariant = 'ancient_furnace';
+    } else {
+      group = buildFlameVortexMesh(opts.radius, opts.primaryHex, opts.secondaryHex);
+    }
 
     group.position.set(opts.x, 0, opts.z);
     this.scene.add(group);
 
-    if (opts.kind === 'black_hole') {
+    if (opts.kind === 'black_hole' || opts.element === 'void') {
       this.glowBursts.emitInwardSpiral(opts.x, 1.85, opts.z, opts.radius * 1.45, opts.primaryHex, 20);
+      this.elementalField.paintElement('void', opts.x, opts.z, opts.radius * 0.92, 0.95);
     } else {
       this.glowBursts.emitRisingQi(opts.x, opts.z, opts.radius * 0.75, opts.primaryHex, 18);
-      if (opts.element === 'fire') {
-        this.elementalField.paintCircle('fire', opts.x, opts.z, opts.radius * 0.9, 1.0);
+      if (opts.element === 'fire' || opts.element === 'wood' || opts.element === 'water') {
+        this.elementalField.paintElement(opts.element, opts.x, opts.z, opts.radius * 0.9, 1.0);
       }
     }
 
     this.areaEffects.push({
       kind: opts.kind,
+      vfxVariant,
       x: opts.x,
       z: opts.z,
       vx: opts.vx,
@@ -4201,12 +4290,41 @@ export class Xianxia3DEngine {
     secondaryHex: number;
     triggers?: SpellTrigger[];
   }): void {
-    const meteorGroup = buildMeteorEffectMesh(opts.radius, opts.primaryHex, opts.secondaryHex);
+    if (opts.element === 'water') {
+      const lanceGroup = buildIceCometLanceMesh(0xa5f3fc, 0x0284c7);
+      lanceGroup.position.set(opts.x - 10, 14, opts.z);
+      lanceGroup.rotation.z = -0.85;
+      this.scene.add(lanceGroup);
+      this.areaEffects.push({
+        kind: 'ice_comet_lance',
+        x: opts.x,
+        z: opts.z,
+        vx: 0,
+        vz: 0,
+        radius: opts.radius,
+        damage: opts.damage,
+        element: 'water',
+        life: 0,
+        maxLife: Math.max(0.45, opts.delay),
+        tickTimer: 0,
+        vfxTimer: 0,
+        mesh: lanceGroup,
+        triggers: opts.triggers ?? [],
+        triggered: false,
+      });
+      return;
+    }
+
+    const isPantian = opts.element === 'earth';
+    const meteorGroup = isPantian
+      ? buildPantianSealMesh(opts.radius)
+      : buildMeteorSlamV2Mesh(opts.radius, opts.primaryHex, opts.secondaryHex);
     meteorGroup.position.set(opts.x, 0, opts.z);
     this.scene.add(meteorGroup);
 
     this.areaEffects.push({
       kind: 'meteor',
+      vfxVariant: isPantian ? 'pantian_seal' : 'meteor_v2',
       x: opts.x,
       z: opts.z,
       vx: 0,
@@ -4215,7 +4333,7 @@ export class Xianxia3DEngine {
       damage: opts.damage,
       element: opts.element,
       life: 0,
-      maxLife: opts.delay,
+      maxLife: isPantian ? Math.max(1.35, opts.delay + 0.85) : opts.delay,
       tickTimer: 0,
       vfxTimer: 0,
       mesh: meteorGroup,
@@ -4342,7 +4460,20 @@ export class Xianxia3DEngine {
   ): void {
     const gx = Math.max(-14, Math.min(24, x));
     const gz = Math.max(-11, Math.min(11, z));
-    const group = buildGlacialEruptionMesh(radius, primaryHex);
+    let group: THREE.Group;
+    let vfxVariant: ActiveAreaEffect['vfxVariant'];
+    let maxLife = 1.05;
+    if (this.activeFusions.has('fusion_ice_thunder')) {
+      group = buildFusionIceThunderMesh(Math.max(4.4, radius));
+      vfxVariant = 'fusion_ice_thunder';
+      maxLife = 1.65;
+    } else if (radius >= 3.4) {
+      group = buildAbsoluteZeroDomeMesh(radius);
+      vfxVariant = 'absolute_zero';
+      maxLife = 1.35;
+    } else {
+      group = buildGlacialEruptionMesh(radius, primaryHex);
+    }
     group.position.set(gx, 0, gz);
     this.scene.add(group);
 
@@ -4372,6 +4503,7 @@ export class Xianxia3DEngine {
 
     this.areaEffects.push({
       kind: 'glacial_eruption',
+      vfxVariant,
       x: gx,
       z: gz,
       vx: 0,
@@ -4380,11 +4512,255 @@ export class Xianxia3DEngine {
       damage: 0,
       element: 'water',
       life: 0,
-      maxLife: 1.05,
+      maxLife,
       tickTimer: 0,
       mesh: group,
       triggers: [],
     });
+  }
+
+  private spawnThunderPillarV2(x: number, z: number, radius = 3.2): void {
+    if (this.vfxBudget.getState().tier >= 3) return;
+    let activePillars = 0;
+    for (let i = 0; i < this.areaEffects.length; i++) {
+      if (this.areaEffects[i].kind === 'thunder_pillar_v2') activePillars++;
+    }
+    if (activePillars >= 3) return;
+    const group = buildThunderPillarV2Mesh(radius, 0x7c3aed, 0xf6efff);
+    group.position.set(x, 0, z);
+    this.scene.add(group);
+    this.areaEffects.push({
+      kind: 'thunder_pillar_v2',
+      x,
+      z,
+      vx: 0,
+      vz: 0,
+      radius,
+      damage: 0,
+      element: 'thunder',
+      life: 0,
+      maxLife: 0.95,
+      tickTimer: 0,
+      mesh: group,
+      triggers: [],
+    });
+  }
+
+  private spawnChakramWheelEffect(
+    x: number,
+    z: number,
+    angle: number,
+    damage: number,
+    element: ElementType,
+    triggers: SpellTrigger[]
+  ): void {
+    let activeWheels = 0;
+    for (let i = 0; i < this.areaEffects.length; i++) {
+      if (this.areaEffects[i].kind === 'chakram_wheel') activeWheels++;
+    }
+    if (activeWheels >= 2) return;
+    const group = buildChakramWheelMesh(0x38bdf8, 0xfde047, 1.15);
+    group.position.set(x, 1.15, z);
+    this.scene.add(group);
+    this.elementalField.paintElement('metal', x, z, 2.8, 0.85);
+    this.areaEffects.push({
+      kind: 'chakram_wheel',
+      x,
+      z,
+      vx: Math.cos(angle) * 16.5,
+      vz: Math.sin(angle) * 16.5,
+      radius: 3.1,
+      damage,
+      element,
+      life: 0,
+      maxLife: 2.1,
+      tickTimer: 0,
+      mesh: group,
+      triggers,
+      chakramInfused: null,
+    });
+  }
+
+  private spawnMyriadArrayCenterpiece(x: number, z: number, count: number, primaryHex: number): void {
+    if (this.vfxBudget.getState().tier >= 3) return;
+    for (let i = this.areaEffects.length - 1; i >= 0; i--) {
+      const existing = this.areaEffects[i];
+      if (existing.kind === 'myriad_array') {
+        this.scene.remove(existing.mesh);
+        disposeVfxObject(existing.mesh);
+        this.areaEffects.splice(i, 1);
+      }
+    }
+    const group = buildMyriadSwordArrayMesh(count, primaryHex, 0xfde047);
+    group.position.set(x, 0, z);
+    this.scene.add(group);
+    this.elementalField.paintElement('metal', x, z, 3.8, 0.85);
+    this.areaEffects.push({
+      kind: 'myriad_array',
+      x,
+      z,
+      vx: 0,
+      vz: 0,
+      radius: 4.5,
+      damage: 0,
+      element: 'metal',
+      life: 0,
+      maxLife: 1.55,
+      tickTimer: 0,
+      mesh: group,
+      triggers: [],
+    });
+  }
+
+  private spawnReactionBurstV2(ruleId: string, x: number, z: number, radius: number): void {
+    if (this.vfxBudget.getState().tier >= 2) return;
+    let activeRx = 0;
+    for (let i = 0; i < this.areaEffects.length; i++) {
+      if (this.areaEffects[i].kind === 'reaction_v2') activeRx++;
+    }
+    if (activeRx >= 2) return;
+    const validKind: ReactionVisualKind | null =
+      ruleId === 'superconduct_shatter' ||
+      ruleId === 'ice_shatter' ||
+      ruleId === 'vaporize_melt' ||
+      ruleId === 'thunder_overload' ||
+      ruleId === 'magma_quake' ||
+      ruleId === 'plague_detonate'
+        ? ruleId
+        : null;
+    if (!validKind) return;
+    const group = buildReactionBurstV2Mesh(validKind, Math.min(5.2, Math.max(3.2, radius * 0.78)));
+    group.position.set(x, 0, z);
+    this.scene.add(group);
+    this.areaEffects.push({
+      kind: 'reaction_v2',
+      x,
+      z,
+      vx: 0,
+      vz: 0,
+      radius,
+      damage: 0,
+      element: 'void',
+      life: 0,
+      maxLife: 0.78,
+      tickTimer: 0,
+      mesh: group,
+      triggers: [],
+    });
+  }
+
+  public getDantianCircuitSnapshot(): DantianCircuitSnapshot {
+    return this.dantianCircuit.getSnapshot();
+  }
+
+  public selectDantianCircuit(id: DantianCircuitId): void {
+    this.dantianCircuit.setCircuit(id);
+    const spec = getDantianCircuitSpec(id);
+    this.events.onToast(`${spec.icon} 已切换丹田周天：「${spec.name}」`);
+    this.pushHud();
+  }
+
+  private triggerDantianSurge(x: number, z: number): void {
+    const snap = this.dantianCircuit.getSnapshot();
+    const spec = snap.spec;
+    this.spawnShockwave(x, z, 8.8, spec.accentHex);
+    this.castSeals.spawnSeal(x, z, 6.2, spec.accentHex, 0.55);
+    this.glowBursts.emitBurst(x, 1.4, z, spec.accentHex, 16, {
+      speedMin: 5,
+      speedMax: 15,
+      sizeMin: 0.85,
+      sizeMax: 1.55,
+    });
+    this.addPop(x, 3.3, z, `☯ ${spec.shortName} · 大周天圆满!`, spec.accentCss, 1.24, 'synergy');
+    sfx.playShieldBreak();
+
+    this.ultimateCharge = Math.min(100, this.ultimateCharge + 14);
+    for (const sl of this.spellSlots) {
+      if (sl.unlocked && sl.cooldownLeft > 0.25) {
+        sl.cooldownLeft = Math.max(0.25, sl.cooldownLeft * 0.72);
+      }
+    }
+
+    if (snap.activeId === 'five_elements_sheng') {
+      this.gateHp = Math.min(this.gateMaxHp, this.gateHp + Math.max(2, Math.round(this.gateMaxHp * 0.04)));
+    } else if (snap.activeId === 'void_earth_collapse') {
+      this.minionGrid.queryRadius(x, z, 8.5, (j) => {
+        const m = this.minions[j];
+        if (!m.alive || m.dying) return;
+        const dx = x - m.x;
+        const dz = z - m.z;
+        const d = Math.hypot(dx, dz);
+        if (d > 0.4 && d <= 8.5) {
+          m.x += (dx / d) * 2.4;
+          m.z += (dz / d) * 2.4;
+          m.fragileTimer = Math.max(m.fragileTimer, 4.0);
+        }
+      });
+    } else if (snap.activeId === 'ice_thunder_cycle') {
+      for (const tw of this.towers) {
+        tw.fireTimer = 0;
+      }
+    }
+  }
+
+  private triggerGeneratingCycleEffects(wx: number, wz: number, incoming: ElementType, baseDmg: number): void {
+    const res = this.elementalField.tryTriggerGeneratingCycle(wx, wz, incoming);
+    if (!res) return;
+    const cycleId: GeneratingCycleId = res.cycleId;
+    const cx = res.cx;
+    const cz = res.cz;
+    const label = res.label;
+    const colorHex = res.colorHex;
+    const cssColor = '#' + colorHex.toString(16).padStart(6, '0');
+
+    compendium.recordCausal(cycleId);
+    this.spawnShockwave(cx, cz, 4.6, colorHex);
+    this.addPop(cx, 2.35, cz, label, cssColor, 1.08, 'synergy');
+
+    const cdTrim = this.dantianCircuit.getGeneratingCooldownTrim();
+    if (cdTrim > 0) {
+      for (const sl of this.spellSlots) {
+        if (sl.unlocked && sl.cooldownLeft > 0.25) {
+          sl.cooldownLeft = Math.max(0.25, sl.cooldownLeft * (1 - cdTrim));
+        }
+      }
+    }
+
+    if (cycleId === 'wood_feeds_fire') {
+      const bonus = Math.max(12, Math.round(baseDmg * 0.22));
+      this.minionGrid.queryRadius(cx, cz, 4.5, (j) => {
+        const m = this.minions[j];
+        if (m.alive && !m.dying && m.burnTimer > 0) {
+          m.burnTimer = Math.min(8, m.burnTimer + 1.5);
+          m.hp -= bonus;
+        }
+      });
+    } else if (cycleId === 'fire_forges_earth') {
+      this.minionGrid.queryRadius(cx, cz, 4.8, (j) => {
+        const m = this.minions[j];
+        if (m.alive && !m.dying) {
+          m.fragileTimer = Math.max(m.fragileTimer, 3.0);
+          m.freezeTimer = Math.max(m.freezeTimer, 1.1);
+        }
+      });
+    } else if (cycleId === 'earth_tempers_metal') {
+      if (this.boss && this.boss.alive && Math.hypot(this.boss.x - cx, this.boss.z - cz) <= 7.5) {
+        this.damageBoss(Math.max(24, Math.round(baseDmg * 0.45)), 'metal', 0, STRONG_GAUGE_UNITS);
+      }
+    } else if (cycleId === 'metal_condenses_water') {
+      this.ultimateCharge = Math.min(100, this.ultimateCharge + 6);
+      for (const sl of this.spellSlots) {
+        if (sl.unlocked && sl.cooldownLeft > 0.25) {
+          sl.cooldownLeft = Math.max(0.25, sl.cooldownLeft * 0.9);
+        }
+      }
+    } else if (cycleId === 'water_nourishes_wood') {
+      this.spawnBloomSeed(cx, cz);
+    }
+
+    if (this.dantianCircuit.recordEvent('generating_cycle', 1)) {
+      this.triggerDantianSurge(cx, cz);
+    }
   }
 
   private execLightningChain(opts: {
@@ -4525,6 +4901,7 @@ export class Xianxia3DEngine {
           if (m.alive && !m.dying) pillarTargets.push({ x: m.x, z: m.z });
         }
         for (const pt of pillarTargets) {
+          this.spawnThunderPillarV2(pt.x, pt.z, isCapstone ? 3.8 : 3.2);
           this.strikeSkyLightning(
             pt.x,
             pt.z,
@@ -4668,19 +5045,39 @@ export class Xianxia3DEngine {
         const spec = REACTION_BY_ID.get(ev.ruleId);
         if (!spec) return;
 
-        // 3-Track Reaction Damage (Amplifying vs Transformative vs Seed Bloom)
+        // 3-Track Reaction Damage (Amplifying vs Transformative vs Seed Bloom) + Dantian Circuit bonus
         const track = spec.track ?? 'amplifying';
-        const rxDmg = computeTrackReactionDamage({
-          track,
-          rawHitDamage: coalescedDmg,
-          reactionMult: spec.damageMultiplier,
-          realmLevel: this.level,
-          causalCombo: this.causalCombo,
-          sectReactionMult: this.reactionDamageMult,
-        });
+        let dantianRxMult = 1.0;
+        if (ev.ruleId === 'vaporize_melt' || ev.ruleId === 'magma_quake') {
+          dantianRxMult = this.dantianCircuit.getSwordFireBonusMult();
+        } else if (ev.ruleId === 'superconduct_shatter' || ev.ruleId === 'ice_shatter' || ev.ruleId === 'thunder_overload') {
+          dantianRxMult = this.dantianCircuit.getIceThunderBonusMult();
+        }
+        const rxDmg = Math.round(
+          computeTrackReactionDamage({
+            track,
+            rawHitDamage: coalescedDmg,
+            reactionMult: spec.damageMultiplier,
+            realmLevel: this.level,
+            causalCombo: this.causalCombo,
+            sectReactionMult: this.reactionDamageMult,
+          }) * dantianRxMult
+        );
         const splashDmg = Math.round(rxDmg * spec.aoeDamageRatio);
 
         // ONE coalesced high-impact VFX for the entire region (0 per-minion VFX storms!)
+        this.spawnReactionBurstV2(ev.ruleId, ev.x, ev.z, coalescedRadius);
+        const circuitEvKind =
+          ev.ruleId === 'superconduct_shatter' || ev.ruleId === 'ice_shatter' || ev.ruleId === 'thunder_overload'
+            ? 'ice_thunder'
+            : ev.ruleId === 'vaporize_melt'
+              ? 'sword_fire'
+              : ev.ruleId === 'magma_quake'
+                ? 'void_earth'
+                : 'field_reaction';
+        if (this.dantianCircuit.recordEvent(circuitEvKind, 1)) {
+          this.triggerDantianSurge(ev.x, ev.z);
+        }
         this.shockwavePool.spawn(ev.x, ev.z, Math.min(9.8, coalescedRadius * 0.92), spec.colorHex, 0.42);
         this.flipbookExplosions.spawnExplosion(
           ev.x,
@@ -4840,7 +5237,7 @@ export class Xianxia3DEngine {
               element: hopEl,
               x: nextRx.cx,
               z: nextRx.cz,
-              baseDamage: Math.round(rxDmg * 0.72),
+              baseDamage: Math.round(rxDmg * this.dantianCircuit.getMultiHopDecayFactor()),
               radius: nextRx.affectedRadius,
               extraParam: nextRx.affectedCells,
             });
@@ -5213,9 +5610,17 @@ export class Xianxia3DEngine {
             this.strikeSkyLightning(m.x, m.z, Math.round(dmg * 0.85));
           }
         }
-      } else if (element === 'water' || element === 'fire' || element === 'wood') {
-        this.elementalField.paintCircle(element, m.x, m.z, 1.85, Math.min(1.0, gaugeUnits * 0.85));
+      } else if (
+        element === 'water' ||
+        element === 'fire' ||
+        element === 'wood' ||
+        element === 'metal' ||
+        element === 'earth' ||
+        element === 'void'
+      ) {
+        this.elementalField.paintElement(element, m.x, m.z, 1.85, Math.min(1.0, gaugeUnits * 0.85));
       }
+      this.triggerGeneratingCycleEffects(m.x, m.z, element, baseDamage);
     }
 
     if (element === 'water') m.freezeTimer = Math.max(m.freezeTimer, 2.8);
@@ -6303,9 +6708,10 @@ export class Xianxia3DEngine {
   };
 
   private updateSimulation(dt: number): void {
-    // Rebuild zero-GC spatial hash grid (~0.04ms) & step 288-cell Five-Element Spirit Field!
+    // Rebuild zero-GC spatial hash grid (~0.04ms) & step 288-cell Seven-Element Spirit Field!
     this.rebuildMinionGrid();
     this.elementalField.step(dt);
+    this.dantianCircuit.update(dt);
     this.fieldGroundMat.uniforms.uTime.value = this.elapsed;
 
     // 0. Feel Telemetry, Causal Combo Decay, Ultimate Timer, Perfect Dash Buff & Assist Cooldowns
@@ -7653,10 +8059,74 @@ export class Xianxia3DEngine {
             this.fireExpireNova(ae.x, ae.z, ae.damage, ae.element);
           }
         }
+      } else if (ae.kind === 'thunder_pillar_v2') {
+        updateThunderPillarV2Mesh(ae.mesh as THREE.Group, ae.life, ae.maxLife, dt);
+      } else if (ae.kind === 'reaction_v2') {
+        updateReactionBurstV2Mesh(ae.mesh as THREE.Group, ae.life, ae.maxLife);
+      } else if (ae.kind === 'myriad_array') {
+        ae.x = this.heroX;
+        ae.z = this.heroZ;
+        ae.mesh.position.set(ae.x, 0, ae.z);
+        updateMyriadSwordArrayMesh(ae.mesh as THREE.Group, ae.life, dt);
+      } else if (ae.kind === 'chakram_wheel') {
+        ae.x += ae.vx * dt;
+        ae.z += ae.vz * dt;
+        if (ae.x > 25 || ae.x < -15) ae.vx = -ae.vx;
+        if (ae.z > 10.5 || ae.z < -10.5) ae.vz = -ae.vz;
+        ae.mesh.position.set(ae.x, 1.15, ae.z);
+        updateChakramWheelMesh(ae.mesh as THREE.Group, ae.life, dt);
+        const sample = this.elementalField.sampleAt(ae.x, ae.z);
+        if (sample.fire > 0.2 && ae.chakramInfused !== 'fire') {
+          ae.chakramInfused = 'fire';
+          setChakramInfusion(ae.mesh as THREE.Group, 0xf97316, 0xfde047);
+          if (this.dantianCircuit.recordEvent('sword_fire', 1)) {
+            this.triggerDantianSurge(ae.x, ae.z);
+          }
+        } else if (sample.ice > 0.2 && ae.chakramInfused !== 'water') {
+          ae.chakramInfused = 'water';
+          setChakramInfusion(ae.mesh as THREE.Group, 0x38bdf8, 0xe0f2fe);
+        }
+        ae.tickTimer -= dt;
+        if (ae.tickTimer <= 0) {
+          ae.tickTimer = 0.16;
+          this.elementalField.paintElement('metal', ae.x, ae.z, 2.2, 0.72);
+          const wheelEl: ElementType = ae.chakramInfused ?? ae.element;
+          const mult = wheelEl === 'fire' ? this.dantianCircuit.getSwordFireBonusMult() : 1.0;
+          this.minionGrid.queryRadius(ae.x, ae.z, ae.radius, (mIdx) => {
+            const m = this.minions[mIdx];
+            if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) <= ae.radius) {
+              this.damageMinion(mIdx, Math.round(ae.damage * mult), wheelEl, 3.2, 1.6, ae.triggers);
+            }
+          });
+          if (this.boss && this.boss.alive && Math.hypot(this.boss.x - ae.x, this.boss.z - ae.z) <= ae.radius + 2.2) {
+            this.damageBoss(Math.round(ae.damage * mult), wheelEl);
+          }
+        }
+      } else if (ae.kind === 'ice_comet_lance') {
+        const prog = Math.min(1, ae.life / ae.maxLife);
+        const ease = prog * prog;
+        ae.mesh.position.set(ae.x - (1 - ease) * 10, 0.6 + (1 - ease) * 14, ae.z);
+        updateIceCometLanceMesh(ae.mesh as THREE.Group, ae.life, dt);
+        if (prog >= 1 && !ae.triggered) {
+          ae.triggered = true;
+          this.spawnGlacialEruptionEffect(ae.x, ae.z, Math.max(3.8, ae.radius), 0x38bdf8, ae.damage, ae.triggers);
+        }
       } else if (ae.kind === 'glacial_eruption') {
-        updateGlacialEruptionMesh(ae.mesh as THREE.Group, ae.life, ae.maxLife);
+        if (ae.vfxVariant === 'fusion_ice_thunder') {
+          updateFusionIceThunderMesh(ae.mesh as THREE.Group, ae.life, dt, ae.maxLife);
+        } else if (ae.vfxVariant === 'absolute_zero') {
+          updateAbsoluteZeroDomeMesh(ae.mesh as THREE.Group, ae.life, ae.maxLife);
+        } else {
+          updateGlacialEruptionMesh(ae.mesh as THREE.Group, ae.life, ae.maxLife);
+        }
       } else if (ae.kind === 'sword_domain') {
-        updateSwordDomainMesh(ae.mesh as THREE.Group, ae.life, ae.maxLife, dt);
+        if (ae.vfxVariant === 'fusion_sword_ice') {
+          updateFusionSwordIceMesh(ae.mesh as THREE.Group, ae.life, dt);
+        } else if (ae.vfxVariant === 'armillary_void') {
+          updateArmillaryVoidMesh(ae.mesh as THREE.Group, ae.life, ae.maxLife, dt, true);
+        } else {
+          updateSwordDomainMesh(ae.mesh as THREE.Group, ae.life, ae.maxLife, dt);
+        }
         ae.vfxTimer = (ae.vfxTimer ?? 0) - dt;
         if (ae.vfxTimer <= 0) {
           ae.vfxTimer = 0.09;
@@ -7677,18 +8147,33 @@ export class Xianxia3DEngine {
         }
       } else if (ae.kind === 'meteor') {
         const prog = Math.min(1, ae.life / ae.maxLife);
-        const { worldOffsetX, worldOffsetY } = updateMeteorEffectMesh(ae.mesh as THREE.Group, ae.radius, prog, dt);
-        ae.vfxTimer = (ae.vfxTimer ?? 0) - dt;
-        if (ae.vfxTimer <= 0 && prog < 0.98) {
-          ae.vfxTimer = 0.035;
-          this.glowBursts.emitTrail(ae.x + worldOffsetX, worldOffsetY, ae.z, 0xff7833, 2.1);
-          this.glowBursts.emitTrail(ae.x + worldOffsetX, worldOffsetY + 0.5, ae.z, 0xffe066, 1.35);
+        let shouldImpact = false;
+        if (ae.vfxVariant === 'pantian_seal') {
+          const slammed = updatePantianSealMesh(ae.mesh as THREE.Group, ae.life, ae.maxLife, dt);
+          shouldImpact = slammed && !ae.triggered;
+        } else {
+          const { worldOffsetX, worldOffsetY } =
+            ae.vfxVariant === 'meteor_v2'
+              ? updateMeteorSlamV2Mesh(ae.mesh as THREE.Group, ae.radius, prog, this.elapsed, dt)
+              : updateMeteorEffectMesh(ae.mesh as THREE.Group, ae.radius, prog, dt);
+          ae.vfxTimer = (ae.vfxTimer ?? 0) - dt;
+          if (ae.vfxTimer <= 0 && prog < 0.98) {
+            ae.vfxTimer = 0.035;
+            this.glowBursts.emitTrail(ae.x + worldOffsetX, worldOffsetY, ae.z, 0xff7833, 2.1);
+            this.glowBursts.emitTrail(ae.x + worldOffsetX, worldOffsetY + 0.5, ae.z, 0xffe066, 1.35);
+          }
+          shouldImpact = prog >= 1 && !ae.triggered;
         }
-        if (prog >= 1 && !ae.triggered) {
+        if (shouldImpact) {
           ae.triggered = true;
           const impactHex = ELEMENT_META[ae.element].colorHex;
           sfx.playHeavySlam();
           this.triggerShake(0.32, 0.82);
+          this.elementalField.paintElement('earth', ae.x, ae.z, ae.radius * 0.9, 1.0);
+          this.triggerGeneratingCycleEffects(ae.x, ae.z, 'earth', ae.damage);
+          if (this.dantianCircuit.recordEvent('void_earth', 1)) {
+            this.triggerDantianSurge(ae.x, ae.z);
+          }
           this.spawnShockwave(ae.x, ae.z, ae.radius * 1.32, impactHex);
           this.spawnShockwave(ae.x, ae.z, ae.radius * 0.85, 0xffe066);
           this.spawnImpactDecal(ae.x, ae.z, ae.radius * 1.05, impactHex);
@@ -7745,7 +8230,17 @@ export class Xianxia3DEngine {
         ae.z += ae.vz * dt;
         ae.mesh.position.set(ae.x, 0, ae.z);
         if (ae.kind === 'black_hole') {
-          updateBlackHoleMesh(ae.mesh as THREE.Group, ae.life, dt, Boolean(ae.empowered));
+          if (ae.vfxVariant === 'black_hole_v2') {
+            updateBlackHoleV2Mesh(ae.mesh as THREE.Group, ae.life, dt, Boolean(ae.empowered));
+          } else {
+            updateBlackHoleMesh(ae.mesh as THREE.Group, ae.life, dt, Boolean(ae.empowered));
+          }
+        } else if (ae.vfxVariant === 'fusion_sword_fire') {
+          updateFusionSwordFireMesh(ae.mesh as THREE.Group, ae.life, dt, ae.maxLife);
+        } else if (ae.vfxVariant === 'ancient_furnace') {
+          updateAncientFurnaceMesh(ae.mesh as THREE.Group, ae.life, ae.maxLife, dt);
+        } else if (ae.vfxVariant === 'armillary_void') {
+          updateArmillaryVoidMesh(ae.mesh as THREE.Group, ae.life, ae.maxLife, dt, Boolean(ae.empowered));
         } else {
           updateFlameVortexMesh(ae.mesh as THREE.Group, ae.life, dt);
         }
@@ -9411,6 +9906,20 @@ export class Xianxia3DEngine {
       bossTrialDamage: this.runMode === 'boss_trial' ? Math.round(this.bossTrialDamage) : undefined,
       weeklyAffixLabels: this.runMode === 'weekly_trial' ? [...this.weeklyAffixLabels] : undefined,
       portalActive: this.portalsUnlocked,
+      dantianCircuit: (() => {
+        const dc = this.dantianCircuit.getSnapshot();
+        return {
+          activeId: dc.activeId,
+          name: dc.spec.name,
+          shortName: dc.spec.shortName,
+          icon: dc.spec.icon,
+          accentCss: dc.spec.accentCss,
+          chainLabel: dc.spec.chainLabel,
+          charge: Math.round(dc.charge),
+          cyclesCompleted: dc.cyclesCompleted,
+          surgeReadyFlash: dc.surgeReadyFlash,
+        };
+      })(),
       spiritStones: sectMeta.getProfile().spiritStones,
       bossKillsThisRun: this.bossKillsThisRun,
       stageId: stage.id,

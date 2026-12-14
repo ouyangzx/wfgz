@@ -23,11 +23,30 @@ export type FieldReactionId =
   | 'ice_shatter'
   | 'wood_water_bloom';
 
+export type GeneratingCycleId =
+  | 'wood_feeds_fire'
+  | 'fire_forges_earth'
+  | 'earth_tempers_metal'
+  | 'metal_condenses_water'
+  | 'water_nourishes_wood';
+
+export interface GeneratingCycleResult {
+  cycleId: GeneratingCycleId;
+  label: string;
+  cx: number;
+  cz: number;
+  colorHex: number;
+}
+
 export interface FieldSample {
   ice: number;
   fire: number;
   thunder: number;
   poison: number;
+  metal: number;
+  earth: number;
+  voidField: number;
+  shengAura: number;
 }
 
 export interface FieldPoint {
@@ -49,11 +68,13 @@ export interface FieldReactionResult {
 const NEIGHBOR_DX = [-1, 1, 0, 0, -1, 1, -1, 1];
 const NEIGHBOR_DZ = [0, 0, -1, 1, -1, -1, 1, 1];
 const REACTION_COOLDOWN_SEC = 0.5;
+const GENERATING_COOLDOWN_SEC = 0.9;
 
 /**
- * Zero-GC 288-cell (24×12, 2×2 units/cell) Five-Element Spirit Field Engine.
- * Covers x ∈ [-18, 30], z ∈ [-12, 12] with pre-allocated TypedArrays + a single 1.15 KB RGBA DataTexture:
- *   R = fire, G = ice, B = thunder, A = max(poison * 0.7, flash)
+ * Zero-GC 288-cell (24×12, 2×2 units/cell) Seven-Element Spirit Field Engine 2.0 (DOC-04 §2.2).
+ * Covers x ∈ [-18, 30], z ∈ [-12, 12] with pre-allocated TypedArrays + dual 1.15 KB RGBA DataTextures (still 1 DC ground):
+ *   Texture A: R = fire, G = ice, B = thunder, A = max(poison * 0.7, flash)
+ *   Texture B: R = metal, G = earth, B = voidField, A = shengAura (Five-Element Generating shimmer)
  *
  * Plane alignment: mount `PlaneGeometry(FIELD_WIDTH, FIELD_DEPTH)` rotated `-Math.PI / 2` around X
  * at `(FIELD_CENTER_X, 0.068, FIELD_CENTER_Z)`. `packGpuBytes()` writes `texRow = FIELD_ROWS - 1 - row`
@@ -67,19 +88,47 @@ export class ElementalFieldEngine {
   private readonly flash = new Float32Array(FIELD_CELL_COUNT);
   private readonly reactCd = new Float32Array(FIELD_CELL_COUNT);
 
+  // Layer B (Seven-Element 2.0): Metal / Earth / Void + Five-Element Generating Aura
+  private readonly metal = new Float32Array(FIELD_CELL_COUNT);
+  private readonly earth = new Float32Array(FIELD_CELL_COUNT);
+  private readonly voidField = new Float32Array(FIELD_CELL_COUNT);
+  private readonly shengAura = new Float32Array(FIELD_CELL_COUNT);
+  private readonly shengCd = new Float32Array(FIELD_CELL_COUNT);
+
   private readonly bfsQueue = new Int16Array(FIELD_CELL_COUNT);
   private readonly bfsStamp = new Uint16Array(FIELD_CELL_COUNT);
   private bfsGen = 1;
 
   public readonly gpuBytes = new Uint8Array(FIELD_CELL_COUNT * 4);
   public readonly texture: THREE.DataTexture;
+  public readonly gpuBytesB = new Uint8Array(FIELD_CELL_COUNT * 4);
+  public readonly textureB: THREE.DataTexture;
 
   private activeCells = 0;
+  private activeCellsB = 0;
   private dirty = true;
+  private dirtyB = true;
   private hadActiveLastFrame = true;
+  private hadActiveLastFrameB = true;
 
   // Reusable zero-GC scratch outputs
-  private readonly sampleOut: FieldSample = { ice: 0, fire: 0, thunder: 0, poison: 0 };
+  private readonly sampleOut: FieldSample = {
+    ice: 0,
+    fire: 0,
+    thunder: 0,
+    poison: 0,
+    metal: 0,
+    earth: 0,
+    voidField: 0,
+    shengAura: 0,
+  };
+  private readonly generatingOut: GeneratingCycleResult = {
+    cycleId: 'wood_feeds_fire',
+    label: '🌱🔥 木生火 · 焚灵助燃',
+    cx: 0,
+    cz: 0,
+    colorHex: 0xf97316,
+  };
   private readonly arcPointPool: FieldPoint[] = Array.from({ length: 6 }, () => ({ x: 0, z: 0 }));
   private readonly arcPointsView: FieldPoint[] = [];
   private readonly reactionOut: FieldReactionResult = {
@@ -107,6 +156,21 @@ export class ElementalFieldEngine {
     this.texture.generateMipmaps = false;
     this.texture.flipY = false;
     this.texture.needsUpdate = true;
+
+    this.textureB = new THREE.DataTexture(
+      this.gpuBytesB,
+      FIELD_COLS,
+      FIELD_ROWS,
+      THREE.RGBAFormat,
+      THREE.UnsignedByteType
+    );
+    this.textureB.minFilter = THREE.LinearFilter;
+    this.textureB.magFilter = THREE.LinearFilter;
+    this.textureB.wrapS = THREE.ClampToEdgeWrapping;
+    this.textureB.wrapT = THREE.ClampToEdgeWrapping;
+    this.textureB.generateMipmaps = false;
+    this.textureB.flipY = false;
+    this.textureB.needsUpdate = true;
   }
 
   public clear(): void {
@@ -116,19 +180,30 @@ export class ElementalFieldEngine {
     this.poison.fill(0);
     this.flash.fill(0);
     this.reactCd.fill(0);
+    this.metal.fill(0);
+    this.earth.fill(0);
+    this.voidField.fill(0);
+    this.shengAura.fill(0);
+    this.shengCd.fill(0);
     this.gpuBytes.fill(0);
+    this.gpuBytesB.fill(0);
     this.activeCells = 0;
+    this.activeCellsB = 0;
     this.dirty = false;
+    this.dirtyB = false;
     this.hadActiveLastFrame = false;
+    this.hadActiveLastFrameB = false;
     this.texture.needsUpdate = true;
+    this.textureB.needsUpdate = true;
   }
 
   public dispose(): void {
     this.texture.dispose();
+    this.textureB.dispose();
   }
 
   public getActiveCellCount(): number {
-    return this.activeCells;
+    return this.activeCells + this.activeCellsB;
   }
 
   private worldToCol(wx: number): number {
@@ -159,7 +234,8 @@ export class ElementalFieldEngine {
   }
 
   /**
-   * Paints an elemental circle into the 288-cell spirit field in O(r^2) with zero allocations.
+   * Paints an elemental circle into the 288-cell seven-element spirit field in O(r^2) with zero allocations.
+   * Supports all 7 elements: Layer A (`water/fire/thunder/wood`) + Layer B (`metal/earth/void`).
    */
   public paintCircle(
     element: ElementType,
@@ -169,10 +245,21 @@ export class ElementalFieldEngine {
     strength = 1.0
   ): void {
     let target: Float32Array | null = null;
+    let isLayerB = false;
     if (element === 'water') target = this.ice;
     else if (element === 'fire') target = this.fire;
     else if (element === 'thunder') target = this.thunder;
     else if (element === 'wood') target = this.poison;
+    else if (element === 'metal') {
+      target = this.metal;
+      isLayerB = true;
+    } else if (element === 'earth') {
+      target = this.earth;
+      isLayerB = true;
+    } else if (element === 'void') {
+      target = this.voidField;
+      isLayerB = true;
+    }
     if (!target || radius <= 0 || strength <= 0) return;
 
     const rEff = radius + FIELD_CELL_SIZE * 0.45;
@@ -205,7 +292,95 @@ export class ElementalFieldEngine {
         }
       }
     }
-    if (painted) this.dirty = true;
+    if (painted) {
+      if (isLayerB) this.dirtyB = true;
+      else this.dirty = true;
+    }
+  }
+
+  /** Alias for `paintCircle` emphasizing 7-element field 2.0 deposits. */
+  public paintElement(
+    element: ElementType,
+    wx: number,
+    wz: number,
+    radius: number,
+    strength = 1.0
+  ): void {
+    this.paintCircle(element, wx, wz, radius, strength);
+  }
+
+  /**
+   * Zero-GC Five-Element Generating Cycle detector (五行相生: 木生火 / 火生土 / 土生金 / 金生水 / 水生木).
+   * Checks the cell at (wx, wz) for the generating predecessor element; enforces 0.9s per-cell cooldown,
+   * writes jade-gold `shengAura` shimmer into Layer B, and returns a reused scratch result or null.
+   */
+  public tryTriggerGeneratingCycle(
+    wx: number,
+    wz: number,
+    incoming: ElementType
+  ): GeneratingCycleResult | null {
+    if (wx < FIELD_MIN_X || wx > FIELD_MAX_X || wz < FIELD_MIN_Z || wz > FIELD_MAX_Z) return null;
+    const col = this.worldToCol(wx);
+    const row = this.worldToRow(wz);
+    const idx = row * FIELD_COLS + col;
+    if (this.shengCd[idx] > 0) return null;
+
+    let cycleId: GeneratingCycleId | null = null;
+    let label = '';
+    let colorHex = 0x34d399;
+
+    if (incoming === 'fire' && this.poison[idx] > 0.18) {
+      cycleId = 'wood_feeds_fire';
+      label = '🌱🔥 木生火 · 焚灵助燃';
+      colorHex = 0xf97316;
+      this.fire[idx] = Math.min(1.0, Math.max(this.fire[idx], 0.85) + 0.25);
+      this.dirty = true;
+    } else if (incoming === 'earth' && this.fire[idx] > 0.18) {
+      cycleId = 'fire_forges_earth';
+      label = '🔥🪨 火生土 · 熔岩凝石';
+      colorHex = 0xd97706;
+      this.earth[idx] = Math.min(1.0, Math.max(this.earth[idx], 0.88));
+    } else if (incoming === 'metal' && this.earth[idx] > 0.18) {
+      cycleId = 'earth_tempers_metal';
+      label = '🪨⚔️ 土生金 · 砥砺剑锋';
+      colorHex = 0xfde047;
+      this.metal[idx] = Math.min(1.0, Math.max(this.metal[idx], 0.88));
+    } else if (incoming === 'water' && this.metal[idx] > 0.18) {
+      cycleId = 'metal_condenses_water';
+      label = '⚔️❄️ 金生水 · 寒泉剑涌';
+      colorHex = 0x38bdf8;
+      this.ice[idx] = Math.min(1.0, Math.max(this.ice[idx], 0.82));
+      this.dirty = true;
+    } else if (incoming === 'wood' && this.ice[idx] > 0.18) {
+      cycleId = 'water_nourishes_wood';
+      label = '❄️🌿 水生木 · 灵泉催生';
+      colorHex = 0x34d399;
+      this.poison[idx] = Math.min(1.0, Math.max(this.poison[idx], 0.85));
+      this.dirty = true;
+    }
+
+    if (!cycleId) return null;
+
+    this.shengCd[idx] = GENERATING_COOLDOWN_SEC;
+    this.shengAura[idx] = 1.0;
+    for (let k = 0; k < 4; k++) {
+      const nc = col + NEIGHBOR_DX[k];
+      const nr = row + NEIGHBOR_DZ[k];
+      if (nc >= 0 && nc < FIELD_COLS && nr >= 0 && nr < FIELD_ROWS) {
+        const nIdx = nr * FIELD_COLS + nc;
+        if (this.shengAura[nIdx] < 0.65) this.shengAura[nIdx] = 0.65;
+        if (this.shengCd[nIdx] < 0.45) this.shengCd[nIdx] = 0.45;
+      }
+    }
+    this.dirtyB = true;
+
+    const out = this.generatingOut;
+    out.cycleId = cycleId;
+    out.label = label;
+    out.cx = this.colToWorldX(col);
+    out.cz = this.rowToWorldZ(row);
+    out.colorHex = colorHex;
+    return out;
   }
 
   /**
@@ -218,6 +393,10 @@ export class ElementalFieldEngine {
       out.fire = 0;
       out.thunder = 0;
       out.poison = 0;
+      out.metal = 0;
+      out.earth = 0;
+      out.voidField = 0;
+      out.shengAura = 0;
       return out;
     }
     const idx = this.worldToRow(wz) * FIELD_COLS + this.worldToCol(wx);
@@ -225,6 +404,10 @@ export class ElementalFieldEngine {
     out.fire = this.fire[idx];
     out.thunder = this.thunder[idx];
     out.poison = this.poison[idx];
+    out.metal = this.metal[idx];
+    out.earth = this.earth[idx];
+    out.voidField = this.voidField[idx];
+    out.shengAura = this.shengAura[idx];
     return out;
   }
 
@@ -350,8 +533,13 @@ export class ElementalFieldEngine {
     const thunderDecay = 1.25 * dt;
     const poisonDecay = 0.23 * dt;
     const flashDecay = 2.75 * dt;
+    const metalDecay = 0.34 * dt;
+    const earthDecay = 0.22 * dt;
+    const voidDecay = 0.31 * dt;
+    const shengDecay = 1.45 * dt;
 
     let active = 0;
+    let activeB = 0;
     for (let i = 0; i < FIELD_CELL_COUNT; i++) {
       let ic = this.ice[i];
       let fi = this.fire[i];
@@ -359,6 +547,11 @@ export class ElementalFieldEngine {
       let po = this.poison[i];
       let fl = this.flash[i];
       let cd = this.reactCd[i];
+      let me = this.metal[i];
+      let ea = this.earth[i];
+      let vo = this.voidField[i];
+      let sh = this.shengAura[i];
+      let scd = this.shengCd[i];
 
       if (ic > 0) {
         ic -= iceDecay;
@@ -384,6 +577,26 @@ export class ElementalFieldEngine {
         cd -= dt;
         this.reactCd[i] = cd > 0 ? cd : 0;
       }
+      if (me > 0) {
+        me -= metalDecay;
+        this.metal[i] = me > 0.008 ? me : 0;
+      }
+      if (ea > 0) {
+        ea -= earthDecay;
+        this.earth[i] = ea > 0.008 ? ea : 0;
+      }
+      if (vo > 0) {
+        vo -= voidDecay;
+        this.voidField[i] = vo > 0.008 ? vo : 0;
+      }
+      if (sh > 0) {
+        sh -= shengDecay;
+        this.shengAura[i] = sh > 0.008 ? sh : 0;
+      }
+      if (scd > 0) {
+        scd -= dt;
+        this.shengCd[i] = scd > 0 ? scd : 0;
+      }
 
       if (
         this.ice[i] > 0.015 ||
@@ -394,9 +607,18 @@ export class ElementalFieldEngine {
       ) {
         active++;
       }
+      if (
+        this.metal[i] > 0.015 ||
+        this.earth[i] > 0.015 ||
+        this.voidField[i] > 0.015 ||
+        this.shengAura[i] > 0.015
+      ) {
+        activeB++;
+      }
     }
 
     this.activeCells = active;
+    this.activeCellsB = activeB;
 
     if (active > 0 || this.dirty || this.hadActiveLastFrame) {
       this.packGpuBytes();
@@ -405,7 +627,14 @@ export class ElementalFieldEngine {
       this.hadActiveLastFrame = active > 0;
     }
 
-    return active;
+    if (activeB > 0 || this.dirtyB || this.hadActiveLastFrameB) {
+      this.packGpuBytesB();
+      this.textureB.needsUpdate = true;
+      this.dirtyB = false;
+      this.hadActiveLastFrameB = activeB > 0;
+    }
+
+    return active + activeB;
   }
 
   private packGpuBytes(): void {
@@ -428,6 +657,27 @@ export class ElementalFieldEngine {
         bytes[di + 1] = ic >= 1 ? 255 : (ic * 255) | 0;
         bytes[di + 2] = th >= 1 ? 255 : (th * 255) | 0;
         bytes[di + 3] = a >= 1 ? 255 : (a * 255) | 0;
+      }
+    }
+  }
+
+  private packGpuBytesB(): void {
+    const bytes = this.gpuBytesB;
+    for (let row = 0; row < FIELD_ROWS; row++) {
+      const srcRowOff = row * FIELD_COLS;
+      const dstRowOff = (FIELD_ROWS - 1 - row) * FIELD_COLS;
+      for (let col = 0; col < FIELD_COLS; col++) {
+        const si = srcRowOff + col;
+        const di = (dstRowOff + col) << 2;
+        const me = this.metal[si];
+        const ea = this.earth[si];
+        const vo = this.voidField[si];
+        const sh = this.shengAura[si];
+
+        bytes[di] = me >= 1 ? 255 : (me * 255) | 0;
+        bytes[di + 1] = ea >= 1 ? 255 : (ea * 255) | 0;
+        bytes[di + 2] = vo >= 1 ? 255 : (vo * 255) | 0;
+        bytes[di + 3] = sh >= 1 ? 255 : (sh * 255) | 0;
       }
     }
   }

@@ -22,6 +22,9 @@ export default defineConfig({
           if (norm.includes('/src/xianxia/meta/') || norm.includes('/src/platform/')) {
             return 'game-meta';
           }
+          if (norm.includes('/src/xianxia/render/')) {
+            return 'game-vfx';
+          }
           return undefined;
         },
       },

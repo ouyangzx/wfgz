@@ -6206,3 +6206,130 @@ body {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==================== ROUND 16: DANTIAN CIRCUIT HUD & COMPENDIUM ==================== */
+.hud-dantian-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px 4px 7px;
+  border-radius: 12px;
+  max-width: 196px;
+  width: fit-content;
+  border: 1px solid rgba(250, 204, 21, 0.42);
+  color: #fef3c7;
+  cursor: pointer;
+  pointer-events: auto;
+  text-align: left;
+  transition: transform 0.16s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.hud-dantian-pill:hover {
+  border-color: rgba(254, 240, 138, 0.82);
+  transform: translateY(-1px);
+}
+
+.hud-dantian-pill.is-surging {
+  transform: scale(1.04);
+  border-color: #fde047;
+  box-shadow: 0 0 18px rgba(250, 204, 21, 0.56);
+}
+
+.dantian-pill-icon {
+  font-size: 13px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.dantian-pill-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.dantian-pill-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  color: #fef3c7;
+  line-height: 1.2;
+}
+
+.dantian-pill-top strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dantian-pill-cycles {
+  color: #fde047;
+  font-size: 9.5px;
+  flex-shrink: 0;
+}
+
+.dantian-pill-track {
+  height: 4px;
+  margin-top: 3px;
+  border-radius: 999px;
+  background: rgba(6, 20, 26, 0.85);
+  overflow: hidden;
+}
+
+.dantian-pill-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #fb923c, #fde047);
+  transition: width 0.14s linear;
+}
+
+.dantian-circuit-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.dantian-circuit-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: linear-gradient(155deg, rgba(10, 26, 36, 0.92), rgba(7, 18, 25, 0.94));
+  color: #e2e8f0;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, box-shadow 0.18s ease, transform 0.14s ease;
+}
+
+.dantian-circuit-card:hover {
+  border-color: var(--dc, #facc15);
+  transform: translateY(-1px);
+}
+
+.dantian-circuit-card.is-active {
+  border-color: var(--dc, #facc15);
+  box-shadow: 0 0 16px rgba(250, 204, 21, 0.26);
+  background: linear-gradient(155deg, rgba(24, 42, 48, 0.96), rgba(10, 22, 30, 0.96));
+}
+
+.dantian-surge-note {
+  font-size: 10.5px;
+  color: #fde68a;
+  line-height: 1.35;
+}
+
+@media (max-width: 640px) {
+  .hud-dantian-pill {
+    max-width: 148px;
+    padding: 3px 7px 3px 6px;
+  }
+  .dantian-pill-top {
+    font-size: 9.5px;
+  }
+  .dantian-circuit-grid {
+    grid-template-columns: 1fr;
+  }
+}
