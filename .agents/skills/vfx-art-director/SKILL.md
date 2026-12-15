@@ -18,7 +18,8 @@ description: >-
 
 在以下任一场景激活本 Skill：
 - 用户对某个技能、分支、合道超武或元素反应的**外观不满意**，要求评审或返工重做；
-- 新写或修改了 `src/xianxia/render/{shaders,textures,vfx,vfxRedesigned}.ts` 后的视觉验收；
+- 新写或修改了 `src/xianxia/render/{shaders,textures,vfx,vfxRedesigned,vfxGeometry,vfxSculptedModels,texturePolish}.ts` 后的视觉验收；
+- 新增或更新 `public/assets/{sprites,icons,vfx}` 精灵/立绘/图集/PBR 贴图资产，或调整 `scripts/{optimize-sprites.py,bake-vfx-textures.py}` 资产管线后的美术与包体体积验收；
 - 需要为某技能寻找参考、生成 4 阶段概念关键帧参考板（`concepts/vfx_refs/`）并对照打分迭代。
 
 ---
@@ -75,7 +76,7 @@ description: >-
 - **消灭裸几何** → 改用「非对称多簇雕塑网格 + 顶点位移扭曲 + 离屏手绘风格 Canvas 噪声/水墨/裂纹/溶解贴图」；
 - **拉出高级暗部对比** → 先铺 `NormalBlending` 深色水墨/焦烟/深冰渊底，再叠高饱和中层，最后仅在 **5% 极细核心与受击点** 放高 HDR 白金/冰白触发选择性 Bloom；
 - **注入手绘打击灵魂** → 命中/爆裂瞬间叠加 **各向异性 4/8 角十字星芒（Starburst Flare）+ 2 帧白炽闪爆 + 碎屑/火星/花瓣喷射**；
-- **严控小游戏性能红线** → 优先复用 `GlowBurstSystem / SwordRibbonSystem / DynamicBeamPool / InstancedShockwavePool` 与离屏 Canvas 预烘焙噪声贴图，严禁运行期高频 `new/dispose` 或失控 DrawCall。
+- **严控小游戏性能与资产预算红线** → 优先复用 `GlowBurstSystem / SwordRibbonSystem / DynamicBeamPool / InstancedShockwavePool / instancedPools.ts` 与离屏 Canvas 预烘焙噪声贴图，严禁运行期高频 `new/dispose` 或失控 DrawCall；所有新重型特效必须接入 `VfxBudgetDirector` L2/L3 降级保护；新增 2D 精灵/Boss 立绘须经 `scripts/optimize-sprites.py` 去白边量化（单张立绘 ≤ 50 KB、`sprites/` 总预算可控）并走 `texturePolish.ts` 防渗边配置；重型 PBR VFX 贴图放入 `public/assets/vfx/` 由 `build-minigame.mjs` 自动拆分至 `subpackages/vfx_pbr/`。
 
 ### Step 5 · 复检打分闭环
 修改后执行 `npx tsc --noEmit`，在 `vfx-preview.html` 重新取图，跑下一轮评审直到清零 `vetoFlags` 且总分 ≥ 88，最后将本轮定稿结论回写至 `knowledge/05_skill_vfx_and_combo_design.md`。

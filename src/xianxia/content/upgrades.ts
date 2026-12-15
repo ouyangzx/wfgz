@@ -199,7 +199,7 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     archetype: 'tower_array',
     element: 'thunder',
     unique: true,
-    description: '解封奇门阵法【八卦引雷塔】并获赠 +2 次布阵！立起 ≥2 座灵塔即可拉起 3D 激光光栅绞杀妖潮！',
+    description: '解封奇门阵法【八卦引雷塔】并获赠 +2 次布阵！立起 ≥2 座灵塔即可拉起立体激光光栅绞杀妖潮！',
     synergyHint: '光栅挂【导电引印】，主角补刀触发【阵塔协击】；3 座连通激活【三塔诛仙大阵】！',
     requires: (s) => !s.towerSealed && !s.pickedUpgradeIds.includes('unlock_thunder_tower'),
     previewDelta: () => '🔓 解封【八卦引雷塔】· 灵塔次数 +2 · 剑心蓄能 +12%',
@@ -410,7 +410,7 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     previewDelta: (s) => {
       const sw = formatSlotUpgradeDelta(s, 'sword', 1);
       const ic = s.slotLevels.ice ?? 1;
-      return `${sw} · 沧溟冰龙 Lv${ic} → Lv${ic + 1} · 玄冰剑气冰棱溅射`;
+      return `${sw} · 沧溟冰龙 第${ic}重 → 第${ic + 1}重 · 玄冰剑气冰棱溅射`;
     },
     apply: (ctx) => {
       ctx.levelUpSlot('sword', 1);
@@ -544,7 +544,7 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     description: '每次触发元素反应或跨法术因果，全法术冷却立刻返还 0.28 秒，且反应伤害 +18%！',
     synergyHint: '因果连击越快技能刷新越快，轻松打成永动法术连招并极速充满太极剑心！',
     requires: (s) => s.level >= 2 || s.causalCount >= 2,
-    previewDelta: () => '全因果触发返还 0.28s 冷却 · 反应伤害 +18%',
+    previewDelta: () => '全因果触发返还 0.28 秒冷却 · 反应伤害 +18%',
     apply: (ctx) => {
       ctx.enableCausalCdRefund(0.28);
       ctx.boostReactionDamage(1.18);
@@ -561,7 +561,7 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     unique: true,
     targetSlot: 'custom',
     description: '激活【剑域回响】圆满共鸣：站于八卦剑域内释法必从阵眼拉出金芒额外回响一轮副剑/副雷，全体伤害 +12%！',
-    synergyHint: '与 AI 悟道「八卦剑域」绝配；若尚未创法则随机强化一项已习得核心主法术！',
+    synergyHint: '与万法参悟「八卦剑域」绝配；若尚未创法则随机强化一项已习得核心主法术！',
     previewDelta: (s) =>
       s.hasCustomSpell
         ? formatSlotUpgradeDelta(s, 'custom', 1, '阵眼必发回响 +12% 伤害')
@@ -582,7 +582,7 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     rarity: 'epic',
     archetype: 'tower_array',
     element: 'thunder',
-    description: '获得 +2 座八卦引雷塔！场上立起 ≥2 座灵塔自动拉出 3D 激光光栅切割妖潮并挂【导电引印】！',
+    description: '获得 +2 座八卦引雷塔！场上立起 ≥2 座灵塔自动拉出立体激光光栅切割妖潮并挂【导电引印】！',
     synergyHint: '主角任意法术命中带导电引印的敌人，最近灵塔立即射出高能【阵塔协击】雷束！',
     requires: (s) =>
       !s.towerSealed &&
@@ -729,7 +729,7 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     archetype: 'universal',
     element: 'void',
     targetSlot: 'custom',
-    description: 'AI 悟道自创神通立即进阶 +1 重（推进二/三/五重多体与回响质变），再赠 +1 次免费创法与反应伤害 +15%！',
+    description: '万法参悟自创神通立即进阶 +1 重（推进二/三/五重多体与回响质变），再赠 +1 次免费创法与反应伤害 +15%！',
     synergyHint: '自创神通升至三重解锁大道连发，与全流派因果体系深度共振！',
     requires: (s) => s.hasCustomSpell,
     previewDelta: (s) => formatSlotUpgradeDelta(s, 'custom', 1, '免费创法 +1 · 反应 +15%'),
@@ -747,7 +747,7 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     rarity: 'rare',
     archetype: 'universal',
     element: 'void',
-    description: '所有法术与连环因果伤害 +22%，并赠送 +1 次免费 AI 悟道创法、35% 气血回复与 +20% 剑心蓄能！',
+    description: '所有法术与连环因果伤害 +22%，并赠送 +1 次免费万法参悟创法、35% 气血回复与 +20% 剑心蓄能！',
     synergyHint: '百搭核心卡：用免费创法锻造克制当前大妖的神通，瞬间扭转战局！',
     previewDelta: () => '全伤害 +22% · 免费创法 +1 · 回复 35% · 剑心 +20%',
     apply: (ctx) => {

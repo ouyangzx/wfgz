@@ -62,7 +62,9 @@ export function polishSpriteTexture(
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.anisotropy = resolveSafeAnisotropy(renderer, 8);
-  tex.needsUpdate = true;
+  if (tex.image) {
+    tex.needsUpdate = true;
+  }
   return tex;
 }
 
@@ -89,7 +91,9 @@ export function polishEnvironmentTexture(
     tex.repeat.set(opts.repeatX ?? tex.repeat.x, opts.repeatY ?? tex.repeat.y);
   }
   tex.anisotropy = resolveSafeAnisotropy(renderer, 8);
-  tex.needsUpdate = true;
+  if (tex.image) {
+    tex.needsUpdate = true;
+  }
   return tex;
 }
 

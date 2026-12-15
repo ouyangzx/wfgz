@@ -4,14 +4,21 @@ title: 04 · 3D 渲染管线、GLSL 着色器与零 GC 特效池模块
 module: render-vfx
 sources:
   - src/xianxia/scene.ts
+  - src/xianxia/render/atmosphere.ts
+  - src/xianxia/render/assets.ts
   - src/xianxia/render/shaders.ts
   - src/xianxia/render/textures.ts
+  - src/xianxia/render/texturePolish.ts
   - src/xianxia/render/vfx.ts
   - src/xianxia/render/instancedPools.ts
+  - src/xianxia/render/vfxGeometry.ts
+  - src/xianxia/render/vfxSculptedModels.ts
   - src/xianxia/render/vfxRedesigned.ts
   - src/xianxia/core/vfxBudgetDirector.ts
-version: 0.12.5
-tags: [threejs, shaders, glsl, textures, vfx, instancing, instanced-pools, bloom, drawcalls]
+  - scripts/bake-vfx-v2.py
+version: 0.19.0
+updated: 2026-12-15
+tags: [threejs, atmosphere, pbr, matcap, shaders, glsl, textures, vfx, instancing, bloom, drawcalls]
 ---
 
 # 04 · 3D 渲染管线、GLSL 着色器与零 GC 特效池模块
@@ -20,13 +27,23 @@ tags: [threejs, shaders, glsl, textures, vfx, instancing, instanced-pools, bloom
 
 ---
 
-## 一、 渲染管线与灯光基调（`engine.ts` + `scene.ts`）
+## 一、 渲染管线、七柱氛围引擎与明朗仙山光照（`engine.ts` + `scene.ts` + `render/atmosphere.ts`）
 
-- **色彩与后处理**：`ACESFilmicToneMapping`（`toneMappingExposure = 1.08`）+ `EffectComposer`（`RenderPass` → 半分辨 `UnrealBloomPass(strength=0.36, radius=0.34, threshold=0.85)` → `OutputPass`）。
-- **视觉基因锚点（融合原画选型画册）**：45° 等距高俯视微缩 2.5D 暗黑仙侠沙盘（主角占屏高约 7%，留足超大立体割草空间；兼取 `concepts/14` 水墨朱砂黑金、`concepts/16` 暗黑史诗渡劫与 `concepts/19` 高俯视海量割草清晰度）；横屏 `FOV = 35°`、竖屏 `FOV = 44°`。
-- **最新实机基准（Round 11–12）**：横屏 `1280×720` 高画质 **`116–123 DrawCalls` · 均帧 `3.8–3.9 ms` · P99 `13.2 ms`**；竖屏 `390×844` **`105–116 DrawCalls`**，`dist-minigame/` 首包 **`1.79 MB`（占 4 MB 上限 44.72%）**。
-- **场景合批（`scene.ts`, 2,416 L）**：`batchStaticMeshesInRoot()` 将 ~400 个青云山门/石桥/松柏/灯笼静态网格按 `(material, castShadow, receiveShadow)` 合批为 ~30 DrawCall；12 朵飘云合批为 2 个 `InstancedMesh`；135 颗浮空灵气尘走单 `THREE.Points` GPU 着色器。
-- **角色/妖潮混搭（HD-2D）**：主角、3 类灵塔与 5 大 Boss 采用 `rotation.x = -0.66, rotation.y = -0.14` 倾斜立绘牌 + 径向接触影；600 小怪采用 2×2 图集单 DrawCall 公告板着色器（`createMinionSpriteInstancedMaterial`）。
+- **色彩、曝光与后处理（Web vs 9:16 原生小游戏）**：
+  - `ACESFilmicToneMapping`：Web 端曝光 **`1.26`**（配 `RoomEnvironment` PMREM IBL `environmentIntensity = 1.42`）+ `EffectComposer`（`RenderPass` → 半分辨 `UnrealBloomPass(strength=0.36, radius=0.38, threshold=0.85)` → `OutputPass` → `ShaderPass(GuochaoFilmicGradeShader)`）；
+  - 9:16 原生零 DOM 端：曝光 **`1.34`**，自动启用 `liteMaterialMode = true`（省去 `RoomEnvironment` PMREM，改为 4 颗 AI 烘焙 256² **MatCap** 通过 `attachLiteMatcapSheen()` 注入 `outgoingLight` 预色调映射阶段），同时自动施加天光 `×1.24` / 日光 `×1.12` 补亮，确保双端同样清朗通透。
+  - **去黑化调色策略**：`GuochaoFilmicGradeShader` 采用暗部柔和提亮（`pow(..., 0.93)`）+ 青金微暖高光分离 + `+7%` 鲜活饱和度 + 极轻柔边缘暗角（`0.07–0.16`，sRGB 精确空间混合，绝不压死暗部）；同步减薄地板 `courtyardVignette` 与小程序 HUD/大厅渐变。
+- **7 柱 100% GPU 氛围导演系统（`src/xianxia/render/atmosphere.ts`，0 KB 额外贴图）**：
+  1. `REALM_ATMOSPHERE_SPECS`：6 大秘境（青云/炎谷/玄冰/毒泽/剑冢/混沌）清朗仙山金晖色盘（`hemiIntensity 1.35–1.48`、`sunIntensity 2.80–3.05`、清透青岚雾 `fogDensity 0.0044–0.0048`）；
+  2. `createSanctuaryGodRays()`：1-DC 5 束斜射体积仙光（随视角平滑羽化）；
+  3. `createCourtyardEdgeMist()`：1-DC 桥栏与东侧妖峡滚动云岚（中场 100% 清透，省电档自动隐藏）；
+  4. `createBrazierFlamesAndEmbers()`：2-DC 6 盏宫灯/火盆动态摇曳火舌 + 54 颗螺旋升腾火星 + 双谐波火光脉动；
+  5. `createSanctuaryWardShaderMaterial()`：山门护山结界六边形道纹光幕（含受击涟漪 `uFlash` 与低血绯红心跳 `uLowHp`）；
+  6. `createEnhancedAmbientMotes()` + `createDriftingCourtyardPetals()`：185 颗境界感知灵尘（采样 2×2 `hitParticlesAtlas`）+ 42 片 3D 翻滚青叶/花瓣；
+  7. `diorama.updateAtmosphere()` 实时战斗情绪导演：Boss 降临/狂暴深绯雷暴深化、太极剑心 6s 仙金升华辉光、低血警戒脉冲。
+- **底图与建筑清朗校准**：地面青石板 `mat_floor_albedo.jpg`（含 0-KB self-`bumpMap` 浮雕）与远景 360° 水墨天际线 `env_horizon_ink_vista.jpg`（`toneMapped: false`）均完成非破坏性曲线提亮，城墙/桥身/琉璃碧瓦/朱漆柱/山崖/青松全线提亮对标 `concepts/19`；英雄 12 把绕身飞剑升级为单网格高精八面汉剑 PBR（绕身剑 DrawCall 降低 75%）。
+- **包体与合规基线（v0.19.0 实测）**：`dist-minigame/` 主包 **`1.94 MB`（1,990.94 KB <= 2.00 MB 快开目标，占 4 MB 上限 48.61%）**，`subpackages/vfx_pbr/` **`1.68 MB`**，`subpackages/meta_art/` **`0.39 MB`**，Pure-IAA 合规扫描 **0 违规**。
+- **HD-2D 角色/妖潮混搭**：主角、4 灵塔图集（`towers_atlas.png`）、8 灵兽图集（`beasts_atlas.png`）与 9 大山海经 Boss 采用倾斜立绘牌 + 径向接触影；600 小怪采用 4×2 山海经图集（`minions_atlas.png`）单 DC 公告板着色器。
 
 ---
 
@@ -57,38 +74,36 @@ tags: [threejs, shaders, glsl, textures, vfx, instancing, instanced-pools, bloom
 | 14 | `createMagmaRockShaderMaterial` | **五指镇压 / 天降陨星 V2 / 熔岩震爆** | 3D 脊线噪声熔岩裂纹玄武岩核 + 脉动熔岩光缝 + 热浪 Fresnel 边 |
 | 15 | `createChakramDiscShaderMaterial` | **旋风剑轮 / 烈焰风火轮 / 玄冰霜轮** | 径向三弧高速旋转风刃动态模糊光盘，支持穿火/穿冰实时染色 |
 
----
+### C. 反原语与水墨通道着色器（16–19）与最新升级（`shaders.ts`）
 
-## 三、 9 种程序化 Canvas 贴图（`render/textures.ts`, 1,492 L）
-
-1. `loadSpriteTexture(url)`：缓存加载 `public/assets/sprites/*.png`（sRGB + 三线性 Mipmap + anisotropy 4）。
-2. `createStoneTileTexture()`：512×512 无缝青石板（回纹浮雕、青苔、裂纹、2400 矿物噪点）。
-3. `createBaguaTexture(css)`：512×512 先天八卦太极莲纹。
-4. `createGlowParticleTexture()`：128×128 柔光粒子核。
-5. `createSlashCrescentTexture()`：256×256 弯月水墨剑气斩弧。
-6. `createRuneCircleTexture(css)`：512×512 八芒道纹阵圈。
-7. `createExplosionFlipbookTexture()`：512×512 4×4 爆炸翻页图集（3px 防渗边）。
-8. `createFrostIceTexture()`：512×512 低透明度冰川裂纹冰板（供 288 格场域采样）。
-9. `createSwordSealTexture(css)`：512×512 八向剑阵法印。
-
-> **Gotcha**：`textures.ts` 缓存了离屏 `HTMLCanvasElement`，但每次调用仍创建新 `THREE.CanvasTexture`，故必须通过 `vfx.ts` 的 `getCached*Texture()` 包装函数复用；另外其直接依赖 `document.createElement('canvas')`，原生小游戏去 DOM 阶段需改为 `platform.createOffscreenCanvas()`。
+| # | 工厂函数 | 赋能特效 | 核心视觉机制 |
+| :-: | :--- | :--- | :--- |
+| 16 | `createInkSmokeUnderlayShaderMaterial` | 剑域 / 万剑阵 / 玄冰爆 / 合道超武 | `NormalBlending` 深墨烟/焦炭底衬（笛卡尔旋涡，消除极坐标 `atan` 硬缝），防 Additive 糊白 |
+| 17 | `createPainterlyErosionRibbonMaterial` | 巨剑双翼 / 剑域光柱 / 苍龙须与缠身寒风带 | 采样 `vfx_ribbon_packed.webp`（R 狂草飞白 / G 炽亮脊核 / B 墨星火花）+ 敦煌三段色溶解 |
+| 18 | `createSculptedMineralArtifactMaterial` | 青铜炎炉 / 翻天印 / 浑天仪 / 冰晶簇 | 世界空间法线/视图对齐 Fresnel + 商周云雷浮雕/二十八宿星刻自发光 |
+| 19 | `createGroundScorchGlyphShaderMaterial` | 巨剑劈地 / 陨石 / 翻天印 / 合道落点 | 采样 `vfx_scorch_packed.webp`（R 焦坑 / G 炽裂地缝 / B 崩碎石块）+ 2×2 篆印叠加 |
+| 5* | `createEnergyRibbonShaderMaterial(mode)` | `'sword'` 飞剑尾迹 / `'lightning'` 雷链与天雷柱 | **v0.19.0 升级**：彻底淘汰纯数学 `sin` 条纹！`'sword'` 采样狂草飞白，`'lightning'` 双层频闪采样 `vfx_lightning_arc.webp` 分形锯齿电弧 |
 
 ---
 
-## 四、 8 大零 GC 单 DC 特效池（`vfx.ts`, 4,537 L + `instancedPools.ts`, 1,231 L）
+## 三、 AI 烘焙 PBR / 通道贴图管线（`render/assets.ts` + `scripts/bake-vfx-v2.py`）与程序化贴图
 
-Round 11 已将原 4 套多 DrawCall 爆发/残影特效全部重构进 **`src/xianxia/render/instancedPools.ts`**（**82 DC → 4 DC，直省 78 DrawCalls**），并把小怪冰笼替换为 `createFastMinionIceGeometry/Material`（8 面 `OctahedronGeometry(0.86,0)`，顶点数 **-90%**，`FrontSide` 无 `atan`/六边形 SDF）：
+1. **AI 烘焙 `vfx_pbr` 分包核心资产（全部位于 `public/assets/vfx/`，自动拆入 `subpackages/vfx_pbr/` 共 `1.68 MB`，零主包占用）**：
+   - **细密东方冰玉龙鳞 PBR 四件套**（`mat_dragon_{albedo,normal,roughness,emissive}`）：AI 手绘尖锐叠甲冰玉菱鳞（彻底废除旧版大圆鱼鳞与死白鱼肚）+ Scharr 法线与选择性冰芒自发光；
+   - **玄铁大马士革剑钢 PBR 四件套**（`mat_sword_{albedo,normal,roughness,emissive}`）：真实折叠大马士革钢 + 商周云雷鎏金暗丝 + 严格对齐八面汉剑 UV 的镜面烧刃与星篆血槽；
+   - **商周古青铜器 PBR 四件套**（`mat_bronze_*`）与 **青石广场底图**（`mat_floor_*`）；
+   - **4 颗 AI 烘焙 256² MatCap 球**（`matcap_{sword_steel,ancient_bronze,ice_jade,imperial_gold}.webp`，共 `18.2 KB`）：驱动无 IBL 移动端金属/冰玉高光；
+   - **手绘技能通道/翻页/笔触套件**：`vfx_ribbon_packed.webp`（狂草水墨飞白气浪）、`vfx_scorch_packed.webp`（崩石裂地古纹）、`vfx_lightning_arc.webp`（无缝高压锯齿天雷电弧）、`vfx_daoist_seal.webp`（八剑八卦阵印）、4 套 4×4 爆炸翻页图集（`vfx_flipbook_{fire,frost,thunder_void,venom_wood}.webp`）、`vfx_parry_wave_brush.webp`、`vfx_slash_arc_brush.webp`、`vfx_hit_particles_atlas.webp`（2×2 墨烟/四角星芒/符灰/冰晶）；
+   - **可选 `.glb` 高模热插槽**：`attachOptionalGlbOverride()` 支持 6 槽位（`sword_han / sword_grand / dragon_head / furnace_bronze / pantian_seal / armillary_sphere`）零代码无缝覆写。
+2. **程序化离屏 Canvas 贴图（`render/textures.ts`）**：全量迁移至 `platform.createOffscreenCanvas()` 兼容零 DOM 原生小游戏，涵盖高台青石板、八卦/道纹/剑印、流动噪声、星芒、霜冰裂纹与古青铜纹带。
 
-| 池化系统 | 容量 | 实机 DrawCall | 说明与最新状态 |
-| :--- | :---: | :---: | :--- |
-| `GlowBurstSystem` (`vfx.ts`) | `1500` 粒子 | **1 DC** | 全零 GC TypedArray；空闲跳过 GPU 上传 + `VfxBudgetDirector` `particleScale` 缩放 |
-| `SwordRibbonSystem` (`vfx.ts`) | `128` 丝带 × 11 点 | **1 DC** | 平均切线无缝轨；`L1+` 自动关闭 `isChild` 子剑丝带 |
-| `DynamicBeamPool` (`vfx.ts`) | `420` 光束段 | **1 DC** | 驱动雷链、天雷、冲刺轨迹、牵引束、冰面导电弧与万剑天雷网 |
-| `InstancedShockwavePool` (`vfx.ts`) | `16` 空心双环 | **1 DC** | 全零 GC 实例化震荡波 |
-| `InstancedSlashArcPool` (`instancedPools.ts`) | `28` 斩弧 | **1 DC** *(28→1)* | `renderOrder = 18`，支持 `spawn / spawnSlash / spawnCrossSlash` |
-| `InstancedFlipbookExplosionPool` (`instancedPools.ts`) | `26` 爆炸 | **1 DC** *(26→1)* | `renderOrder = 19`，4×4 翻页图集 + GPU 侧 Billboard |
-| `InstancedCastSealPool` (`instancedPools.ts`) | `12` 剑阵印 | **1 DC** *(12→1)* | `renderOrder = 14`，支持贴地法印与 `spawnVerticalHalo()` 背后竖立八卦光环 |
-| `DashGhostInstancedPool` (`instancedPools.ts`) | `16` 冲刺残影 | **1 DC** *(16→1)* | `renderOrder = 16`，彻底消灭冲刺运行期 `new/dispose` |
+---
 
-- **资源回收契约**：动态新建的 3D 特效组必须用 `disposeVfxObject(root)` 释放，该函数自动跳过标有 `userData.shared = true` 的共享单位几何体与缓存贴图。
-- **V2 重设计库与 P0 换血底座**：`src/xianxia/render/vfxRedesigned.ts` 独立封装首批重设计预览构建器；Round-2 / P0 将按 [[09_xianxia_culture_and_skill_vfx_codex]] 引入 **敦煌矿物三段色板 + 6+1 张离屏 Canvas 公共纹理 + `vfxGeometry.ts` 反原语合批工厂** 进行彻底美术换血（单技能严控 ≤ 6–8 DC，0 KB 静态包体增量）。
+## 四、 8 大零 GC 单 DC 特效池与雕塑模型库（`vfx.ts` + `instancedPools.ts` + `vfxSculptedModels.ts`）
+
+- **8 大单 DC 特效池**：`GlowBurstSystem`（1500 粒子，已接入 2×2 `hitParticlesAtlas` `aCell` 采样）、`SwordRibbonSystem`（128 狂草飞白丝带）、`DynamicBeamPool`（420 段手绘锯齿电弧）、`InstancedShockwavePool`（16 双环）、`InstancedSlashArcPool`（28 水墨斩弧）、`InstancedFlipbookExplosionPool`（26 4×4 翻页爆散）、`InstancedCastSealPool`（12 剑阵印）、`DashGhostInstancedPool`（16 书法破招剑波，已淘汰旧版 5 面圆锥）。
+- **高精雕塑模型库（`vfxSculptedModels.ts` · v0.19.0 重构）**：
+  - **东方苍龙（彻底告别胖头鱼）**：瘦削方吻鳄首（`rx: 0.16–0.44`，30° 咆哮张口含旋转龙珠）+ 独立霜玉/鎏金 4 叉鹿角、8 枚獠牙与龙鬃（`createDragonHornAndCrestGeometry`）+ 20:1 修长 44×14 蛇龙躯干（`16.8m`，`r: 0.26–0.43`）+ 4 只 3D 实心立体龙爪 + 1-DC 绕身水墨寒风气带；
+  - **全线仙剑升维**：`createFlyingSwordGeometry()`（2.42m 纤锐普攻剑）、`createHeroHanJianGeometry()`（2.58m 八面汉剑，绕身剑/万剑/剑域共用）与 `createMonumentalGrandSwordGeometry()`（7.4m 破空巨剑，全面清除球体/糖葫芦圆环，改雕八角棱面饕餮剑格与双层龙翼）；
+  - **残余裸几何清零**：剑域 8 根裸圆柱改为交叉狂草剑气光柱，冰潮与玄冰爆裸圆锥全部替换为非对称雕琢冰晶簇（`createCrystalClusterGeometry`）。
+- **资源回收与 WebGL2 安全红线**：所有动态特效统一走 `disposeVfxObject(root)` 回收（自动跳过 `userData.shared`）；所有 `transparent + DoubleSide` 材质必须加 `forceSinglePass: true`；GLSL `pow()` 底数必须 `max(0.0001, ...)`。

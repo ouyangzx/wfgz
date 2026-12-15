@@ -7,15 +7,23 @@
   "scripts": {
     "dev": "vite --host",
     "build": "tsc --noEmit && vite build",
-    "build:minigame": "npm run build && node scripts/build-minigame.mjs",
+    "build:minigame": "tsc --noEmit && vite build -c vite.minigame.config.ts && node scripts/build-minigame.mjs",
+    "build:minigame:web": "npm run build && node scripts/build-minigame.mjs --web-compat",
+    "sim:balance": "node scripts/run-sim-balance.mjs",
+    "sim:balance:v1": "node scripts/run-sim-balance.mjs --profile=v1_lite",
+    "cap:sync": "npm run build && npx cap sync android",
+    "cap:open:android": "npx cap open android",
     "preview": "vite preview --host"
   },
   "devDependencies": {
+    "@capacitor/cli": "^9.2.0",
     "@types/three": "^0.187.0",
     "typescript": "^5.8.3",
     "vite": "^6.2.0"
   },
   "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/core": "^9.2.0",
     "three": "^0.187.0"
   }
 }

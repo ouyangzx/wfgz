@@ -29,6 +29,8 @@
 6. **`FLAT_LINEAR_MOTION`（匀速机械运动）**：整段动画只有等速 `rotation += dt * k`，没有“先蓄后爆（Ease-In-Out / Anticipation→Snap→Decay）”的力度张力。
 7. **`SQUARE_OR_SOFT_BLOB_PARTICLES`（方块/糊团粒子）**：火花渲染出硬边白方块，或爆炸全靠模糊圆形光点缺乏尖锐 4/8 角十字星芒与定向碎屑。
 8. **`GENERIC_RECOLOR_CLONE`（换色复用同模）**：不同分支/合道/反应共用完全相同的几何结构只改 Hex 颜色，脱离玩法机制语义。
+9. **`ASSET_HALO_OR_BUDGET_BLOAT`（精灵白边/破图/资产超预算）**：2D 精灵/大妖立绘出现明显白边杂边、图集渗边错位、404 破图，或未经量化压缩塞入主包导致单张立绘 > 65 KB 或总精灵体积暴涨。
+10. **`UNBUDGETED_VFX_OR_DISPOSE_LEAK`（无稳帧降级/显存泄漏）**：新增高耗 3D 特效未设置同屏上限、未接入 `VfxBudgetDirector` L2/L3 跳过/缩放，或退出时未回收 Geometry/Material/Texture。
 
 ---
 

@@ -1,5 +1,7 @@
 import type { GeneratingCycleId } from './elementalField';
 
+import { platform } from '../../platform/minigame';
+
 export type DantianCircuitId =
   | 'sword_fire_cycle'
   | 'ice_thunder_cycle'
@@ -149,7 +151,7 @@ export function getDantianCircuitSpec(id: DantianCircuitId): DantianCircuitSpec 
 
 export function loadSelectedDantianCircuit(): DantianCircuitId {
   try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null;
+    const raw = platform.getStorage<string | null>(STORAGE_KEY, null);
     if (
       raw === 'sword_fire_cycle' ||
       raw === 'ice_thunder_cycle' ||
@@ -166,9 +168,7 @@ export function loadSelectedDantianCircuit(): DantianCircuitId {
 
 export function saveSelectedDantianCircuit(id: DantianCircuitId): void {
   try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(STORAGE_KEY, id);
-    }
+    platform.setStorage(STORAGE_KEY, id);
   } catch {
     // ignore storage errors
   }

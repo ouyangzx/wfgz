@@ -1,8 +1,10 @@
 import { analytics } from '../../platform/analytics';
-import { platform } from '../../platform/minigame';
+import { getLocalDateKey, platform } from '../../platform/minigame';
 import { ELEMENT_META } from '../content/elements';
+import { normalizeSpellToLv1Budget } from '../dao/daoBalance';
 import { beastStore } from '../meta/beasts';
 import { sectMeta } from './sectMeta';
+import { encodeSpellSeed } from './seedCodec';
 import {
   ElementType,
   SpellCarrier,
@@ -23,6 +25,89 @@ export const CODEX_STAR_UP_COSTS: readonly number[] = [3, 6, 10, 16];
 export const CODEX_HYBRIDIZE_STONE_COST = 100;
 export const PREACH_MERIT_STONES = 100;
 export const PREACH_MERIT_TALISMANS = 1;
+export const PREACH_DAILY_REWARD_CAP = 3;
+
+const VALID_ELEMENTS = new Set<string>(Object.keys(ELEMENT_META));
+const VALID_CARRIERS = new Set<SpellCarrier>([
+  'sword_fan',
+  'sword_rain',
+  'ice_dragon',
+  'sword_domain',
+  'black_hole',
+  'meteor_slam',
+  'frost_wave',
+  'chain_nova',
+  'flame_vortex',
+  'deploy_turret',
+]);
+const VALID_TRAJECTORIES = new Set<string>(Object.keys(TRAJECTORY_LABELS));
+const VALID_TRIGGERS = new Set<string>(Object.keys(TRIGGER_LABELS));
+const VALID_MODIFIERS = new Set<SpellModifier>([
+  'pierce',
+  'split',
+  'vortex',
+  'shatter',
+  'giant',
+  'rapid',
+]);
+
+function sanitizeInviterTag(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw
+    .trim()
+    .replace(/[^a-zA-Z0-9_\u4e00-\u9fa5-]/g, '')
+    .slice(0, 16);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function sanitizePersistedSpellSpec(raw: Partial<SpellSpec>): SpellSpec | null {
+  if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || typeof raw.name !== 'string') {
+    return null;
+  }
+  const primary: ElementType =
+    typeof raw.primary === 'string' && VALID_ELEMENTS.has(raw.primary)
+      ? (raw.primary as ElementType)
+      : 'metal';
+  const secondary: ElementType =
+    typeof raw.secondary === 'string' && VALID_ELEMENTS.has(raw.secondary)
+      ? (raw.secondary as ElementType)
+      : primary;
+  const carrier: SpellCarrier =
+    typeof raw.carrier === 'string' && VALID_CARRIERS.has(raw.carrier as SpellCarrier)
+      ? (raw.carrier as SpellCarrier)
+      : 'sword_fan';
+  const trajectory: SpellSpec['trajectory'] =
+    typeof raw.trajectory === 'string' && VALID_TRAJECTORIES.has(raw.trajectory)
+      ? (raw.trajectory as SpellSpec['trajectory'])
+      : 'straight';
+  const modifiers = Array.isArray(raw.modifiers)
+    ? raw.modifiers.filter((m): m is SpellModifier => typeof m === 'string' && VALID_MODIFIERS.has(m as SpellModifier))
+    : [];
+  const triggers = Array.isArray(raw.triggers)
+    ? raw.triggers.filter((t): t is SpellTrigger => typeof t === 'string' && VALID_TRIGGERS.has(t))
+    : [];
+  const finiteNum = (v: unknown, fb: number, min: number, max: number) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fb;
+
+  return {
+    ...(raw as SpellSpec),
+    id: raw.id.slice(0, 64),
+    name: raw.name.trim().slice(0, 24) || '无名秘法',
+    icon: typeof raw.icon === 'string' && raw.icon.length > 0 ? raw.icon.slice(0, 8) : ELEMENT_META[primary].icon,
+    primary,
+    secondary,
+    carrier,
+    trajectory,
+    modifiers,
+    triggers,
+    baseDamage: Math.round(finiteNum(raw.baseDamage, 38, 10, 9999)),
+    baseCooldown: Number(finiteNum(raw.baseCooldown, 2.2, 0.35, 30).toFixed(2)),
+    baseRadius: Number(finiteNum(raw.baseRadius, 4.2, 1.2, 24).toFixed(2)),
+    baseCount: Math.round(finiteNum(raw.baseCount, 3, 1, 24)),
+    pierce: Math.round(finiteNum(raw.pierce, 2, 0, 16)),
+    isCustom: true,
+  };
+}
 
 export interface PendingTrialSpell {
   spell: SpellSpec;
@@ -44,12 +129,14 @@ export interface PreachSuccessResult {
   stonesGained: number;
   talismansGained: number;
   totalTalismans: number;
+  rewardReason?: 'granted' | 'already_claimed' | 'self_code' | 'daily_cap';
 }
 
 export interface CodexSpellEntry extends SpellSpec {
   starLevel: number;
   serialCode: string;
   savedAt: number;
+  isTrialCopy?: boolean;
 }
 
 export interface CodexMetaBonuses {
@@ -88,6 +175,9 @@ interface CodexMetaPersist {
   nextSerialSeq: number;
   preachMeritCount: number;
   pendingTrialSpell: PendingTrialSpell | null;
+  claimedShareCodes: string[];
+  dailyPreachDateKey: string;
+  dailyPreachCount: number;
 }
 
 const HYBRID_PREFIX_BY_ELEMENT: Record<ElementType, readonly string[]> = {
@@ -164,7 +254,13 @@ export function getCodexStarUpCost(currentStarLevel: number): number | null {
   return CODEX_STAR_UP_COSTS[clamped - 1] ?? null;
 }
 
-export function getSpellSalvageFragments(spell: Pick<CodexSpellEntry, 'rank' | 'starLevel'>): number {
+export function getSpellSalvageFragments(
+  spell: Pick<CodexSpellEntry, 'rank' | 'starLevel' | 'isTrialCopy'>
+): number {
+  if (spell.isTrialCopy) {
+    // Free shared-scroll trial copies cannot be salvaged infinitely for star fragments
+    return Math.max(0, clampStarLevel(spell.starLevel) - 1) * 2;
+  }
   let base = 2;
   const rank = spell.rank ?? '';
   if (rank.includes('创世') || rank.includes('鸿蒙')) base = 6;
@@ -220,6 +316,9 @@ class SpellCodexStore {
         nextSerialSeq: 101,
         preachMeritCount: 0,
         pendingTrialSpell: null,
+        claimedShareCodes: [],
+        dailyPreachDateKey: getLocalDateKey(),
+        dailyPreachCount: 0,
       };
     }
     let pendingTrialSpell: PendingTrialSpell | null = null;
@@ -229,25 +328,35 @@ class SpellCodexStore {
       raw.pendingTrialSpell.spell &&
       typeof raw.pendingTrialSpell.spell.name === 'string'
     ) {
-      pendingTrialSpell = {
-        spell: { ...raw.pendingTrialSpell.spell },
-        inviter:
-          typeof raw.pendingTrialSpell.inviter === 'string' && raw.pendingTrialSpell.inviter.length > 0
-            ? raw.pendingTrialSpell.inviter
-            : undefined,
-        code:
-          typeof raw.pendingTrialSpell.code === 'string' && raw.pendingTrialSpell.code.length > 0
-            ? raw.pendingTrialSpell.code
-            : undefined,
-        addedAt: nonNegInt(raw.pendingTrialSpell.addedAt, Date.now()),
-      };
+      const safeSpell = sanitizePersistedSpellSpec(raw.pendingTrialSpell.spell);
+      if (safeSpell) {
+        pendingTrialSpell = {
+          spell: safeSpell,
+          inviter: sanitizeInviterTag(raw.pendingTrialSpell.inviter),
+          code:
+            typeof raw.pendingTrialSpell.code === 'string' && raw.pendingTrialSpell.code.length > 0
+              ? raw.pendingTrialSpell.code.slice(0, 24)
+              : undefined,
+          addedAt: nonNegInt(raw.pendingTrialSpell.addedAt, Date.now()),
+        };
+      }
     }
+    const todayKey = getLocalDateKey();
+    const savedDateKey =
+      typeof raw.dailyPreachDateKey === 'string' && raw.dailyPreachDateKey.length > 0
+        ? raw.dailyPreachDateKey
+        : todayKey;
     return {
       pinnedId: typeof raw.pinnedId === 'string' && raw.pinnedId.length > 0 ? raw.pinnedId : null,
       starFragments: nonNegInt(raw.starFragments, 0),
       nextSerialSeq: Math.max(101, nonNegInt(raw.nextSerialSeq, 101)),
       preachMeritCount: nonNegInt(raw.preachMeritCount, 0),
       pendingTrialSpell,
+      claimedShareCodes: Array.isArray(raw.claimedShareCodes)
+        ? raw.claimedShareCodes.filter((c): c is string => typeof c === 'string').slice(-128)
+        : [],
+      dailyPreachDateKey: savedDateKey,
+      dailyPreachCount: savedDateKey === todayKey ? nonNegInt(raw.dailyPreachCount, 0) : 0,
     };
   }
 
@@ -275,7 +384,8 @@ class SpellCodexStore {
     const normalized: CodexSpellEntry[] = [];
 
     for (const raw of saved.slice(0, MAX_CODEX_SPELLS)) {
-      if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || typeof raw.name !== 'string') {
+      const sanitized = sanitizePersistedSpellSpec(raw);
+      if (!sanitized) {
         mutated = true;
         continue;
       }
@@ -285,22 +395,28 @@ class SpellCodexStore {
           ? raw.serialCode
           : '';
       if (!serialCode) {
-        serialCode = this.allocateSerialCode(raw.name, usedCodes);
+        serialCode = this.allocateSerialCode(sanitized.name, usedCodes);
         mutated = true;
       } else {
         usedCodes.add(serialCode);
       }
       const savedAt = nonNegInt(raw.savedAt, Date.now());
-      if (raw.starLevel !== starLevel || raw.savedAt !== savedAt) {
-        mutated = true;
-      }
-      normalized.push({
-        ...(raw as SpellSpec),
+      const migrated = normalizeSpellToLv1Budget({
+        ...sanitized,
         isCustom: true,
         starLevel,
         serialCode,
         savedAt,
       });
+      if (
+        raw.starLevel !== starLevel ||
+        raw.savedAt !== savedAt ||
+        raw.budgetVersion !== migrated.budgetVersion ||
+        raw.baseDamage !== migrated.baseDamage
+      ) {
+        mutated = true;
+      }
+      normalized.push(migrated);
     }
 
     if (mutated) {
@@ -418,13 +534,17 @@ class SpellCodexStore {
       Math.max(existing?.starLevel ?? 1, clampStarLevel(maybeExtended.starLevel ?? 1))
     );
 
+    const balancedSpell = normalizeSpellToLv1Budget(spell);
     const entry: CodexSpellEntry = {
-      ...spell,
-      id: existing ? existing.id : spell.id,
+      ...balancedSpell,
+      id: existing ? existing.id : balancedSpell.id,
       isCustom: true,
       starLevel,
       serialCode,
       savedAt: Date.now(),
+      bestRunDamage: Math.max(existing?.bestRunDamage ?? 0, maybeExtended.bestRunDamage ?? 0) || undefined,
+      bestRunKills: Math.max(existing?.bestRunKills ?? 0, maybeExtended.bestRunKills ?? 0) || undefined,
+      isTrialCopy: Boolean(maybeExtended.isTrialCopy || existing?.isTrialCopy),
     };
 
     const wasPinned = Boolean(existing && this.meta.pinnedId === existing.id);
@@ -453,6 +573,19 @@ class SpellCodexStore {
 
     this.save();
     return { ...entry };
+  }
+
+  /** Inscribes a custom spell's highest single-run damage & kill record onto its Codex card. */
+  public recordBattleStats(spellId: string, runDamage: number, runKills: number): void {
+    const idx = this.spells.findIndex((s) => s.id === spellId);
+    if (idx < 0) return;
+    const cur = this.spells[idx];
+    const nextDmg = Math.max(cur.bestRunDamage ?? 0, Math.round(runDamage));
+    const nextKills = Math.max(cur.bestRunKills ?? 0, Math.round(runKills));
+    if (nextDmg !== (cur.bestRunDamage ?? 0) || nextKills !== (cur.bestRunKills ?? 0)) {
+      this.spells[idx] = { ...cur, bestRunDamage: nextDmg, bestRunKills: nextKills };
+      this.save();
+    }
   }
 
   /** Backward-compatible removeSpell(id) */
@@ -738,9 +871,10 @@ class SpellCodexStore {
   // ==================== 📥 玉简偷学试玩 & 传道功德 ====================
 
   public setPendingTrialSpell(spell: SpellSpec, inviter?: string, code?: string): PendingTrialSpell {
+    const safeSpell = sanitizePersistedSpellSpec(spell) ?? { ...spell, isCustom: true };
     const pending: PendingTrialSpell = {
-      spell: { ...spell, isCustom: true },
-      inviter: inviter && inviter.trim().length > 0 ? inviter.trim().slice(0, 24) : undefined,
+      spell: safeSpell,
+      inviter: sanitizeInviterTag(inviter),
       code: code && code.trim().length > 0 ? code.trim().slice(0, 24) : undefined,
       addedAt: Date.now(),
     };
@@ -776,8 +910,57 @@ class SpellCodexStore {
     return this.meta.preachMeritCount;
   }
 
-  public recordPreachSuccess(inviterId?: string): PreachSuccessResult {
+  public recordPreachSuccess(inviterId?: string, shareCode?: string): PreachSuccessResult {
+    const todayKey = getLocalDateKey();
+    if (this.meta.dailyPreachDateKey !== todayKey) {
+      this.meta.dailyPreachDateKey = todayKey;
+      this.meta.dailyPreachCount = 0;
+    }
+
+    const normCode = (shareCode ?? '').trim().toUpperCase();
+    const totalTalismansNow = beastStore.getSnapshot().talismans;
+
+    if (normCode) {
+      if (this.meta.claimedShareCodes.includes(normCode)) {
+        return {
+          meritCount: this.meta.preachMeritCount,
+          stonesGained: 0,
+          talismansGained: 0,
+          totalTalismans: totalTalismansNow,
+          rewardReason: 'already_claimed',
+        };
+      }
+      // Block self-code farming (importing a scroll encoded from player's own codex)
+      const isSelfOwned = this.spells.some((s) => encodeSpellSeed(s).toUpperCase() === normCode);
+      if (isSelfOwned) {
+        return {
+          meritCount: this.meta.preachMeritCount,
+          stonesGained: 0,
+          talismansGained: 0,
+          totalTalismans: totalTalismansNow,
+          rewardReason: 'self_code',
+        };
+      }
+    }
+
+    if (this.meta.dailyPreachCount >= PREACH_DAILY_REWARD_CAP) {
+      return {
+        meritCount: this.meta.preachMeritCount,
+        stonesGained: 0,
+        talismansGained: 0,
+        totalTalismans: totalTalismansNow,
+        rewardReason: 'daily_cap',
+      };
+    }
+
     this.meta.preachMeritCount += 1;
+    this.meta.dailyPreachCount += 1;
+    if (normCode) {
+      this.meta.claimedShareCodes.push(normCode);
+      if (this.meta.claimedShareCodes.length > 128) {
+        this.meta.claimedShareCodes.splice(0, this.meta.claimedShareCodes.length - 128);
+      }
+    }
     this.saveMeta();
     sectMeta.grantStones(PREACH_MERIT_STONES);
     const totalTalismans = beastStore.grantTalismans(PREACH_MERIT_TALISMANS);
@@ -792,6 +975,7 @@ class SpellCodexStore {
       stonesGained: PREACH_MERIT_STONES,
       talismansGained: PREACH_MERIT_TALISMANS,
       totalTalismans,
+      rewardReason: 'granted',
     };
   }
 
@@ -808,6 +992,9 @@ class SpellCodexStore {
       nextSerialSeq: 101,
       preachMeritCount: 0,
       pendingTrialSpell: null,
+      claimedShareCodes: [],
+      dailyPreachDateKey: getLocalDateKey(),
+      dailyPreachCount: 0,
     };
     this.save();
   }

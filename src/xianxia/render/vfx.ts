@@ -1,32 +1,42 @@
 import * as THREE from 'three';
 import {
-  createBaguaTexture,
-  createExplosionFlipbookTexture,
+  attachOptionalGlbOverride,
+  createSwordPbrMaterial,
+  getVfxPbrTexturePack,
+} from './assets';
+import { DUNHUANG_ELEMENT_PALETTE } from './palette';
+import {
   createFrostIceTexture,
   createGlowParticleTexture,
   createRuneCircleTexture,
   createSlashCrescentTexture,
-  createSwordSealTexture,
 } from './textures';
 import {
   createEnergyRibbonShaderMaterial,
   createFlameVortexShaderMaterial,
   createFlipbookMaterial,
   createFrostGroundShaderMaterial,
+  createGroundScorchGlyphShaderMaterial,
+  createInkSmokeUnderlayShaderMaterial,
   createInstancedShockwaveShaderMaterial,
+  createPainterlyErosionRibbonMaterial,
   createTidalWaveShaderMaterial,
   createWaterCrystalShaderMaterial,
 } from './shaders';
+import {
+  createCrystalClusterGeometry,
+  createGrandSwordQiWingsGeometry,
+  createHeroHanJianGeometry,
+  createMonumentalGrandSwordGeometry,
+  createStarburstQuadMesh,
+} from './vfxGeometry';
 
 // ==================== TEXTURE & SHARED GEOMETRY CACHES ====================
 
 let cachedGlowTex: THREE.CanvasTexture | null = null;
 let cachedSlashTex: THREE.CanvasTexture | null = null;
-let cachedFlipbookTex: THREE.CanvasTexture | null = null;
 let cachedFrostIceTex: THREE.CanvasTexture | null = null;
-const baguaTexCache = new Map<string, THREE.CanvasTexture>();
 const runeTexCache = new Map<string, THREE.CanvasTexture>();
-const swordSealTexCache = new Map<string, THREE.CanvasTexture>();
 
 let sharedUnitCyl: THREE.CylinderGeometry | null = null;
 let sharedUnitPlane: THREE.PlaneGeometry | null = null;
@@ -48,34 +58,17 @@ function getSlashTex(): THREE.CanvasTexture {
   return cachedSlashTex;
 }
 
-function getExplosionFlipbookTex(): THREE.CanvasTexture {
-  if (!cachedFlipbookTex) cachedFlipbookTex = createExplosionFlipbookTexture();
-  return cachedFlipbookTex;
-}
-
 export function getCachedFrostIceTexture(): THREE.CanvasTexture {
   if (!cachedFrostIceTex) cachedFrostIceTex = createFrostIceTexture();
   return cachedFrostIceTex;
 }
 
-export function getCachedSwordSealTexture(colorCss = '#ffd566'): THREE.CanvasTexture {
-  const key = colorCss.toLowerCase();
-  let tex = swordSealTexCache.get(key);
-  if (!tex) {
-    tex = createSwordSealTexture(colorCss);
-    swordSealTexCache.set(key, tex);
-  }
-  return tex;
+export function getCachedSwordSealTexture(_colorCss = '#ffd566'): THREE.Texture {
+  return getVfxPbrTexturePack().daoistSeal;
 }
 
-export function getCachedBaguaTexture(primaryCss = '#fde047'): THREE.CanvasTexture {
-  const key = primaryCss.toLowerCase();
-  let tex = baguaTexCache.get(key);
-  if (!tex) {
-    tex = createBaguaTexture(primaryCss);
-    baguaTexCache.set(key, tex);
-  }
-  return tex;
+export function getCachedBaguaTexture(_primaryCss = '#fde047'): THREE.Texture {
+  return getVfxPbrTexturePack().daoistSeal;
 }
 
 export function getCachedRuneCircleTexture(colorCss = '#38bdf8'): THREE.CanvasTexture {
@@ -222,6 +215,10 @@ function mergeVfxParts(parts: MergeGeoPart[], withVertexColors = false): THREE.B
  */
 export function disposeVfxObject(root: THREE.Object3D): void {
   root.traverse((obj) => {
+    if (obj instanceof THREE.InstancedMesh) {
+      // PERF-03: Release instanceMatrix / instanceColor GPU VBOs on three@0.187+
+      obj.dispose();
+    }
     if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.Points) {
       const geo = obj.geometry;
       if (geo && !geo.userData?.shared) {
@@ -307,37 +304,19 @@ function mergeColoredGeometries(parts: ColoredGeoPart[]): THREE.BufferGeometry {
 // ==================== 1. SCULPTED 3D FLYING SWORD GEOMETRY ====================
 
 /**
- * Faceted low-poly Chinese Immortal Flying Sword (仙剑) aligned along +X:
- * diamond leaf blade with central ridge, swept winged crossguard, grip, and pommel crystal.
- * Includes baked vertex color shading so InstancedMesh instanceColor pops with crisp bevels.
+ * Faceted Sculpted Chinese Immortal Flying Sword (八面青云古仙剑) aligned along +X:
+ *  - Slender 6-section eight-faceted Jian blade with recessed dark-meteoric fuller (血槽)
+ *    and razor-bright beveled cutting edges (80/15/5 Dunhuang metal contrast!)
+ *  - Sculpted swept cloud-wing crossguard (展翼云纹吞口剑格, ZERO BoxGeometry/ConeGeometry!)
+ *    with central glowing spirit-jade orb inlay
+ *  - Wrapped dark-wood grip, gilded lotus pommel, and flowing cinnabar sword tassel (朱砂剑穗)
+ *  - Merged into ONE 1-DC BufferGeometry with baked vertex colors (100% InstancedMesh compatible!)
  */
 export function createFlyingSwordGeometry(): THREE.BufferGeometry {
   if (sharedFlyingSwordGeo) return sharedFlyingSwordGeo;
 
-  // Custom diamond-section Chinese Jian leaf-blade pointing along +X
-  const baseX = -0.26;
-  const midX = 0.56;
-  const tipX = 1.24;
-
-  const baseW = 0.16;
-  const baseH = 0.085;
-  const midW = 0.23;
-  const midH = 0.105;
-
-  const vBaseTop: [number, number, number] = [baseX, baseH, 0];
-  const vBaseBot: [number, number, number] = [baseX, -baseH, 0];
-  const vBaseL: [number, number, number] = [baseX, 0, baseW];
-  const vBaseR: [number, number, number] = [baseX, 0, -baseW];
-
-  const vMidTop: [number, number, number] = [midX, midH, 0];
-  const vMidBot: [number, number, number] = [midX, -midH, 0];
-  const vMidL: [number, number, number] = [midX, 0, midW];
-  const vMidR: [number, number, number] = [midX, 0, -midW];
-
-  const vTip: [number, number, number] = [tipX, 0, 0];
-
-  const bladePositions: number[] = [];
-  const bladeColors: number[] = [];
+  const bladePos: number[] = [];
+  const bladeCol: number[] = [];
 
   const pushTri = (
     a: [number, number, number],
@@ -347,72 +326,175 @@ export function createFlyingSwordGeometry(): THREE.BufferGeometry {
     cb: [number, number, number],
     cc: [number, number, number]
   ) => {
-    bladePositions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-    bladeColors.push(ca[0], ca[1], ca[2], cb[0], cb[1], cb[2], cc[0], cc[1], cc[2]);
+    bladePos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    bladeCol.push(ca[0], ca[1], ca[2], cb[0], cb[1], cb[2], cc[0], cc[1], cc[2]);
   };
 
-  const cRidge: [number, number, number] = [1.0, 1.0, 1.0];
-  const cEdgeL: [number, number, number] = [0.78, 0.86, 0.96];
-  const cEdgeR: [number, number, number] = [0.95, 0.97, 1.0];
-  const cBot: [number, number, number] = [0.6, 0.68, 0.78];
+  // Dunhuang meteoric-iron & razor frost-edge vertex color palette (multiplies cleanly with instanceColor!)
+  const cFuller: [number, number, number] = [0.16, 0.22, 0.34]; // Deep recessed cold Xuan-Tie fuller
+  const cRidge: [number, number, number] = [0.80, 0.86, 0.94]; // Crisp bevel shoulder
+  const cEdgeTop: [number, number, number] = [1.0, 1.0, 1.0]; // Razor mirror cutting edge
+  const cEdgeBot: [number, number, number] = [0.78, 0.86, 0.95];
+  const cUnder: [number, number, number] = [0.28, 0.36, 0.48];
 
-  // Top-left bevel (base -> mid)
-  pushTri(vBaseTop, vBaseL, vMidL, cRidge, cEdgeL, cEdgeL);
-  pushTri(vBaseTop, vMidL, vMidTop, cRidge, cEdgeL, cRidge);
-  // Top-right bevel (base -> mid)
-  pushTri(vBaseTop, vMidR, vBaseR, cRidge, cEdgeR, cEdgeR);
-  pushTri(vBaseTop, vMidTop, vMidR, cRidge, cRidge, cEdgeR);
-  // Bottom-left bevel
-  pushTri(vBaseBot, vMidL, vBaseL, cBot, cEdgeL, cEdgeL);
-  pushTri(vBaseBot, vMidBot, vMidL, cBot, cBot, cEdgeL);
-  // Bottom-right bevel
-  pushTri(vBaseBot, vBaseR, vMidR, cBot, cEdgeR, cEdgeR);
-  pushTri(vBaseBot, vMidR, vMidBot, cBot, cEdgeR, cBot);
-  // Tapered razor tip pyramid (4 faces)
-  pushTri(vMidTop, vMidL, vTip, cRidge, cEdgeL, cRidge);
-  pushTri(vMidTop, vTip, vMidR, cRidge, cRidge, cEdgeR);
-  pushTri(vMidBot, vTip, vMidL, cBot, cRidge, cEdgeL);
-  pushTri(vMidBot, vMidR, vTip, cBot, cEdgeR, cRidge);
-  // Cap at guard base
-  pushTri(vBaseTop, vBaseR, vBaseL, cBot, cBot, cBot);
-  pushTri(vBaseBot, vBaseL, vBaseR, cBot, cBot, cBot);
+  // Elongated, slender Xianxia immortal Jian silhouette (x: -0.32 -> +2.42, razor graceful aspect ratio!)
+  interface BladeSection {
+    x: number;
+    edgeW: number;
+    ridgeW: number;
+    ridgeH: number;
+    fullerH: number;
+  }
+  const sections: BladeSection[] = [
+    { x: -0.32, edgeW: 0.136, ridgeW: 0.056, ridgeH: 0.058, fullerH: 0.036 }, // Collar socket
+    { x: 0.12, edgeW: 0.114, ridgeW: 0.046, ridgeH: 0.052, fullerH: 0.030 }, // Slender waist (束腰)
+    { x: 1.08, edgeW: 0.138, ridgeW: 0.052, ridgeH: 0.054, fullerH: 0.034 }, // Classic Han-Jian leaf swell
+    { x: 1.78, edgeW: 0.088, ridgeW: 0.030, ridgeH: 0.038, fullerH: 0.038 }, // Taper ridge merges
+  ];
+  const tipPt: [number, number, number] = [2.42, 0, 0];
+
+  const getRing = (s: BladeSection): { pts: [number, number, number][]; cols: [number, number, number][] } => ({
+    pts: [
+      [s.x, s.fullerH, 0], // 0: top fuller center
+      [s.x, s.ridgeH, s.ridgeW], // 1: top-L ridge
+      [s.x, 0, s.edgeW], // 2: sharp L edge
+      [s.x, -s.ridgeH * 0.88, s.ridgeW], // 3: bot-L ridge
+      [s.x, -s.fullerH * 0.85, 0], // 4: bot fuller center
+      [s.x, -s.ridgeH * 0.88, -s.ridgeW], // 5: bot-R ridge
+      [s.x, 0, -s.edgeW], // 6: sharp R edge
+      [s.x, s.ridgeH, -s.ridgeW], // 7: top-R ridge
+    ],
+    cols: [cFuller, cRidge, cEdgeTop, cUnder, cFuller, cUnder, cEdgeBot, cRidge],
+  });
+
+  const rings = sections.map(getRing);
+  for (let r = 0; r < rings.length - 1; r++) {
+    const a = rings[r];
+    const b = rings[r + 1];
+    for (let k = 0; k < 8; k++) {
+      const kn = (k + 1) % 8;
+      pushTri(a.pts[k], a.pts[kn], b.pts[kn], a.cols[k], a.cols[kn], b.cols[kn]);
+      pushTri(a.pts[k], b.pts[kn], b.pts[k], a.cols[k], b.cols[kn], b.cols[k]);
+    }
+  }
+  // Razor 8-face pyramid tip
+  const last = rings[rings.length - 1];
+  for (let k = 0; k < 8; k++) {
+    const kn = (k + 1) % 8;
+    pushTri(last.pts[k], last.pts[kn], tipPt, last.cols[k], last.cols[kn], cEdgeTop);
+  }
 
   const bladeGeo = new THREE.BufferGeometry();
-  bladeGeo.setAttribute('position', new THREE.Float32BufferAttribute(bladePositions, 3));
-  bladeGeo.setAttribute('color', new THREE.Float32BufferAttribute(bladeColors, 3));
+  bladeGeo.setAttribute('position', new THREE.Float32BufferAttribute(bladePos, 3));
+  bladeGeo.setAttribute('color', new THREE.Float32BufferAttribute(bladeCol, 3));
 
-  // Center crossguard diamond block
-  const guardCore = new THREE.BoxGeometry(0.18, 0.2, 0.36);
-  guardCore.translate(-0.3, 0, 0);
+  // Sculpted Swept Cloud-Wing Crossguard (展翼吞口剑格 — custom extruded faceted wings, zero Box/Cone!)
+  const guardPos: number[] = [];
+  const guardCol: number[] = [];
+  const pushGuardTri = (
+    a: [number, number, number],
+    b: [number, number, number],
+    c: [number, number, number],
+    col: [number, number, number]
+  ) => {
+    guardPos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    guardCol.push(col[0], col[1], col[2], col[0], col[1], col[2], col[0], col[1], col[2]);
+  };
+  const cBronzeDark: [number, number, number] = [0.46, 0.34, 0.16];
+  const cGoldBright: [number, number, number] = [1.0, 0.86, 0.44];
+  const cGoldHot: [number, number, number] = [1.0, 0.96, 0.78];
 
-  // Swept-forward winged Xianxia crossguard tips
-  const wingL = new THREE.ConeGeometry(0.11, 0.42, 4);
-  wingL.rotateX(Math.PI / 2);
-  wingL.rotateY(0.32);
-  wingL.translate(-0.26, 0, 0.34);
+  for (const side of [-1, 1]) {
+    // Swept cloud-scroll wing hugging blade root then flaring forward & upward like an immortal crane wing
+    const w0Top: [number, number, number] = [-0.42, 0.11, 0];
+    const w0Bot: [number, number, number] = [-0.42, -0.1, 0];
+    const wCollar: [number, number, number] = [-0.14, 0.08, side * 0.17];
+    const wCollarB: [number, number, number] = [-0.14, -0.075, side * 0.17];
+    const wMidTop: [number, number, number] = [-0.34, 0.095, side * 0.34];
+    const wMidBot: [number, number, number] = [-0.34, -0.08, side * 0.34];
+    const wTip: [number, number, number] = [-0.08, 0.035, side * 0.56]; // Forward-swept crane wing tip
+    const wBackSpur: [number, number, number] = [-0.52, 0.02, side * 0.28]; // Back-swept cloud scroll spur
 
-  const wingR = new THREE.ConeGeometry(0.11, 0.42, 4);
-  wingR.rotateX(-Math.PI / 2);
-  wingR.rotateY(-0.32);
-  wingR.translate(-0.26, 0, -0.34);
+    const order = (p1: [number, number, number], p2: [number, number, number], p3: [number, number, number], col: [number, number, number]) => {
+      if (side > 0) pushGuardTri(p1, p3, p2, col);
+      else pushGuardTri(p1, p2, p3, col);
+    };
+    order(w0Top, wCollar, wMidTop, cGoldBright);
+    order(wCollar, wTip, wMidTop, cGoldHot);
+    order(w0Top, wMidTop, wBackSpur, cBronzeDark);
+    order(w0Bot, wMidBot, wCollarB, cBronzeDark);
+    order(wCollarB, wMidBot, wTip, cBronzeDark);
+    order(w0Bot, wBackSpur, wMidBot, cBronzeDark);
+    // Wing outer edges
+    order(wCollar, wCollarB, wTip, cGoldHot);
+    order(wMidTop, wTip, wMidBot, cGoldBright);
+    order(wBackSpur, wMidTop, wMidBot, cBronzeDark);
+  }
+  const guardGeo = new THREE.BufferGeometry();
+  guardGeo.setAttribute('position', new THREE.Float32BufferAttribute(guardPos, 3));
+  guardGeo.setAttribute('color', new THREE.Float32BufferAttribute(guardCol, 3));
 
-  // Faceted hilt grip
-  const grip = new THREE.CylinderGeometry(0.068, 0.082, 0.46, 6);
+  // Spirit-Jade Heart Gem inset at guard center
+  const guardGem = new THREE.OctahedronGeometry(0.115, 0);
+  guardGem.scale(1.1, 1.05, 0.82);
+  guardGem.translate(-0.28, 0.02, 0);
+
+  // Tapered dark-wood wrapped hilt (玄木缠柄)
+  const grip = new THREE.CylinderGeometry(0.052, 0.064, 0.52, 6);
   grip.rotateZ(Math.PI / 2);
-  grip.translate(-0.59, 0, 0);
+  grip.translate(-0.68, 0, 0);
 
-  // Pommel spirit crystal
-  const pommel = new THREE.OctahedronGeometry(0.145, 0);
-  pommel.scale(1.15, 0.85, 0.85);
-  pommel.translate(-0.88, 0, 0);
+  // Gilded Cloud Pommel (鎏金云纹剑首)
+  const pommel = new THREE.OctahedronGeometry(0.125, 0);
+  pommel.scale(1.25, 0.78, 0.92);
+  pommel.translate(-0.98, 0, 0);
+
+  // Flowing Cinnabar Sword Tassel Ribbon (朱砂飘逸剑穗 — unmistakable Chinese Xianxia signature!)
+  const tasselPos: number[] = [];
+  const tasselCol: number[] = [];
+  const cTasselRoot: [number, number, number] = [0.95, 0.24, 0.14];
+  const cTasselTip: [number, number, number] = [1.0, 0.72, 0.28];
+  const tSegs = 4;
+  for (let i = 0; i < tSegs; i++) {
+    const f0 = i / tSegs;
+    const f1 = (i + 1) / tSegs;
+    const x0 = -1.04 - f0 * 0.62;
+    const x1 = -1.04 - f1 * 0.62;
+    const y0 = Math.sin(f0 * Math.PI * 1.4) * 0.06;
+    const y1 = Math.sin(f1 * Math.PI * 1.4) * 0.06;
+    const w0 = 0.055 * (1 - f0 * 0.65);
+    const w1 = 0.055 * (1 - f1 * 0.65);
+    const c0: [number, number, number] = [
+      cTasselRoot[0] + (cTasselTip[0] - cTasselRoot[0]) * f0,
+      cTasselRoot[1] + (cTasselTip[1] - cTasselRoot[1]) * f0,
+      cTasselRoot[2] + (cTasselTip[2] - cTasselRoot[2]) * f0,
+    ];
+    const c1: [number, number, number] = [
+      cTasselRoot[0] + (cTasselTip[0] - cTasselRoot[0]) * f1,
+      cTasselRoot[1] + (cTasselTip[1] - cTasselRoot[1]) * f1,
+      cTasselRoot[2] + (cTasselTip[2] - cTasselRoot[2]) * f1,
+    ];
+    // Crossed double-sided vertical & horizontal tassel ribbons so it reads sharply under FrontSide InstancedMesh!
+    tasselPos.push(x0, y0, -w0, x1, y1, -w1, x1, y1, w1, x0, y0, -w0, x1, y1, w1, x0, y0, w0);
+    tasselCol.push(...c0, ...c1, ...c1, ...c0, ...c1, ...c0);
+    tasselPos.push(x0, y0, -w0, x1, y1, w1, x1, y1, -w1, x0, y0, -w0, x0, y0, w0, x1, y1, w1);
+    tasselCol.push(...c0, ...c1, ...c1, ...c0, ...c0, ...c1);
+    tasselPos.push(x0, y0 - w0, 0, x1, y1 - w1, 0, x1, y1 + w1, 0, x0, y0 - w0, 0, x1, y1 + w1, 0, x0, y0 + w0, 0);
+    tasselCol.push(...c0, ...c1, ...c1, ...c0, ...c1, ...c0);
+    tasselPos.push(x0, y0 - w0, 0, x1, y1 + w1, 0, x1, y1 - w1, 0, x0, y0 - w0, 0, x0, y0 + w0, 0, x1, y1 + w1, 0);
+    tasselCol.push(...c0, ...c1, ...c1, ...c0, ...c0, ...c1);
+  }
+  const tasselGeo = new THREE.BufferGeometry();
+  tasselGeo.setAttribute('position', new THREE.Float32BufferAttribute(tasselPos, 3));
+  tasselGeo.setAttribute('color', new THREE.Float32BufferAttribute(tasselCol, 3));
 
   sharedFlyingSwordGeo = mergeColoredGeometries([
     { geo: bladeGeo, color: [1.0, 1.0, 1.0] },
-    { geo: guardCore, color: [1.0, 0.88, 0.48] },
-    { geo: wingL, color: [1.0, 0.92, 0.56] },
-    { geo: wingR, color: [1.0, 0.92, 0.56] },
-    { geo: grip, color: [0.36, 0.4, 0.5] },
-    { geo: pommel, color: [1.0, 0.96, 0.72] },
+    { geo: guardGeo, color: [1.0, 1.0, 1.0] },
+    { geo: guardGem, color: [0.95, 0.98, 1.0] },
+    { geo: grip, color: [0.22, 0.2, 0.26] },
+    { geo: pommel, color: [0.96, 0.8, 0.42] },
+    { geo: tasselGeo, color: [1.0, 1.0, 1.0] },
   ]);
   sharedFlyingSwordGeo.userData.shared = true;
   return sharedFlyingSwordGeo;
@@ -551,6 +633,7 @@ export class GlowBurstSystem {
   private readonly colors = new Float32Array(MAX_GLOW_PARTICLES * 3);
   private readonly sizes = new Float32Array(MAX_GLOW_PARTICLES);
   private readonly alphas = new Float32Array(MAX_GLOW_PARTICLES);
+  private readonly cells = new Float32Array(MAX_GLOW_PARTICLES);
 
   private readonly vx = new Float32Array(MAX_GLOW_PARTICLES);
   private readonly vy = new Float32Array(MAX_GLOW_PARTICLES);
@@ -584,30 +667,37 @@ export class GlowBurstSystem {
     sizeAttr.setUsage(THREE.DynamicDrawUsage);
     const alphaAttr = new THREE.BufferAttribute(this.alphas, 1);
     alphaAttr.setUsage(THREE.DynamicDrawUsage);
+    const cellAttr = new THREE.BufferAttribute(this.cells, 1);
+    cellAttr.setUsage(THREE.DynamicDrawUsage);
 
     this.geometry.setAttribute('position', posAttr);
     this.geometry.setAttribute('aColor', colAttr);
     this.geometry.setAttribute('aSize', sizeAttr);
     this.geometry.setAttribute('aAlpha', alphaAttr);
+    this.geometry.setAttribute('aCell', cellAttr);
 
+    const hitAtlas = getVfxPbrTexturePack().hitParticlesAtlas;
     this.material = new THREE.ShaderMaterial({
       uniforms: {
-        uMap: { value: getGlowTex() },
+        uMap: { value: hitAtlas },
         uPixelRatio: { value: pixelRatio },
       },
       vertexShader: `
         attribute float aSize;
         attribute vec3 aColor;
         attribute float aAlpha;
+        attribute float aCell;
         uniform float uPixelRatio;
         varying vec3 vColor;
         varying float vAlpha;
+        varying float vCell;
         void main() {
           vColor = aColor;
           vAlpha = aAlpha;
+          vCell = aCell;
           vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-          float ps = aSize * uPixelRatio * (240.0 / max(1.0, -mvPosition.z));
-          gl_PointSize = clamp(ps, 0.0, 40.0);
+          float ps = aSize * uPixelRatio * (275.0 / max(1.0, -mvPosition.z));
+          gl_PointSize = clamp(ps, 0.0, 48.0);
           gl_Position = projectionMatrix * mvPosition;
         }
       `,
@@ -615,13 +705,18 @@ export class GlowBurstSystem {
         uniform sampler2D uMap;
         varying vec3 vColor;
         varying float vAlpha;
+        varying float vCell;
         void main() {
           if (vAlpha <= 0.005) discard;
-          vec4 tex = texture2D(uMap, gl_PointCoord);
-          float soft = pow(tex.a, 1.25);
-          float alpha = soft * vAlpha * 0.44;
-          if (alpha <= 0.008) discard;
-          gl_FragColor = vec4(vColor * tex.rgb, alpha);
+          // 2x2 Hit Particle Atlas: 0=ink smoke (TL), 1=4pt starburst (TR), 2=talisman ember (BL), 3=frost crystal (BR)
+          float col = mod(floor(vCell + 0.5), 2.0);
+          float row = floor((vCell + 0.5) * 0.5);
+          vec2 cellUv = vec2(col * 0.5 + 0.015 + gl_PointCoord.x * 0.47, (1.0 - row) * 0.5 - 0.015 - gl_PointCoord.y * 0.47);
+          vec4 tex = texture2D(uMap, cellUv);
+          float alpha = tex.a * vAlpha * 0.72;
+          if (alpha <= 0.01) discard;
+          vec3 tint = mix(vec3(1.0), vColor, 0.62);
+          gl_FragColor = vec4(tex.rgb * tint * 1.25, alpha);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }
@@ -660,7 +755,8 @@ export class GlowBurstSystem {
     endSz: number,
     dur: number,
     grav: number,
-    dragVal: number
+    dragVal: number,
+    cellIdx = 1
   ): void {
     const idx = this.allocSlot();
     if (this.life[idx] >= this.maxLife[idx]) {
@@ -684,6 +780,7 @@ export class GlowBurstSystem {
     this.endSize[idx] = endSz;
     this.sizes[idx] = startSz;
     this.alphas[idx] = 1.0;
+    this.cells[idx] = cellIdx;
   }
 
   public emitBurst(
@@ -729,7 +826,8 @@ export class GlowBurstSystem {
         sz * 0.12,
         lMin + Math.random() * (lMax - lMin),
         grav,
-        dragVal
+        dragVal,
+        cr > 0.7 && cb < 0.45 ? (i % 3 === 0 ? 2 : 1) : cb > 0.72 && cr < 0.55 ? (i % 3 === 0 ? 3 : 1) : i % 4 === 0 ? 0 : 1
       );
     }
   }
@@ -803,7 +901,8 @@ export class GlowBurstSystem {
         0.12,
         0.48 + Math.random() * 0.42,
         -1.2,
-        1.2
+        1.2,
+        i % 2 === 0 ? 0 : 1
       );
     }
   }
@@ -832,7 +931,8 @@ export class GlowBurstSystem {
         sz * 1.08,
         0.28 + Math.random() * 0.24,
         -0.3,
-        2.4
+        2.4,
+        i % 3 === 0 ? 0 : 3
       );
     }
   }
@@ -949,6 +1049,7 @@ export class GlowBurstSystem {
     (this.geometry.getAttribute('aColor') as THREE.BufferAttribute).needsUpdate = true;
     (this.geometry.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
     (this.geometry.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
+    (this.geometry.getAttribute('aCell') as THREE.BufferAttribute).needsUpdate = true;
   }
 
   public clear(): void {
@@ -961,6 +1062,7 @@ export class GlowBurstSystem {
     (this.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
     (this.geometry.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
     (this.geometry.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
+    (this.geometry.getAttribute('aCell') as THREE.BufferAttribute).needsUpdate = true;
   }
 
   public dispose(): void {
@@ -1001,6 +1103,7 @@ export class SlashArcSystem {
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         side: THREE.DoubleSide,
+        forceSinglePass: true,
       });
       const mesh = new THREE.Mesh(plane, mat);
       mesh.visible = false;
@@ -1261,6 +1364,7 @@ export function buildVolumetricLightningBolt(
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
   });
   const nodeMat = new THREE.MeshBasicMaterial({
     color: colorHex,
@@ -1340,6 +1444,7 @@ export function buildSkyLightningBolt(x: number, z: number, colorHex = 0xe879f9)
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     })
   );
   flash.rotation.x = -Math.PI / 2;
@@ -1395,6 +1500,7 @@ export function buildTowerLaserFence(
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
   });
   const curtainMat = new THREE.MeshBasicMaterial({
     color: colorHex,
@@ -1411,6 +1517,7 @@ export function buildTowerLaserFence(
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
   });
 
   const cyl = getUnitCyl();
@@ -1472,12 +1579,18 @@ export interface SwordDomainUserData {
   outerRunePlane: THREE.Mesh;
   swordsMesh: THREE.Mesh;
   beamsMesh: THREE.Mesh;
+  inkUnderlayMat: THREE.ShaderMaterial;
+  pillarMat: THREE.ShaderMaterial;
+  swordPbrMat: THREE.MeshStandardMaterial;
   fadeMats: THREE.MeshBasicMaterial[];
 }
 
 /**
- * Batched rotating glowing Bagua magic circle decal + counter-rotating rune halo
- * + 8 sculpted vertical golden spirit blades with rising luminous sword beams (6 DrawCalls total!).
+ * UPGRADED 3D BAGUA SWORD DOMAIN (anti-primitive 5 DrawCalls!):
+ *  1. Dark ink-gold seal grounding underlay (NormalBlending — zero additive washout!)
+ *  2. Crisp rotating Bagua Taiji + counter-rotating Daoist sword-rune halo
+ *  3. 8 High-Density Sculpted PBR Damascus Han-Jian Swords (`createHeroHanJianGeometry` + `createSwordPbrMaterial`)
+ *  4. 1-DC Crossed Painterly Calligraphy Sword-Qi Pillars (`vfx_ribbon_packed.webp`, ZERO naked CylinderGeometry!)
  */
 export function buildSwordDomainMesh(radius: number, primaryHex = 0xfde047): THREE.Group {
   const group = new THREE.Group();
@@ -1485,31 +1598,26 @@ export function buildSwordDomainMesh(radius: number, primaryHex = 0xfde047): THR
   const plane = getUnitPlane();
   const fadeMats: THREE.MeshBasicMaterial[] = [];
 
-  // 1. Subtle golden ground energy wash
-  const baseMat = new THREE.MeshBasicMaterial({
-    color: primaryHex,
-    transparent: true,
-    opacity: 0.07,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
-  const baseDisc = new THREE.Mesh(getUnitCircle(), baseMat);
-  baseDisc.rotation.x = -Math.PI / 2;
-  baseDisc.position.y = 0.06;
-  baseDisc.scale.setScalar(radius * 0.96);
-  group.add(baseDisc);
-  fadeMats.push(baseMat);
+  // 1. Dark ink-slate seal grounding underlay (NormalBlending)
+  const inkUnderlayMat = createInkSmokeUnderlayShaderMaterial(0x0b1620, primaryHex, 'radial');
+  inkUnderlayMat.uniforms.uOpacity.value = 0.56;
+  const inkUnderlay = new THREE.Mesh(plane, inkUnderlayMat);
+  inkUnderlay.rotation.x = -Math.PI / 2;
+  inkUnderlay.position.y = 0.055;
+  inkUnderlay.scale.set(radius * 2.28, radius * 2.28, 1);
+  inkUnderlay.renderOrder = 8;
+  group.add(inkUnderlay);
 
   // 2. Crisp rotating Bagua Taiji + 8 Trigrams floor decal
   const baguaMat = new THREE.MeshBasicMaterial({
     map: getCachedBaguaTexture(colorCss),
-    color: 0xffffff,
+    color: primaryHex,
     transparent: true,
-    opacity: 0.58,
+    opacity: 0.62,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
   });
   const baguaPlane = new THREE.Mesh(plane, baguaMat);
   baguaPlane.rotation.x = -Math.PI / 2;
@@ -1523,46 +1631,51 @@ export function buildSwordDomainMesh(radius: number, primaryHex = 0xfde047): THR
     map: getCachedRuneCircleTexture(colorCss),
     color: 0xffffff,
     transparent: true,
-    opacity: 0.44,
+    opacity: 0.48,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
   });
   const outerRunePlane = new THREE.Mesh(plane, outerRuneMat);
   outerRunePlane.rotation.x = -Math.PI / 2;
   outerRunePlane.position.y = 0.12;
-  outerRunePlane.scale.set(radius * 2.24, radius * 2.24, 1);
+  outerRunePlane.scale.set(radius * 2.26, radius * 2.26, 1);
   group.add(outerRunePlane);
   fadeMats.push(outerRuneMat);
 
-  // 4. Batched 8 sculpted golden spirit swords + batched vertical aura/core beams (24 -> 3 DrawCalls!)
-  const swordGeo = createFlyingSwordGeometry();
-  const swordMat = new THREE.MeshBasicMaterial({
-    color: 0xffe57f,
-    transparent: true,
-    opacity: 0.96,
+  // 4. Batched 8 High-Density Sculpted Damascus Han-Jian Swords (1 DC PBR!)
+  const swordGeo = createHeroHanJianGeometry();
+  const swordPbrMat = createSwordPbrMaterial({
+    tintHex: 0xffffff,
+    emissiveHex: primaryHex,
+    emissiveIntensity: 1.15,
+    repeatX: 1,
+    repeatY: 1.35,
   });
-  const beamAuraMat = new THREE.MeshBasicMaterial({
-    color: primaryHex,
-    transparent: true,
-    opacity: 0.24,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
-  const beamCoreMat = new THREE.MeshBasicMaterial({
-    color: 0xffffff,
-    transparent: true,
-    opacity: 0.52,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  fadeMats.push(swordMat, beamAuraMat, beamCoreMat);
 
-  const cyl = getUnitCyl();
+  // 5. Batched 8 Crossed Calligraphy Brush Sword-Qi Pillars (1 DC, ZERO naked CylinderGeometry!)
+  const pillarMat = createPainterlyErosionRibbonMaterial(
+    {
+      darkHex: 0x0c141d,
+      mineralHex: primaryHex,
+      hotHex: 0xfff8dc,
+      accentHex: primaryHex,
+    },
+    {
+      additive: true,
+      scrollSpeed: 1.9,
+      opacity: 0.78,
+      noiseScale: 1.6,
+      coreBoost: 1.35,
+    }
+  );
+  // Rotate unit plane so UV.x (0=tail -> 1=tip) flows smoothly upward from ground to heaven!
+  const vRibbonPlane = new THREE.PlaneGeometry(1, 1);
+  vRibbonPlane.rotateZ(Math.PI / 2);
+
   const swordParts: MergeGeoPart[] = [];
-  const beamAuraParts: MergeGeoPart[] = [];
-  const beamCoreParts: MergeGeoPart[] = [];
+  const pillarParts: MergeGeoPart[] = [];
 
   for (let i = 0; i < 8; i++) {
     const ang = (i / 8) * Math.PI * 2;
@@ -1571,28 +1684,33 @@ export function buildSwordDomainMesh(radius: number, primaryHex = 0xfde047): THR
 
     swordParts.push({
       geo: swordGeo,
-      matrix: makePartMatrix(px, 2.05, pz, 0, -ang, -Math.PI / 2, 1.38, 1.38, 1.38, 'YXZ'),
+      matrix: makePartMatrix(px, 2.25, pz, 0, -ang, -Math.PI / 2, 1.18, 1.18, 1.18, 'YXZ'),
     });
-    beamAuraParts.push({
-      geo: cyl,
-      matrix: makePartMatrix(px, 2.55, pz, 0, 0, 0, 0.26, 5.1, 0.26),
+    // Crossed double calligraphy qi ribbons per sword (crisp from every camera angle!)
+    pillarParts.push({
+      geo: vRibbonPlane,
+      matrix: makePartMatrix(px, 2.75, pz, 0, ang, 0, 1.35, 5.5, 1.0),
     });
-    beamCoreParts.push({
-      geo: cyl,
-      matrix: makePartMatrix(px, 2.35, pz, 0, 0, 0, 0.075, 4.7, 0.075),
+    pillarParts.push({
+      geo: vRibbonPlane,
+      matrix: makePartMatrix(px, 2.75, pz, 0, ang + Math.PI * 0.5, 0, 1.35, 5.5, 1.0),
     });
   }
 
-  const swordsMesh = new THREE.Mesh(mergeVfxParts(swordParts, false), swordMat);
-  const beamsMesh = new THREE.Mesh(mergeVfxParts(beamAuraParts, false), beamAuraMat);
-  const coresMesh = new THREE.Mesh(mergeVfxParts(beamCoreParts, false), beamCoreMat);
-  group.add(swordsMesh, beamsMesh, coresMesh);
+  const swordsMesh = new THREE.Mesh(mergeVfxParts(swordParts, false), swordPbrMat);
+  const beamsMesh = new THREE.Mesh(mergeVfxParts(pillarParts, false), pillarMat);
+  vRibbonPlane.dispose();
+  beamsMesh.renderOrder = 16;
+  group.add(swordsMesh, beamsMesh);
 
   group.userData.vfx = {
     baguaPlane,
     outerRunePlane,
     swordsMesh,
     beamsMesh,
+    inkUnderlayMat,
+    pillarMat,
+    swordPbrMat,
     fadeMats,
   } satisfies SwordDomainUserData;
 
@@ -1613,18 +1731,21 @@ export function updateSwordDomainMesh(group: THREE.Group, life: number, maxLife:
   data.outerRunePlane.rotation.z -= dt * 1.15;
 
   data.swordsMesh.position.y = Math.sin(life * 4.5) * 0.24;
-  const beamPulse = 0.92 + Math.sin(life * 6.5) * 0.14;
+  data.pillarMat.uniforms.uTime.value = life;
+  data.inkUnderlayMat.uniforms.uTime.value = life;
+  const beamPulse = 0.94 + Math.sin(life * 6.5) * 0.12;
   data.beamsMesh.scale.set(1, beamPulse, 1);
 
   const remain = Math.max(0, maxLife - life);
   if (remain < 0.45) {
     const f = remain / 0.45;
-    data.fadeMats[0].opacity = 0.07 * f;
-    data.fadeMats[1].opacity = 0.58 * f;
-    data.fadeMats[2].opacity = 0.44 * f;
-    data.fadeMats[3].opacity = 0.96 * f;
-    data.fadeMats[4].opacity = 0.24 * f;
-    data.fadeMats[5].opacity = 0.52 * f;
+    data.inkUnderlayMat.uniforms.uOpacity.value = 0.56 * f;
+    data.inkUnderlayMat.uniforms.uDissolve.value = 1 - f;
+    data.pillarMat.uniforms.uOpacity.value = 0.78 * f;
+    data.pillarMat.uniforms.uDissolve.value = 1 - f;
+    data.fadeMats[0].opacity = 0.62 * f;
+    data.fadeMats[1].opacity = 0.48 * f;
+    data.swordsMesh.scale.setScalar(Math.max(0.05, f));
   }
 }
 
@@ -1654,6 +1775,7 @@ export function buildIceDragonMesh(
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
   });
   const hornEyeMat = new THREE.MeshBasicMaterial({
     color: 0xffffff,
@@ -1894,6 +2016,7 @@ export function buildFlameVortexMesh(radius: number, primaryHex: number, seconda
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     })
   );
   floorRune.rotation.x = -Math.PI / 2;
@@ -2054,6 +2177,7 @@ export function buildBlackHoleMesh(radius: number, primaryHex: number, secondary
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     })
   );
   accretionDisc.position.y = coreY;
@@ -2087,6 +2211,7 @@ export function buildBlackHoleMesh(radius: number, primaryHex: number, secondary
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     })
   );
   groundRune.rotation.x = -Math.PI / 2;
@@ -2156,6 +2281,7 @@ export function buildMeteorEffectMesh(radius: number, primaryHex: number, second
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     })
   );
   warningRune.rotation.x = -Math.PI / 2;
@@ -2173,6 +2299,7 @@ export function buildMeteorEffectMesh(radius: number, primaryHex: number, second
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     })
   );
   warningPulse.rotation.x = -Math.PI / 2;
@@ -2190,6 +2317,7 @@ export function buildMeteorEffectMesh(radius: number, primaryHex: number, second
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     })
   );
   skyBeamOuter.position.y = 11.5;
@@ -2245,6 +2373,7 @@ export function buildMeteorEffectMesh(radius: number, primaryHex: number, second
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     })
   );
   flameWake.position.set(-0.7, 2.7, 0);
@@ -2312,6 +2441,7 @@ export function buildImpactDecalMesh(radius: number, colorHex: number): THREE.Gr
     opacity: 0.52,
     depthWrite: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
   });
   const crater = new THREE.Mesh(getUnitCircle(), craterMat);
   crater.rotation.x = -Math.PI / 2;
@@ -2330,6 +2460,7 @@ export function buildImpactDecalMesh(radius: number, colorHex: number): THREE.Gr
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
   });
   const rune = new THREE.Mesh(getUnitPlane(), runeMat);
   rune.rotation.x = -Math.PI / 2;
@@ -2347,6 +2478,7 @@ export function buildImpactDecalMesh(radius: number, colorHex: number): THREE.Gr
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
   });
   mats.push(crackMat);
   baseOpacities.push(0.85);
@@ -2403,6 +2535,7 @@ export function buildShockwaveMesh(colorHex: number): THREE.Group {
   const outerMat = new THREE.MeshBasicMaterial({
     color: colorHex,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
     transparent: true,
     opacity: 0.92,
     blending: THREE.AdditiveBlending,
@@ -2416,6 +2549,7 @@ export function buildShockwaveMesh(colorHex: number): THREE.Group {
   const innerMat = new THREE.MeshBasicMaterial({
     color: 0xffffff,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
     transparent: true,
     opacity: 0.85,
     blending: THREE.AdditiveBlending,
@@ -2502,21 +2636,28 @@ export function buildFrostWaveMesh(radius: number, colorHex: number): THREE.Grou
   const waveSurface = new THREE.Mesh(createCurledTidalWaveGeometry(radius * 1.95, 2.75), tidalShader);
   group.add(waveSurface);
 
-  // Sharp translucent water-crystal ice lances merged into ONE BufferGeometry (7 -> 1 DrawCall!)
+  // Sculpted asymmetric multi-shard ice crystal lances bursting forward through the wave crest (1 DC, ZERO naked ConeGeometry!)
   const lanceShader = createWaterCrystalShaderMaterial(0xbaf4ff, colorHex);
-  lanceShader.uniforms.uOpacity.value = 0.88;
+  lanceShader.uniforms.uOpacity.value = 0.9;
   const lanceParts: MergeGeoPart[] = [];
   for (let i = -3; i <= 3; i++) {
     const frac = i / 3;
     const zPos = frac * radius * 0.78;
     const bowX = Math.cos(frac * Math.PI * 0.5) * 0.95;
-    const len = 2.45 - Math.abs(i) * 0.22;
+    const len = 2.6 - Math.abs(i) * 0.24;
+    const shardCluster = createCrystalClusterGeometry({
+      spikeCount: 3,
+      maxHeight: len,
+      baseRadius: 0.28,
+      spreadRadius: 0.26,
+      seed: 4100 + i * 37,
+    });
     lanceParts.push({
-      geo: new THREE.ConeGeometry(0.32, len, 5),
-      matrix: makePartMatrix(bowX + 0.65, 1.05 - Math.abs(i) * 0.08, zPos, 0, 0, -Math.PI / 2 + 0.22),
+      geo: shardCluster,
+      matrix: makePartMatrix(bowX + 0.25, 0.85 - Math.abs(i) * 0.07, zPos, 0, 0, -Math.PI / 2 + 0.26),
     });
   }
-  group.add(new THREE.Mesh(mergeVfxParts(lanceParts, false), lanceShader));
+  group.add(new THREE.Mesh(mergeVfxParts(lanceParts, true), lanceShader));
 
   // Organic frost spray foam carpet sliding directly under the tsunami base
   const foamFloor = new THREE.Mesh(
@@ -2549,6 +2690,7 @@ export function buildBossTelegraphRings(radius: number): { outerRing: THREE.Mesh
       map: getCachedRuneCircleTexture('#ff3b30'),
       color: 0xffffff,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
       transparent: true,
       opacity: 0.96,
       blending: THREE.AdditiveBlending,
@@ -2563,6 +2705,7 @@ export function buildBossTelegraphRings(radius: number): { outerRing: THREE.Mesh
     new THREE.MeshBasicMaterial({
       color: 0xff3b30,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
       transparent: true,
       opacity: 0.32,
       blending: THREE.AdditiveBlending,
@@ -2602,12 +2745,17 @@ export class FlipbookExplosionSystem {
   private readonly tmpQuat = new THREE.Quaternion();
   private readonly rollQuat = new THREE.Quaternion();
   private readonly zAxis = new THREE.Vector3(0, 0, 1);
+  private readonly whiteColor = new THREE.Color(0xffffff);
+  private readonly fireTex: THREE.Texture;
+  private readonly frostTex: THREE.Texture;
 
   constructor() {
-    const tex = getExplosionFlipbookTex();
+    const pack = getVfxPbrTexturePack();
+    this.fireTex = pack.flipbookFire;
+    this.frostTex = pack.flipbookFrost;
     const plane = getUnitPlane();
     for (let i = 0; i < MAX_FLIPBOOK_EXPLOSIONS; i++) {
-      const mat = createFlipbookMaterial(tex);
+      const mat = createFlipbookMaterial(this.fireTex);
       const mesh = new THREE.Mesh(plane, mat);
       mesh.visible = false;
       mesh.renderOrder = 19;
@@ -2642,7 +2790,12 @@ export class FlipbookExplosionSystem {
     slot.baseScale = scale;
     slot.rollAngle = Math.random() * Math.PI * 2;
     slot.spinSpeed = (Math.random() > 0.5 ? 1 : -1) * (0.4 + Math.random() * 0.7);
-    (slot.mat.uniforms.uColor.value as THREE.Color).setHex(colorHex);
+    // Select Crimson Lotus Fire vs Glacial Crystal/Thunder 4x4 Flipbook automatically by hue!
+    const rCh = (colorHex >> 16) & 0xff;
+    const bCh = colorHex & 0xff;
+    slot.mat.uniforms.uMap.value = bCh > rCh + 24 ? this.frostTex : this.fireTex;
+    // Gently blend tint toward white so hand-painted lotus/crystal core highlights stay vivid!
+    (slot.mat.uniforms.uColor.value as THREE.Color).setHex(colorHex).lerp(this.whiteColor, 0.58);
     slot.mat.uniforms.uFrame.value = 0;
     slot.mat.uniforms.uOpacity.value = 1.0;
 
@@ -2782,6 +2935,7 @@ export class SwordRibbonSystem {
   private readonly tmpColor = new THREE.Color();
   private cursor = 0;
   private elapsed = 0;
+  private wasEmpty = true;
 
   constructor() {
     const totalVerts = MAX_SWORD_RIBBONS * SWORD_VERTS_PER_RIBBON;
@@ -2828,7 +2982,7 @@ export class SwordRibbonSystem {
     this.geometry.setAttribute('aColor', colAttr);
     this.geometry.setAttribute('aAlpha', alphaAttr);
 
-    this.material = createEnergyRibbonShaderMaterial();
+    this.material = createEnergyRibbonShaderMaterial('lightning');
     this.material.uniforms.uOpacity.value = 0.86;
 
     this.mesh = new THREE.Mesh(this.geometry, this.material);
@@ -2933,6 +3087,22 @@ export class SwordRibbonSystem {
     this.elapsed += dt;
     this.material.uniforms.uTime.value = this.elapsed;
 
+    let anyActive = false;
+    for (let r = 0; r < MAX_SWORD_RIBBONS; r++) {
+      if (this.slots[r].active) {
+        anyActive = true;
+        break;
+      }
+    }
+    if (!anyActive) {
+      if (this.wasEmpty) return;
+      this.alphas.fill(0);
+      (this.geometry.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
+      this.wasEmpty = true;
+      return;
+    }
+    this.wasEmpty = false;
+
     const pos = this.positions;
     const col = this.colors;
     const alp = this.alphas;
@@ -2942,7 +3112,9 @@ export class SwordRibbonSystem {
     for (let r = 0; r < MAX_SWORD_RIBBONS; r++) {
       const slot = this.slots[r];
       if (!slot.active) {
-        alp.fill(0, aCursor, aCursor + SWORD_VERTS_PER_RIBBON);
+        if (alp[aCursor] !== 0) {
+          alp.fill(0, aCursor, aCursor + SWORD_VERTS_PER_RIBBON);
+        }
         pCursor += SWORD_VERTS_PER_RIBBON * 3;
         aCursor += SWORD_VERTS_PER_RIBBON;
         continue;
@@ -3250,6 +3422,7 @@ export function buildTriTowerArrayMesh(
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
   });
   const triMesh = new THREE.Mesh(triGeo, fillMat);
   group.add(triMesh);
@@ -3260,12 +3433,13 @@ export function buildTriTowerArrayMesh(
     getUnitPlane(),
     new THREE.MeshBasicMaterial({
       map: getCachedBaguaTexture('#fde047'),
-      color: 0xffffff,
+      color: 0xfde047,
       transparent: true,
       opacity: 0.62,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     })
   );
   baguaSeal.rotation.x = -Math.PI / 2;
@@ -3283,6 +3457,7 @@ export function buildTriTowerArrayMesh(
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     })
   );
   outerRune.rotation.x = -Math.PI / 2;
@@ -3301,6 +3476,7 @@ export function buildTriTowerArrayMesh(
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     })
   );
   spireAura.position.set(centerX, 3.2, centerZ);
@@ -3365,6 +3541,7 @@ export class CastSealSystem {
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         side: THREE.DoubleSide,
+        forceSinglePass: true,
       });
       const mesh = new THREE.Mesh(plane, mat);
       mesh.rotation.x = -Math.PI / 2;
@@ -3429,114 +3606,103 @@ export class CastSealSystem {
 
 export interface GrandSwordUserData {
   hiltSeal: THREE.Mesh;
-  auraBlade: THREE.Mesh;
-  groundStrip: THREE.Mesh;
-  wings: THREE.Mesh[];
-  auraMat: THREE.MeshBasicMaterial;
-  groundMat: THREE.MeshBasicMaterial;
+  bladeMat: THREE.MeshStandardMaterial;
+  wingsMesh: THREE.Mesh;
+  wingsMat: THREE.ShaderMaterial;
+  groundScorch: THREE.Mesh;
+  groundMat: THREE.ShaderMaterial;
+  tipStarburst: THREE.Mesh;
 }
 
 /**
- * Lv3+ 「破空巨剑」: 6-unit-long sculpted 3D monumental immortal spirit blade
- * with blazing white-gold core, cyan-gold qi aura sheath, swept wing fins, and spinning hilt seal!
+ * UPGRADED Lv3+ 「破空巨剑 · 太古斩仙剑」 (strictly 5 DrawCalls, PBR Normal/Roughness + HDR IBL + GLB Slot!):
+ *  1. 1-DC High-Density Sculpted 6.8m Shang-Zhou Greatsword (`createMonumentalGrandSwordGeometry`)
+ *     with real Sobel-baked Yunlei/Taotie Bronze Normal + Roughness + Gold Inlay Emissive PBR material
+ *  2. 1-DC Swept Painterly Calligraphy Ink-Gold Sword-Qi Crescent Wings (AI-painted brushwork!)
+ *  3. 1-DC Charred Shattered Bronze-Seal Ground Cleave Trail (`NormalBlending`)
+ *  4. 1-DC Spinning Perpendicular Imperial Gold Bagua Sword-Seal Halo behind the ringed pommel
+ *  5. 1-DC Razor Blade-Tip Starburst Flare
  */
-export function buildGrandSwordMesh(primaryHex = 0xfde047): THREE.Group {
+export function buildGrandSwordMesh(primaryHex = 0xe6a23c): THREE.Group {
   const group = new THREE.Group();
-  const swordGeo = createFlyingSwordGeometry();
+  const baseTriad = DUNHUANG_ELEMENT_PALETTE.metal;
+  const triad = {
+    darkHex: 0x0e1015,
+    mineralHex: primaryHex === 0xfde047 ? baseTriad.mineralHex : primaryHex,
+    hotHex: 0xfff8dc,
+    accentHex: primaryHex,
+  };
 
-  // 1. Sculpted golden faceted main giant blade (~6.0 units long along +X)
-  const mainMat = new THREE.MeshBasicMaterial({
-    color: primaryHex,
-    vertexColors: true,
+  // DC 1: High-Density Sculpted 6.8m Damascus Xuan-Tie Immortal Greatsword (repeatX=1 locks fuller & silver cutting edges!)
+  const bladeMat = createSwordPbrMaterial({
+    tintHex: 0xffffff,
+    emissiveHex: primaryHex === 0xfde047 ? 0xffcc55 : primaryHex,
+    emissiveIntensity: 1.12,
+    repeatX: 1,
+    repeatY: 1.6,
   });
-  const mainBlade = new THREE.Mesh(swordGeo, mainMat);
-  mainBlade.scale.set(2.85, 2.45, 2.65);
+  const mainBlade = new THREE.Mesh(createMonumentalGrandSwordGeometry(), bladeMat);
+  mainBlade.renderOrder = 18;
   group.add(mainBlade);
+  attachOptionalGlbOverride('sword_grand', group, mainBlade, { scale: 1.0 });
 
-  // 2. Incandescent white-gold inner core blade
-  const coreMat = new THREE.MeshBasicMaterial({
-    color: 0xfffce8,
-    transparent: true,
-    opacity: 0.9,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
+  // DC 2: Swept Painterly Ink-Gold Sword-Qi Crescent Wings (AI-painted calligraphy ribbon!)
+  const wingsMat = createPainterlyErosionRibbonMaterial(triad, {
+    additive: false,
+    scrollSpeed: 2.8,
+    opacity: 0.92,
+    noiseScale: 1.5,
+    coreBoost: 1.42,
   });
-  const coreBlade = new THREE.Mesh(swordGeo, coreMat);
-  coreBlade.scale.set(2.68, 1.25, 1.25);
-  coreBlade.position.x = 0.08;
-  group.add(coreBlade);
+  const wingsMesh = new THREE.Mesh(createGrandSwordQiWingsGeometry(), wingsMat);
+  wingsMesh.renderOrder = 17;
+  group.add(wingsMesh);
 
-  // 3. Translucent turquoise-gold outer sword-qi aura sheath
-  const auraMat = new THREE.MeshBasicMaterial({
-    color: 0x7ef9ff,
-    transparent: true,
-    opacity: 0.28,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
+  // DC 3: Ground Charred Cleave Scorch Trail (AI-painted shattered bronze seal & molten fissures!)
+  const groundMat = createGroundScorchGlyphShaderMaterial(triad, {
+    glyphQuad: null,
+    crackIntensity: 1.15,
+    opacity: 0.88,
   });
-  const auraBlade = new THREE.Mesh(swordGeo, auraMat);
-  auraBlade.scale.set(3.25, 3.0, 3.45);
-  group.add(auraBlade);
+  const groundScorch = new THREE.Mesh(getUnitPlane(), groundMat);
+  groundScorch.rotation.x = -Math.PI / 2;
+  groundScorch.position.set(1.0, -1.28, 0);
+  groundScorch.scale.set(8.4, 3.6, 1);
+  groundScorch.renderOrder = 11;
+  group.add(groundScorch);
 
-  // 4. Swept twin golden-cyan sword-wing qi fins flanking the crossguard
-  const wingMat = new THREE.MeshBasicMaterial({
-    color: primaryHex,
-    transparent: true,
-    opacity: 0.62,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
-  const wings: THREE.Mesh[] = [];
-  for (const side of [-1, 1]) {
-    const wing = new THREE.Mesh(new THREE.ConeGeometry(0.42, 3.4, 4), wingMat);
-    wing.position.set(-1.15, 0.08, side * 1.42);
-    wing.rotation.x = side * 1.26;
-    wing.rotation.z = 0.68;
-    wing.scale.set(0.42, 1.0, 1.15);
-    group.add(wing);
-    wings.push(wing);
-  }
-
-  // 5. Spinning perpendicular Guochao Sword-Seal Halo orbiting behind the hilt
+  // DC 4: Spinning Perpendicular Imperial Gold Bagua Sword-Seal Halo orbiting behind the ringed pommel
   const hiltSealMat = new THREE.MeshBasicMaterial({
-    map: getCachedSwordSealTexture(hexToCss(primaryHex)),
-    color: 0xffffff,
+    map: getCachedSwordSealTexture(hexToCss(triad.mineralHex)),
+    color: triad.mineralHex,
     transparent: true,
-    opacity: 0.78,
+    opacity: 0.88,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
   });
   const hiltSeal = new THREE.Mesh(getUnitPlane(), hiltSealMat);
   hiltSeal.rotation.y = Math.PI / 2;
-  hiltSeal.position.set(-1.45, 0, 0);
-  hiltSeal.scale.set(4.1, 4.1, 1);
+  hiltSeal.position.set(-3.04, 0, 0);
+  hiltSeal.scale.set(4.6, 4.6, 1);
+  hiltSeal.renderOrder = 19;
   group.add(hiltSeal);
 
-  // 6. Ground luminous sword-cleave light carpet directly beneath the blade
-  const groundMat = new THREE.MeshBasicMaterial({
-    color: primaryHex,
-    transparent: true,
-    opacity: 0.34,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
-  const groundStrip = new THREE.Mesh(getUnitPlane(), groundMat);
-  groundStrip.rotation.x = -Math.PI / 2;
-  groundStrip.position.set(0.3, -1.25, 0);
-  groundStrip.scale.set(6.2, 2.35, 1);
-  group.add(groundStrip);
+  // DC 5: Razor Tip Starburst Flare gleaming at the elongated 5.65m spearhead point
+  const tipStarburst = createStarburstQuadMesh(triad.hotHex, 3.0);
+  tipStarburst.position.set(5.65, 0, 0);
+  group.add(tipStarburst);
 
   group.renderOrder = 17;
   group.userData.vfx = {
     hiltSeal,
-    auraBlade,
-    groundStrip,
-    wings,
-    auraMat,
+    bladeMat,
+    wingsMesh,
+    wingsMat,
+    groundScorch,
     groundMat,
+    tipStarburst,
   } satisfies GrandSwordUserData;
 
   return group;
@@ -3545,17 +3711,19 @@ export function buildGrandSwordMesh(primaryHex = 0xfde047): THREE.Group {
 export function updateGrandSwordMesh(group: THREE.Group, life: number, dt: number): void {
   const data = group.userData.vfx as GrandSwordUserData | undefined;
   if (!data) return;
-  data.hiltSeal.rotation.z += dt * 7.8;
-  const pulse = 1 + Math.sin(life * 22) * 0.09;
-  data.auraBlade.scale.set(3.25 * pulse, 3.0 * pulse, 3.45 * pulse);
-  data.auraMat.opacity = 0.24 + Math.sin(life * 22) * 0.08;
-  data.groundMat.opacity = 0.28 + Math.sin(life * 18) * 0.08;
-  group.position.y = 1.42 + Math.sin(life * 16) * 0.08;
+  data.hiltSeal.rotation.z += dt * 7.4;
+  data.bladeMat.emissiveIntensity = 1.25 + 0.48 * Math.sin(life * 16);
+  data.wingsMat.uniforms.uTime.value = life;
+  data.groundMat.uniforms.uTime.value = life;
+  const wingBreath = 1.0 + Math.sin(life * 18) * 0.08;
+  data.wingsMesh.scale.set(1.0, wingBreath, wingBreath);
+  data.tipStarburst.scale.setScalar(0.75 + Math.sin(life * 26) * 0.28);
+  data.tipStarburst.rotation.x += dt * 8.0;
+  group.position.y = 1.48 + Math.sin(life * 14) * 0.1;
 }
 
 interface FallingSwordEntry {
-  holder: THREE.Group;
-  auraMat: THREE.MeshBasicMaterial;
+  baseScale: number;
   tx: number;
   tz: number;
   startX: number;
@@ -3568,18 +3736,40 @@ interface FallingSwordEntry {
 }
 
 export interface SkySwordRainUserData {
+  darkUnderlay: THREE.Mesh;
+  darkUnderlayMat: THREE.MeshBasicMaterial;
   groundSeal: THREE.Mesh;
   outerRune: THREE.Mesh;
   groundSealMat: THREE.MeshBasicMaterial;
   outerRuneMat: THREE.MeshBasicMaterial;
+  bladesInstanced: THREE.InstancedMesh;
+  aurasInstanced: THREE.InstancedMesh;
+  auraMat: THREE.MeshBasicMaterial;
   swords: FallingSwordEntry[];
   detonateAt: number;
   detonated: boolean;
 }
 
+const _rainPos = new THREE.Vector3();
+const _rainScale = new THREE.Vector3();
+const _rainZeroScale = new THREE.Vector3(0, 0, 0);
+const _rainEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _rainQuat = new THREE.Quaternion();
+const _rainMat4 = new THREE.Matrix4();
+const _rainColorScratch = new THREE.Color();
+let _cachedSkySwordGeo: THREE.BufferGeometry | null = null;
+
+function getSharedSkySwordGeo(): THREE.BufferGeometry {
+  if (!_cachedSkySwordGeo) {
+    _cachedSkySwordGeo = createFlyingSwordGeometry();
+    _cachedSkySwordGeo.userData.shared = true;
+  }
+  return _cachedSkySwordGeo;
+}
+
 /**
- * 「万剑天雨 · 剑阵归墟」: 12-16 sculpted 3D spirit swords plunging steeply from the sky
- * into a rotating Guochao sword-seal targeting circle, sticking trembling into stone, then detonating together!
+ * 「万剑天雨 · 剑阵归墟」: Batched 5-DC version (34 DC -> 5 DC!) using 2 InstancedMesh
+ * (blades + auras) + NormalBlending dark ground scorch underlay + dual Guochao targeting seals!
  */
 export function buildSkySwordRainMesh(
   radius: number,
@@ -3590,15 +3780,33 @@ export function buildSkySwordRainMesh(
   const group = new THREE.Group();
   const clampedCount = Math.max(10, Math.min(16, count));
 
+  // 0. NormalBlending dark ink-scorch ground underlay (prevents Additive whiteout!)
+  const darkUnderlayMat = new THREE.MeshBasicMaterial({
+    map: getGlowTex(),
+    color: 0x090d16,
+    transparent: true,
+    opacity: 0.62,
+    blending: THREE.NormalBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    forceSinglePass: true,
+  });
+  const darkUnderlay = new THREE.Mesh(getUnitPlane(), darkUnderlayMat);
+  darkUnderlay.rotation.x = -Math.PI / 2;
+  darkUnderlay.position.y = 0.08;
+  darkUnderlay.scale.set(radius * 2.42, radius * 2.42, 1);
+  group.add(darkUnderlay);
+
   // 1. Ground rotating Guochao sword-array targeting seal
   const groundSealMat = new THREE.MeshBasicMaterial({
     map: getCachedSwordSealTexture(hexToCss(primaryHex)),
-    color: 0xffffff,
+    color: primaryHex,
     transparent: true,
     opacity: 0.72,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
   });
   const groundSeal = new THREE.Mesh(getUnitPlane(), groundSealMat);
   groundSeal.rotation.x = -Math.PI / 2;
@@ -3614,6 +3822,7 @@ export function buildSkySwordRainMesh(
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
   });
   const outerRune = new THREE.Mesh(getUnitPlane(), outerRuneMat);
   outerRune.rotation.x = -Math.PI / 2;
@@ -3621,14 +3830,29 @@ export function buildSkySwordRainMesh(
   outerRune.scale.set(radius * 2.34, radius * 2.34, 1);
   group.add(outerRune);
 
-  // 2. Sculpted 3D plunging swords arranged across the targeting circle
-  const swordGeo = createFlyingSwordGeometry();
-  const bladePrimaryMat = new THREE.MeshBasicMaterial({ color: primaryHex, vertexColors: true });
-  const bladeSecondaryMat = new THREE.MeshBasicMaterial({ color: secondaryHex, vertexColors: true });
+  // 2. Instanced sculpted 3D plunging swords + instanced glow auras (2 DC total!)
+  const swordGeo = getSharedSkySwordGeo();
+  const bladeMat = new THREE.MeshBasicMaterial({ color: 0xffffff, vertexColors: true });
+  const auraMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.46,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const bladesInstanced = new THREE.InstancedMesh(swordGeo, bladeMat, clampedCount);
+  bladesInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  bladesInstanced.frustumCulled = false;
+
+  const aurasInstanced = new THREE.InstancedMesh(swordGeo, auraMat, clampedCount);
+  aurasInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  aurasInstanced.frustumCulled = false;
+
   const swords: FallingSwordEntry[] = [];
+  _rainQuat.identity();
+  _rainMat4.compose(_rainPos.set(0, -100, 0), _rainQuat, _rainZeroScale);
 
   for (let i = 0; i < clampedCount; i++) {
-    // Golden-angle Vogel spiral distribution for even, lush coverage
     const r = radius * 0.9 * Math.sqrt((i + 0.5) / clampedCount);
     const theta = i * 2.39996 + Math.random() * 0.25;
     const tx = Math.cos(theta) * r;
@@ -3637,35 +3861,17 @@ export function buildSkySwordRainMesh(
     const plungeHoriz = 9.5;
     const startX = tx - Math.cos(yaw) * plungeHoriz;
     const startZ = tz - Math.sin(yaw) * plungeHoriz;
+    const baseScale = 1.32 + (i % 3) * 0.14;
 
-    const holder = new THREE.Group();
-    const sc = 1.32 + (i % 3) * 0.14;
-    const blade = new THREE.Mesh(swordGeo, i % 2 === 0 ? bladePrimaryMat : bladeSecondaryMat);
-    blade.scale.setScalar(sc);
-    holder.add(blade);
-
-    const auraMat = new THREE.MeshBasicMaterial({
-      color: i % 2 === 0 ? primaryHex : secondaryHex,
-      transparent: true,
-      opacity: 0.38,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const aura = new THREE.Mesh(swordGeo, auraMat);
-    aura.scale.set(sc * 1.18, sc * 1.35, sc * 1.35);
-    holder.add(aura);
-
-    // Local +X points along nose -> R_y(-yaw) * R_z(-1.16) aligns sword precisely along 66deg diagonal plunge!
-    holder.rotation.order = 'YXZ';
-    holder.rotation.set(0, -yaw, -1.16);
-    holder.position.set(startX, 22.0, startZ);
-    holder.visible = false;
-    group.add(holder);
+    bladesInstanced.setMatrixAt(i, _rainMat4);
+    aurasInstanced.setMatrixAt(i, _rainMat4);
+    _rainColorScratch.setHex(i % 2 === 0 ? primaryHex : secondaryHex);
+    bladesInstanced.setColorAt(i, _rainColorScratch);
+    aurasInstanced.setColorAt(i, _rainColorScratch);
 
     const startDelay = (i / Math.max(1, clampedCount - 1)) * 0.42;
     swords.push({
-      holder,
-      auraMat,
+      baseScale,
       tx,
       tz,
       startX,
@@ -3677,13 +3883,24 @@ export function buildSkySwordRainMesh(
       landTime: 0,
     });
   }
+  bladesInstanced.instanceMatrix.needsUpdate = true;
+  aurasInstanced.instanceMatrix.needsUpdate = true;
+  if (bladesInstanced.instanceColor) bladesInstanced.instanceColor.needsUpdate = true;
+  if (aurasInstanced.instanceColor) aurasInstanced.instanceColor.needsUpdate = true;
+  group.add(bladesInstanced);
+  group.add(aurasInstanced);
 
   group.renderOrder = 16;
   group.userData.vfx = {
+    darkUnderlay,
+    darkUnderlayMat,
     groundSeal,
     outerRune,
     groundSealMat,
     outerRuneMat,
+    bladesInstanced,
+    aurasInstanced,
+    auraMat,
     swords,
     detonateAt: 1.14,
     detonated: false,
@@ -3692,14 +3909,18 @@ export function buildSkySwordRainMesh(
   return group;
 }
 
+const _rainNewlyLandedScratch: { x: number; z: number }[] = [];
+const _rainResultScratch = { newlyLanded: _rainNewlyLandedScratch, detonated: false };
+
 export function updateSkySwordRainMesh(
   group: THREE.Group,
   life: number,
   dt: number
 ): { newlyLanded: { x: number; z: number }[]; detonated: boolean } {
+  _rainNewlyLandedScratch.length = 0;
+  _rainResultScratch.detonated = false;
   const data = group.userData.vfx as SkySwordRainUserData | undefined;
-  const newlyLanded: { x: number; z: number }[] = [];
-  if (!data) return { newlyLanded, detonated: false };
+  if (!data) return _rainResultScratch;
 
   data.groundSeal.rotation.z += dt * (data.detonated ? 6.5 : 2.6);
   data.outerRune.rotation.z -= dt * (data.detonated ? 7.5 : 3.2);
@@ -3713,112 +3934,169 @@ export function updateSkySwordRainMesh(
   const postDet = data.detonated ? Math.min(1, (life - data.detonateAt) / 0.26) : 0;
   if (data.detonated) {
     const fade = Math.max(0, 1 - postDet);
+    data.darkUnderlayMat.opacity = 0.62 * fade;
     data.groundSealMat.opacity = 0.72 * fade;
     data.outerRuneMat.opacity = 0.48 * fade;
+    data.auraMat.opacity = 0.82 * fade;
   } else {
     const chargePulse = 0.62 + Math.sin(life * 20) * 0.14;
+    data.darkUnderlayMat.opacity = 0.62;
     data.groundSealMat.opacity = chargePulse;
     data.outerRuneMat.opacity = 0.44 + Math.sin(life * 16) * 0.12;
+    data.auraMat.opacity = 0.48 + Math.min(0.4, life * 0.35);
   }
 
-  for (const sw of data.swords) {
+  for (let i = 0; i < data.swords.length; i++) {
+    const sw = data.swords[i];
     if (life < sw.startDelay) {
-      sw.holder.visible = false;
+      _rainMat4.compose(_rainPos.set(0, -100, 0), _rainQuat.identity(), _rainZeroScale);
+      data.bladesInstanced.setMatrixAt(i, _rainMat4);
+      data.aurasInstanced.setMatrixAt(i, _rainMat4);
       continue;
     }
-    sw.holder.visible = true;
+
+    _rainEuler.set(0, -sw.yaw, -1.16);
+    _rainQuat.setFromEuler(_rainEuler);
     const t = Math.min(1, (life - sw.startDelay) / sw.fallDuration);
+    let scMult = 1.0;
+
     if (t < 1) {
-      // Accelerating dive from high sky into the courtyard stone!
       const fallEase = t * t;
-      sw.holder.position.set(
+      _rainPos.set(
         sw.startX + (sw.tx - sw.startX) * fallEase,
         22.0 + (0.28 - 22.0) * fallEase,
         sw.startZ + (sw.tz - sw.startZ) * fallEase
       );
-      sw.auraMat.opacity = 0.42;
     } else {
       if (!sw.landed) {
         sw.landed = true;
         sw.landTime = life;
-        newlyLanded.push({ x: group.position.x + sw.tx, z: group.position.z + sw.tz });
+        _rainNewlyLandedScratch.push({ x: group.position.x + sw.tx, z: group.position.z + sw.tz });
       }
       if (!data.detonated) {
-        // Embedded sword trembles & builds golden-white resonance energy before synchronized detonation!
         const sinceLand = life - sw.landTime;
         const damp = Math.exp(-sinceLand * 4.5);
         const tremble = Math.sin(sinceLand * 68) * 0.08 * damp;
-        const charge = Math.min(1, (life - sw.landTime) / Math.max(0.2, data.detonateAt - sw.landTime));
-        sw.holder.position.set(sw.tx + tremble, 0.28, sw.tz);
-        sw.auraMat.opacity = 0.42 + charge * 0.48;
+        _rainPos.set(sw.tx + tremble, 0.28, sw.tz);
       } else {
-        // Shatter/ascend rapidly on detonation!
-        const fade = Math.max(0, 1 - postDet);
-        sw.holder.position.set(sw.tx, 0.28 + postDet * 3.8, sw.tz);
-        sw.holder.scale.setScalar(Math.max(0.05, fade));
-        sw.auraMat.opacity = 0.85 * fade;
+        const fade = Math.max(0.05, 1 - postDet);
+        _rainPos.set(sw.tx, 0.28 + postDet * 3.8, sw.tz);
+        scMult = fade;
       }
     }
+
+    const sc = sw.baseScale * scMult;
+    _rainScale.setScalar(sc);
+    _rainMat4.compose(_rainPos, _rainQuat, _rainScale);
+    data.bladesInstanced.setMatrixAt(i, _rainMat4);
+
+    _rainScale.set(sc * 1.18, sc * 1.35, sc * 1.35);
+    _rainMat4.compose(_rainPos, _rainQuat, _rainScale);
+    data.aurasInstanced.setMatrixAt(i, _rainMat4);
   }
 
-  return { newlyLanded, detonated: detonatedNow };
+  data.bladesInstanced.instanceMatrix.needsUpdate = true;
+  data.aurasInstanced.instanceMatrix.needsUpdate = true;
+
+  _rainResultScratch.detonated = detonatedNow;
+  return _rainResultScratch;
 }
 
 export interface GlacialEruptionUserData {
   spiresMesh: THREE.Mesh;
   spireShader: THREE.ShaderMaterial;
   frostShader: THREE.ShaderMaterial;
+  inkUnderlayMat: THREE.ShaderMaterial;
+  starburst: THREE.Mesh;
   ringMesh: THREE.Mesh;
   ringMat: THREE.MeshBasicMaterial;
 }
 
 /**
- * Batched 「玄冰龙吟爆」: central pinnacle + 6 angled crystal ice spires merged into ONE BufferGeometry (3 DrawCalls!).
+ * UPGRADED Anti-Primitive 「玄冰龙吟爆」 (5 DrawCalls, ZERO naked ConeGeometry!):
+ *  1. Dark abyssal frost-mist underlay (`NormalBlending`) grounding the eruption on bluestone
+ *  2. Fractured organic frost sheet base
+ *  3. 1-DC Merged Asymmetric Multi-Cluster Sculpted Glacial Crystal Pinnacles (central 5-shard peak + 6 jagged outer clusters!)
+ *  4. 2-Frame razor ice-white Starburst Flash on detonation + expanding crystalline rune ring
  */
 export function buildGlacialEruptionMesh(radius: number, primaryHex = 0x38bdf8): THREE.Group {
   const group = new THREE.Group();
 
-  // 1. Fractured organic frost sheet base
+  // 1. Abyssal deep-ice ink-mist grounding underlay (NormalBlending)
+  const inkUnderlayMat = createInkSmokeUnderlayShaderMaterial(0x061926, primaryHex, 'radial');
+  inkUnderlayMat.uniforms.uOpacity.value = 0.68;
+  const inkBase = new THREE.Mesh(getUnitPlane(), inkUnderlayMat);
+  inkBase.rotation.x = -Math.PI / 2;
+  inkBase.position.y = 0.065;
+  inkBase.scale.set(radius * 2.45, radius * 2.45, 1);
+  group.add(inkBase);
+
+  // 2. Fractured organic frost sheet base
   const frostShader = createFrostGroundShaderMaterial(getCachedFrostIceTexture());
   const frostBase = new THREE.Mesh(getUnitPlane(), frostShader);
   frostBase.rotation.x = -Math.PI / 2;
   frostBase.rotation.z = Math.random() * Math.PI * 2;
-  frostBase.position.y = 0.09;
+  frostBase.position.y = 0.095;
   frostBase.scale.set(radius * 2.35, radius * 2.35, 1);
   group.add(frostBase);
 
-  // 2. Central giant glacier pinnacle + 6 radiating angled crystal ice spires merged into 1 BufferGeometry!
+  // 3. Central 5-shard sculpted glacier cluster + 6 radiating asymmetric crystal clusters merged into 1 DC!
   const spireShader = createWaterCrystalShaderMaterial(0x9ff9ff, primaryHex);
   const spireParts: MergeGeoPart[] = [];
-  const centerH = 3.6 + radius * 0.28;
+  const centerH = 3.8 + radius * 0.3;
   spireParts.push({
-    geo: new THREE.ConeGeometry(0.75, centerH, 5),
-    matrix: makePartMatrix(0, centerH * 0.45, 0),
+    geo: createCrystalClusterGeometry({
+      spikeCount: 5,
+      maxHeight: centerH,
+      baseRadius: 0.62,
+      spreadRadius: 0.72,
+      seed: 7101,
+    }),
+    matrix: makePartMatrix(0, 0, 0),
   });
 
   for (let i = 0; i < 6; i++) {
     const ang = (i / 6) * Math.PI * 2 + (Math.random() - 0.5) * 0.24;
-    const dist = radius * (0.34 + (i % 2) * 0.24);
-    const h = 2.15 + (i % 3) * 0.55;
-    const w = 0.42 + (i % 2) * 0.12;
+    const dist = radius * (0.36 + (i % 2) * 0.24);
+    const h = 2.25 + (i % 3) * 0.58;
+    const w = 0.36 + (i % 2) * 0.1;
     spireParts.push({
-      geo: new THREE.ConeGeometry(w, h, 5),
-      matrix: makePartMatrix(Math.cos(ang) * dist, h * 0.42, Math.sin(ang) * dist, Math.sin(ang) * 0.42, 0, -Math.cos(ang) * 0.42),
+      geo: createCrystalClusterGeometry({
+        spikeCount: 3,
+        maxHeight: h,
+        baseRadius: w,
+        spreadRadius: 0.35,
+        seed: 7200 + i * 53,
+      }),
+      matrix: makePartMatrix(
+        Math.cos(ang) * dist,
+        0,
+        Math.sin(ang) * dist,
+        Math.sin(ang) * 0.36,
+        ang,
+        -Math.cos(ang) * 0.36
+      ),
     });
   }
-  const spiresMesh = new THREE.Mesh(mergeVfxParts(spireParts, false), spireShader);
+  const spiresMesh = new THREE.Mesh(mergeVfxParts(spireParts, true), spireShader);
   group.add(spiresMesh);
 
-  // 3. Expanding crystalline burst halo ring
+  // 4. 2-Frame Glacial Shatter Starburst Flare on eruption peak
+  const starburst = createStarburstQuadMesh(0xdcf8ff, radius * 1.15);
+  starburst.position.y = 1.45;
+  group.add(starburst);
+
+  // 5. Expanding crystalline burst halo ring
   const ringMat = new THREE.MeshBasicMaterial({
     color: 0xa5f3fc,
     transparent: true,
-    opacity: 0.72,
+    opacity: 0.76,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
   });
-  const ringMesh = new THREE.Mesh(new THREE.RingGeometry(0.78, 1.0, 28), ringMat);
+  const ringMesh = new THREE.Mesh(new THREE.RingGeometry(0.82, 1.0, 28), ringMat);
   ringMesh.rotation.x = -Math.PI / 2;
   ringMesh.position.y = 0.18;
   ringMesh.scale.set(radius * 0.3, radius * 0.3, 1);
@@ -3829,6 +4107,8 @@ export function buildGlacialEruptionMesh(radius: number, primaryHex = 0x38bdf8):
     spiresMesh,
     spireShader,
     frostShader,
+    inkUnderlayMat,
+    starburst,
     ringMesh,
     ringMat,
   } satisfies GlacialEruptionUserData;
@@ -3843,10 +4123,22 @@ export function updateGlacialEruptionMesh(group: THREE.Group, life: number, maxL
   data.spireShader.uniforms.uTime.value = life;
   data.frostShader.uniforms.uTime.value = life;
   data.frostShader.uniforms.uLifeRemain.value = Math.max(0, 1 - prog);
+  data.inkUnderlayMat.uniforms.uTime.value = life;
+  data.inkUnderlayMat.uniforms.uOpacity.value = 0.68 * Math.max(0, 1 - Math.max(0, (prog - 0.62) / 0.38));
+  data.inkUnderlayMat.uniforms.uDissolve.value = Math.max(0, (prog - 0.58) / 0.42);
+
+  // Snappy 2-frame starburst punch on ice shatter burst
+  const burstAmp = prog < 0.22 ? 1 - prog / 0.22 : 0;
+  data.starburst.visible = burstAmp > 0.04;
+  if (data.starburst.visible) {
+    data.starburst.scale.setScalar(0.4 + (1 - burstAmp) * 0.95);
+    data.starburst.rotation.y = life * 5.2;
+    (data.starburst.material as THREE.MeshBasicMaterial).opacity = burstAmp * 0.94;
+  }
 
   // Rapid burst-up (0..0.15), glistening crystalline hold (0.15..0.68), shattering melt (0.68..1.0)
   let scaleY = 1.0;
-  let alpha = 0.9;
+  let alpha = 0.92;
   if (prog < 0.15) {
     const t = prog / 0.15;
     scaleY = 0.08 + 1.08 * (1 - (1 - t) * (1 - t));
@@ -3856,7 +4148,7 @@ export function updateGlacialEruptionMesh(group: THREE.Group, life: number, maxL
   } else if (prog > 0.68) {
     const t = (prog - 0.68) / 0.32;
     scaleY = Math.max(0.05, 1 - t * 0.92);
-    alpha = 0.9 * (1 - t);
+    alpha = 0.92 * (1 - t);
   }
   data.spireShader.uniforms.uOpacity.value = alpha;
   data.spiresMesh.scale.set(1, scaleY, 1);
@@ -3864,7 +4156,7 @@ export function updateGlacialEruptionMesh(group: THREE.Group, life: number, maxL
   const ringT = Math.min(1, prog * 2.2);
   const ringScale = 0.35 + ringT * 1.15;
   data.ringMesh.scale.setScalar(ringScale * 3.8);
-  data.ringMat.opacity = 0.72 * Math.max(0, 1 - ringT);
+  data.ringMat.opacity = 0.76 * Math.max(0, 1 - ringT);
 }
 
 // ==================== 17. ZERO-GC SINGLE-DRAWCALL DYNAMIC BEAM POOL & INSTANCED SHOCKWAVE POOL ====================
@@ -3897,10 +4189,22 @@ export class DynamicBeamPool {
 
   private cursor = 0;
   private elapsed = 0;
+  private camX = BEAM_CAM_X;
+  private camY = BEAM_CAM_Y;
+  private camZ = BEAM_CAM_Z;
   private geomDirty = false;
   private colorDirty = false;
   private alphaDirty = false;
   private tmpColor = new THREE.Color();
+
+  /** VFX-03: Align 3D energy beams with active landscape or 9:16 rotated portrait camera direction. */
+  public setViewDir(x: number, y: number, z: number): void {
+    const len = Math.hypot(x, y, z);
+    if (len < 0.001) return;
+    this.camX = x / len;
+    this.camY = y / len;
+    this.camZ = z / len;
+  }
 
   constructor() {
     this.positions = new Float32Array(MAX_BEAM_SEGS * 6 * 3);
@@ -3944,7 +4248,7 @@ export class DynamicBeamPool {
     this.geometry.setAttribute('aColor', colAttr);
     this.geometry.setAttribute('aAlpha', alphaAttr);
 
-    this.material = createEnergyRibbonShaderMaterial();
+    this.material = createEnergyRibbonShaderMaterial('lightning');
     this.material.uniforms.uOpacity.value = 1.05;
 
     this.mesh = new THREE.Mesh(this.geometry, this.material);
@@ -3973,10 +4277,10 @@ export class DynamicBeamPool {
     const len = Math.hypot(dx, dy, dz);
     if (len < 0.03) return;
 
-    // Cross segment direction with approximate camera direction for crisp billboard perpendicular
-    let sx = dy * BEAM_CAM_Z - dz * BEAM_CAM_Y;
-    let sy = dz * BEAM_CAM_X - dx * BEAM_CAM_Z;
-    let sz = dx * BEAM_CAM_Y - dy * BEAM_CAM_X;
+    // Cross segment direction with active camera direction for crisp billboard perpendicular (landscape & 9:16 portrait!)
+    let sx = dy * this.camZ - dz * this.camY;
+    let sy = dz * this.camX - dx * this.camZ;
+    let sz = dx * this.camY - dy * this.camX;
     let sLen = Math.hypot(sx, sy, sz);
     if (sLen < 0.001) {
       sx = 1;
@@ -4334,6 +4638,7 @@ export class InstancedShockwavePool {
   }
 
   public dispose(): void {
+    this.mesh.dispose();
     this.geometry.dispose();
     this.material.dispose();
   }
@@ -4363,12 +4668,13 @@ export function buildQiNodeMesh(radius = 3.2): THREE.Group {
     plane,
     new THREE.MeshBasicMaterial({
       map: getCachedBaguaTexture('#fde047'),
-      color: 0xffffff,
+      color: 0xfde047,
       transparent: true,
       opacity: 0.78,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     })
   );
   outerSeal.rotation.x = -Math.PI / 2;
@@ -4383,6 +4689,7 @@ export function buildQiNodeMesh(radius = 3.2): THREE.Group {
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
   });
   const progressDisc = new THREE.Mesh(getUnitCircle(), progressMat);
   progressDisc.rotation.x = -Math.PI / 2;
@@ -4397,6 +4704,7 @@ export function buildQiNodeMesh(radius = 3.2): THREE.Group {
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
   });
   const pillarAura = new THREE.Mesh(cyl, auraMat);
   pillarAura.position.y = 3.8;
@@ -4468,12 +4776,13 @@ export function buildTreasureChestMesh(): THREE.Group {
     plane,
     new THREE.MeshBasicMaterial({
       map: getCachedSwordSealTexture('#fde047'),
-      color: 0xffffff,
+      color: 0xfde047,
       transparent: true,
       opacity: 0.72,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     })
   );
   floorSeal.rotation.x = -Math.PI / 2;
@@ -4490,6 +4799,7 @@ export function buildTreasureChestMesh(): THREE.Group {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     })
   );
   beacon.position.y = 4.2;

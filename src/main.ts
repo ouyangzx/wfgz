@@ -93,6 +93,10 @@ function bootstrap(): void {
       return next;
     },
     isAutoPilotEnabled: () => engine?.isAutoPilotEnabled() ?? false,
+    onBeginTowerDrag: (x, y) => engine?.beginTowerDrag(x, y) ?? false,
+    onUpdateTowerDrag: (x, y) => engine?.updateTowerDrag(x, y),
+    onCommitTowerDrag: (x, y, wasDragged) => engine?.commitTowerDrag(x, y, wasDragged) ?? false,
+    onCancelTowerDrag: () => engine?.cancelTowerDrag(),
     onRestart: () => {
       if (!engine) return;
       const mode = engine.getRunMode();
@@ -147,6 +151,7 @@ function bootstrap(): void {
     onDevourCustomSpell: (material) => engine?.devourCustomSpell(material) ?? null,
     onInfuseSoulCore: (slotKey, material) => engine?.infuseSoulCoreToSlot(slotKey, material) ?? null,
     onApplyUpgrade: (up) => engine?.applyUpgrade(up),
+    onApplyAllUpgrades: (choices) => engine?.applyAllUpgrades(choices),
     onRerollUpgrades: (excludeIds, consumeFree) => engine?.rerollUpgrades(excludeIds, consumeFree) ?? [],
     onConsumeFreeForge: () => engine?.consumeFreeForge(),
     onRevive: () => engine?.reviveWithTribulationClear(),
@@ -183,6 +188,7 @@ function bootstrap(): void {
     getActiveBossWeakness: () => engine?.getActiveBoss()?.weakness ?? null,
     getEquippedCustomSpell: () => engine?.getEquippedCustomSpell() ?? null,
     getUnlockedCoreSlotKeys: () => engine?.getUnlockedCoreSlotKeys() ?? ['sword'],
+    getDamageBreakdown: () => engine?.getDamageBreakdown() ?? [],
   });
 
   engine = new Xianxia3DEngine(
@@ -192,7 +198,8 @@ function bootstrap(): void {
       onHudUpdate: (hud) => ui.updateHud(hud),
       onLevelUpChoices: (choices, realmName, buildState, jackpot) =>
         ui.openLevelUpModal(choices, realmName, buildState, jackpot),
-      onBranchEvolution: (slotKey, branches) => ui.openBranchEvolutionModal(slotKey, branches),
+      onBranchEvolution: (slotKey, branches, customTitle) =>
+        ui.openBranchEvolutionModal(slotKey, branches, customTitle),
       onStageForkChoices: (choices) => ui.openStageForkModal(choices),
       onBossAppear: () => {
         // Boss arrival is dramatized by #boss-alert-banner triggered in ui.updateHud.
@@ -221,7 +228,7 @@ function bootstrap(): void {
       }
     },
     onStartDungeon: launchDungeonRun,
-    getHighestClearedStage: () => Math.max(1, sectMeta.getProfile().clearedStageIds.length),
+    getHighestClearedStage: () => Math.max(1, sectMeta.getHighestClearedChapter()),
   });
   ui.setCommercialUi(commercialUi);
 
@@ -234,8 +241,12 @@ function bootstrap(): void {
     if (!decoded.ok) return false;
     handledShareCodes.add(parsed.code);
     spellCodex.setPendingTrialSpell(decoded.spell, parsed.inviter, decoded.code);
-    spellCodex.recordPreachSuccess(parsed.inviter);
-    ui.showToast(`📜 已获道友传道玉简《${decoded.spell.name}》，点击镇守山门免费试玩！`);
+    const merit = spellCodex.recordPreachSuccess(parsed.inviter, decoded.code);
+    const bonusTxt =
+      merit.stonesGained > 0
+        ? `（获传道功德 💎+${merit.stonesGained} · 🧧+${merit.talismansGained}）`
+        : '';
+    ui.showToast(`📜 已获道友传道玉简《${decoded.spell.name}》${bonusTxt}，点击镇守山门免费试玩！`);
     return true;
   };
 

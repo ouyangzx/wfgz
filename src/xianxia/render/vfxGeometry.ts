@@ -733,8 +733,22 @@ export function createStarburstQuadMesh(
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
   });
   const mesh = new THREE.Mesh(merged, mat);
   mesh.renderOrder = 24;
   return mesh;
 }
+
+
+// Re-export high-density smooth Catmull-Rom sculpted swords & 44x14 slender Eastern dragon assets
+export {
+  createHeroHanJianGeometry,
+  createMonumentalGrandSwordGeometry,
+  createGrandSwordQiWingsGeometry,
+  createDragonHeadGeometry,
+  createDragonHornAndCrestGeometry,
+  createDragonWhiskersGeometry,
+  createDragonEyesGeometry,
+  ContinuousIceDragonBody,
+} from './vfxSculptedModels';

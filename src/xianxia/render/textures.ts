@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { platform } from '../../platform/minigame';
 
 const canvasCache = new Map<string, HTMLCanvasElement>();
 const spriteTextureCache = new Map<string, THREE.Texture>();
@@ -15,7 +16,8 @@ export function loadSpriteTexture(url: string): THREE.Texture {
   if (!sharedTextureLoader) {
     sharedTextureLoader = new THREE.TextureLoader();
   }
-  const tex = sharedTextureLoader.load(url);
+  const resolvedUrl = platform.kind !== 'web' ? url.replace(/^\.\//, '') : url;
+  const tex = sharedTextureLoader.load(resolvedUrl);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
@@ -28,9 +30,10 @@ export function loadSpriteTexture(url: string): THREE.Texture {
 }
 
 function makeCanvas(size: number): [HTMLCanvasElement, CanvasRenderingContext2D | null] {
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
+  const canvas = platform.createOffscreenCanvas(size, size) as unknown as HTMLCanvasElement | null;
+  if (!canvas) {
+    throw new Error('Offscreen 2D canvas unavailable');
+  }
   return [canvas, canvas.getContext('2d')];
 }
 
@@ -80,8 +83,8 @@ export function createStoneTileTexture(): THREE.CanvasTexture {
     if (ctx) {
       const rand = mulberry32(0x5849414e);
 
-      // Deep recessed mortar base
-      ctx.fillStyle = '#11222b';
+      // Recessed mortar base (clean slate-jade seam)
+      ctx.fillStyle = '#334a54';
       ctx.fillRect(0, 0, size, size);
 
       const grid = 4;
@@ -95,21 +98,21 @@ export function createStoneTileTexture(): THREE.CanvasTexture {
           const w = cell - gap;
           const h = cell - gap;
 
-          // Slight per-slab tonal variation in rich emerald-slate
-          const v = (rand() - 0.5) * 14;
-          const r = Math.round(39 + v * 0.65);
-          const g = Math.round(67 + v * 0.85);
-          const b = Math.round(79 + v * 0.9);
+          // Sunlit Guochao carved bluestone variation matching mat_floor_albedo
+          const v = (rand() - 0.5) * 16;
+          const r = Math.round(98 + v * 0.7);
+          const g = Math.round(124 + v * 0.85);
+          const b = Math.round(126 + v * 0.85);
 
           const slabGrad = ctx.createLinearGradient(x, y, x + w, y + h);
-          slabGrad.addColorStop(0, `rgb(${r + 8}, ${g + 10}, ${b + 11})`);
+          slabGrad.addColorStop(0, `rgb(${r + 12}, ${g + 13}, ${b + 12})`);
           slabGrad.addColorStop(0.55, `rgb(${r}, ${g}, ${b})`);
-          slabGrad.addColorStop(1, `rgb(${r - 7}, ${g - 9}, ${b - 10})`);
+          slabGrad.addColorStop(1, `rgb(${r - 10}, ${g - 11}, ${b - 11})`);
           ctx.fillStyle = slabGrad;
           ctx.fillRect(x, y, w, h);
 
           // Crisp chiseled stone bevel: bright top-left, shaded bottom-right
-          ctx.strokeStyle = 'rgba(148, 220, 224, 0.24)';
+          ctx.strokeStyle = 'rgba(210, 242, 238, 0.34)';
           ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.moveTo(x + 1, y + h - 1);
@@ -1300,7 +1303,7 @@ export function createFrostIceTexture(): THREE.CanvasTexture {
     }
     canvasCache.set(cacheKey, canvas);
   }
-  return finalizeTexture(canvas, { repeat: false, srgb: true });
+  return finalizeTexture(canvas, { repeat: true, srgb: true });
 }
 
 /**
@@ -1498,9 +1501,10 @@ export function createSwordSealTexture(colorCss = '#ffd566'): THREE.CanvasTextur
 const sharedVfxTexCache = new Map<string, THREE.CanvasTexture>();
 
 function makeRectCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D | null] {
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
+  const canvas = platform.createOffscreenCanvas(w, h) as unknown as HTMLCanvasElement | null;
+  if (!canvas) {
+    throw new Error('Offscreen 2D rect canvas unavailable');
+  }
   return [canvas, canvas.getContext('2d')];
 }
 

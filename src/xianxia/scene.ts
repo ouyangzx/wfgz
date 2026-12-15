@@ -1,7 +1,21 @@
 import * as THREE from 'three';
+import { platform } from '../platform/minigame';
 import { ELEMENT_META } from './content/elements';
 import { BOSS_CATALOG } from './content/enemies';
-import { ElementType, TowerSpec } from './core/types';
+import { ElementType, RealmId, TowerSpec } from './core/types';
+import { createSwordPbrMaterial, getVfxPbrTexturePack, isLiteMaterialMode, loadMetaArtSpriteTexture } from './render/assets';
+import { createHeroHanJianGeometry } from './render/vfxGeometry';
+import {
+  CombatMoodInput,
+  REALM_ATMOSPHERE_SPECS,
+  createBrazierFlamesAndEmbers,
+  createCourtyardEdgeMist,
+  createDriftingCourtyardPetals,
+  createEnhancedAmbientMotes,
+  createSanctuaryGodRays,
+  createSanctuaryWardShaderMaterial,
+} from './render/atmosphere';
+import { setPlaneAtlasCellUv } from './render/companionsAndPortals';
 import {
   MINION_ATLAS_COLS,
   MINION_ATLAS_INSET,
@@ -18,6 +32,26 @@ import {
 } from './render/textures';
 
 let activeTextureRenderer: THREE.WebGLRenderer | null = null;
+const cachedSceneRuneTextures = new Map<string, THREE.CanvasTexture>();
+let cachedSceneGlowTexture: THREE.CanvasTexture | null = null;
+
+function getCachedSceneRuneTexture(colorCss: string): THREE.CanvasTexture {
+  let tex = cachedSceneRuneTextures.get(colorCss);
+  if (!tex) {
+    tex = createRuneCircleTexture(colorCss);
+    tex.userData.shared = true;
+    cachedSceneRuneTextures.set(colorCss, tex);
+  }
+  return tex;
+}
+
+function getCachedSceneGlowTexture(): THREE.CanvasTexture {
+  if (!cachedSceneGlowTexture) {
+    cachedSceneGlowTexture = createGlowParticleTexture();
+    cachedSceneGlowTexture.userData.shared = true;
+  }
+  return cachedSceneGlowTexture;
+}
 
 /**
  * Registers the active WebGLRenderer so sprite & environment textures automatically use
@@ -130,6 +164,18 @@ export interface DioramaHandles {
   baguaDisc: THREE.Mesh;
   lanternLights: THREE.PointLight[];
   floatingCrystals: THREE.Mesh[];
+  /** Upper central archway roof + upper pillar shafts + vertical Bagua + rear Sanctuary Hall hidden in 9:16 rotated portrait camera. */
+  portraitOccluderGroup: THREE.Group;
+  /** Low-profile carved lotus pier capitals & ground-threshold Bagua medallion shown only in 9:16 portrait view (VFX-02). */
+  portraitLowGateGroup: THREE.Group;
+  /** Ground-threshold Bagua disc rotated when in portrait mode. */
+  portraitGroundBagua: THREE.Mesh;
+  /** Wave-1 #1: Dynamically tints sky, fog, courtyard floor, ink mountain horizon & cloud sea across all 6 Realms! */
+  setRealmAtmosphere: (realmId: RealmId) => void;
+  /** Live Atmosphere Director: smooth torch flicker, Boss storm deepening, Ultimate celestial radiance & ward barrier shader! */
+  updateAtmosphere: (mood: CombatMoodInput) => void;
+  /** Toggles decorative mist & drifting petals for eco quality tier without touching gameplay silhouettes. */
+  setAtmosphereEcoMode: (eco: boolean) => void;
 }
 
 export interface HeroVisual {
@@ -140,6 +186,21 @@ export interface HeroVisual {
   orbitSwords: THREE.Mesh[];
   auraRing: THREE.Mesh;
   spriteMesh?: THREE.Mesh;
+  dharmaAvatarMesh: THREE.Mesh;
+}
+
+export interface FocusReticleVisual {
+  root: THREE.Group;
+  outerRing: THREE.Mesh;
+  innerRing: THREE.Mesh;
+}
+
+export interface TowerGhostVisual {
+  root: THREE.Group;
+  rangeRing: THREE.Mesh;
+  coreDisc: THREE.Mesh;
+  beacon: THREE.Mesh;
+  setAppearance: (colorHex: number, valid: boolean) => void;
 }
 
 export interface BossVisual {
@@ -200,9 +261,8 @@ let cachedContactShadowTex: THREE.CanvasTexture | null = null;
 function getContactShadowTexture(): THREE.CanvasTexture {
   if (cachedContactShadowTex) return cachedContactShadowTex;
   const size = 64;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
+  const canvas = platform.createOffscreenCanvas(size, size) as unknown as HTMLCanvasElement | null;
+  if (!canvas) throw new Error('Offscreen 2D canvas unavailable for contact shadow');
   const ctx = canvas.getContext('2d');
   if (ctx) {
     const half = size * 0.5;
@@ -242,151 +302,39 @@ function createGroundedShadowDisc(radius: number, y = 0.032, opacity = 0.85): TH
 function createCourtyardVignetteTexture(): THREE.CanvasTexture {
   const w = 256;
   const h = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
+  const canvas = platform.createOffscreenCanvas(w, h) as unknown as HTMLCanvasElement | null;
+  if (!canvas) throw new Error('Offscreen 2D canvas unavailable for vignette');
   const ctx = canvas.getContext('2d');
   if (ctx) {
     ctx.clearRect(0, 0, w, h);
 
-    // Top & bottom parapet margin shading (+Z / -Z edges)
-    const topGrad = ctx.createLinearGradient(0, 0, 0, h * 0.34);
-    topGrad.addColorStop(0.0, 'rgba(4, 12, 18, 0.62)');
-    topGrad.addColorStop(0.45, 'rgba(5, 15, 22, 0.22)');
-    topGrad.addColorStop(1.0, 'rgba(5, 15, 22, 0.0)');
+    // Top & bottom parapet margin shading (+Z / -Z edges, soft sunlit depth without blackening)
+    const topGrad = ctx.createLinearGradient(0, 0, 0, h * 0.28);
+    topGrad.addColorStop(0.0, 'rgba(12, 28, 38, 0.22)');
+    topGrad.addColorStop(0.48, 'rgba(12, 28, 38, 0.08)');
+    topGrad.addColorStop(1.0, 'rgba(12, 28, 38, 0.0)');
     ctx.fillStyle = topGrad;
-    ctx.fillRect(0, 0, w, h * 0.34);
+    ctx.fillRect(0, 0, w, h * 0.28);
 
-    const botGrad = ctx.createLinearGradient(0, h, 0, h * 0.66);
-    botGrad.addColorStop(0.0, 'rgba(4, 12, 18, 0.66)');
-    botGrad.addColorStop(0.45, 'rgba(5, 15, 22, 0.24)');
-    botGrad.addColorStop(1.0, 'rgba(5, 15, 22, 0.0)');
+    const botGrad = ctx.createLinearGradient(0, h, 0, h * 0.72);
+    botGrad.addColorStop(0.0, 'rgba(12, 28, 38, 0.24)');
+    botGrad.addColorStop(0.48, 'rgba(12, 28, 38, 0.09)');
+    botGrad.addColorStop(1.0, 'rgba(12, 28, 38, 0.0)');
     ctx.fillStyle = botGrad;
-    ctx.fillRect(0, h * 0.66, w, h * 0.34);
+    ctx.fillRect(0, h * 0.72, w, h * 0.28);
 
-    // Far-right demonic approach shadow edge
-    const rightGrad = ctx.createLinearGradient(w, 0, w * 0.72, 0);
-    rightGrad.addColorStop(0.0, 'rgba(18, 8, 8, 0.56)');
-    rightGrad.addColorStop(0.55, 'rgba(12, 8, 12, 0.18)');
-    rightGrad.addColorStop(1.0, 'rgba(12, 8, 12, 0.0)');
+    // Far-right demonic approach shadow edge (subtle warm-umber transition)
+    const rightGrad = ctx.createLinearGradient(w, 0, w * 0.78, 0);
+    rightGrad.addColorStop(0.0, 'rgba(28, 16, 18, 0.2)');
+    rightGrad.addColorStop(0.55, 'rgba(20, 14, 18, 0.07)');
+    rightGrad.addColorStop(1.0, 'rgba(20, 14, 18, 0.0)');
     ctx.fillStyle = rightGrad;
-    ctx.fillRect(w * 0.72, 0, w * 0.28, h);
+    ctx.fillRect(w * 0.78, 0, w * 0.22, h);
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
-}
-
-/**
- * GPU-animated floating golden & jade ambient Qi dust motes drifting lazily across the diorama.
- */
-function createAmbientQiMotes(): THREE.Points {
-  const count = 135;
-  const positions = new Float32Array(count * 3);
-  const colors = new Float32Array(count * 3);
-  const seeds = new Float32Array(count * 3); // x: speed, y: phase, z: baseSize
-
-  const goldA = new THREE.Color(0xffe074);
-  const goldB = new THREE.Color(0xffb84d);
-  const jadeC = new THREE.Color(0x7ef9ff);
-  const tmpColor = new THREE.Color();
-
-  // Deterministic pseudo-random placement for crisp reproducible framing
-  let s = 0x51494d4f;
-  const rand = () => {
-    s = (s + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(s ^ (s >>> 15), 1 | s);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-
-  for (let i = 0; i < count; i++) {
-    const x = -25 + rand() * 54;
-    const y = 0.6 + rand() * 10.5;
-    const z = (rand() - 0.5) * 30;
-    positions[i * 3] = x;
-    positions[i * 3 + 1] = y;
-    positions[i * 3 + 2] = z;
-
-    const roll = rand();
-    if (roll < 0.62) tmpColor.copy(goldA);
-    else if (roll < 0.84) tmpColor.copy(goldB);
-    else tmpColor.copy(jadeC);
-    colors[i * 3] = tmpColor.r;
-    colors[i * 3 + 1] = tmpColor.g;
-    colors[i * 3 + 2] = tmpColor.b;
-
-    seeds[i * 3] = 0.32 + rand() * 0.55; // rise speed
-    seeds[i * 3 + 1] = rand() * Math.PI * 2; // phase
-    seeds[i * 3 + 2] = 6.0 + rand() * 8.5; // point pixel scale
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  geo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 3));
-
-  const uniforms = {
-    uTime: { value: 0 },
-    uMap: { value: createGlowParticleTexture() },
-  };
-
-  const mat = new THREE.ShaderMaterial({
-    uniforms,
-    vertexShader: `
-      attribute vec3 aSeed;
-      varying vec3 vColor;
-      varying float vAlpha;
-      uniform float uTime;
-
-      void main() {
-        vColor = color;
-        float speed = aSeed.x;
-        float phase = aSeed.y;
-        float baseSize = aSeed.z;
-
-        vec3 p = position;
-        float span = 11.2;
-        float localY = mod(p.y + uTime * speed, span);
-        p.y = 0.5 + localY;
-        p.x += sin(uTime * 0.55 + phase) * 0.85;
-        p.z += cos(uTime * 0.45 + phase * 1.3) * 0.65;
-
-        float edgeFade = smoothstep(0.0, 1.5, localY) * smoothstep(span, span - 2.2, localY);
-        float twinkle = 0.58 + 0.42 * sin(uTime * 2.4 + phase * 2.1);
-        vAlpha = edgeFade * twinkle * 0.74;
-
-        vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
-        gl_Position = projectionMatrix * mvPosition;
-        gl_PointSize = clamp(baseSize * (42.0 / max(10.0, -mvPosition.z)), 2.5, 16.0);
-      }
-    `,
-    fragmentShader: `
-      uniform sampler2D uMap;
-      varying vec3 vColor;
-      varying float vAlpha;
-
-      void main() {
-        vec4 tex = texture2D(uMap, gl_PointCoord);
-        float a = tex.a * vAlpha;
-        if (a < 0.02) discard;
-        // Slightly warm HDR core so golden Qi motes softly catch selective bloom
-        gl_FragColor = vec4(vColor * 1.25, a);
-      }
-    `,
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    vertexColors: true,
-  });
-
-  const points = new THREE.Points(geo, mat);
-  points.frustumCulled = false;
-  points.onBeforeRender = () => {
-    uniforms.uTime.value = performance.now() * 0.001;
-  };
-  return points;
 }
 
 /**
@@ -428,6 +376,8 @@ function createBossFresnelShieldMaterial(colorHex: number): THREE.ShaderMaterial
         float alpha = clamp(fresnel * 0.92 * scan + 0.04, 0.0, 0.95);
         vec3 col = mix(uColor, vec3(1.0), fresnel * 0.45) * (0.95 + fresnel * 0.65);
         gl_FragColor = vec4(col, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
     transparent: true,
@@ -441,6 +391,21 @@ function createBossFresnelShieldMaterial(colorHex: number): THREE.ShaderMaterial
  * Creates a clean tilted camera-facing HD-2D illuminated sprite plane mesh
  * (bottom-center pivot at y=0 so feet stay grounded on the stone bridge).
  */
+/**
+ * VFX-03: Orients HD-2D sprite planes (Hero / Bosses / Spirit Towers) cleanly toward either
+ * the landscape camera (-6.2, 41.5, 34.5) or the 9:16 rotated portrait camera (-39.5, 42.0, 3.2).
+ */
+export function orientHd2dSpriteForCamera(mesh: THREE.Object3D, isPortrait: boolean): void {
+  mesh.rotation.order = 'YXZ';
+  if (isPortrait) {
+    mesh.rotation.y = -Math.PI * 0.5 + 0.08;
+    mesh.rotation.x = -0.68;
+  } else {
+    mesh.rotation.y = -0.14;
+    mesh.rotation.x = -0.66;
+  }
+}
+
 function createHd2dSpriteMesh(
   texture: THREE.Texture,
   width: number,
@@ -469,6 +434,7 @@ function createHd2dSpriteMesh(
     alphaTest: 0.14,
     depthWrite: true,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
   });
 
   const mesh = new THREE.Mesh(geo, mat);
@@ -1037,16 +1003,24 @@ export function buildXianxiaDiorama(
   if (renderer) {
     setSceneTextureRenderer(renderer);
   }
-  scene.background = new THREE.Color(0x09161d);
-  scene.fog = new THREE.FogExp2(0x0a1921, 0.0082);
+  const initPal = REALM_ATMOSPHERE_SPECS.qingyun;
+  scene.background = new THREE.Color(initPal.bg);
+  scene.fog = new THREE.FogExp2(initPal.fog, initPal.fogDensity);
 
-  // Cinematic HD-2D chiaroscuro lighting: sunlit emerald-gold center vs deep shadowed edges & volcanic rim
-  const hemi = new THREE.HemisphereLight(0xa7f3e8, 0x10232d, 1.08);
+  // Bright Sunlit Guochao Lighting: airy sky bounce + golden-hour sunlight + warm demon rim (IBL-free native boost!)
+  const liteBoostHemi = isLiteMaterialMode() ? 1.24 : 1.0;
+  const liteBoostSun = isLiteMaterialMode() ? 1.12 : 1.0;
+  const hemi = new THREE.HemisphereLight(
+    initPal.hemiSky,
+    initPal.hemiGround,
+    initPal.hemiIntensity * liteBoostHemi
+  );
   scene.add(hemi);
 
-  const sun = new THREE.DirectionalLight(0xfff3d4, 1.98);
+  const sun = new THREE.DirectionalLight(initPal.sunColor, initPal.sunIntensity * liteBoostSun);
   sun.position.set(-20, 42, 22);
   sun.castShadow = true;
+  sun.userData.isPrimaryShadowLight = true;
   sun.shadow.mapSize.set(1024, 1024);
   sun.shadow.camera.near = 6;
   sun.shadow.camera.far = 115;
@@ -1057,57 +1031,64 @@ export function buildXianxiaDiorama(
   sun.shadow.bias = -0.0008;
   scene.add(sun);
 
-  const demonGlow = new THREE.DirectionalLight(0xff5a26, 1.18);
+  const demonGlow = new THREE.DirectionalLight(initPal.demonLight, initPal.demonIntensity);
   demonGlow.position.set(38, 18, -10);
   scene.add(demonGlow);
 
-  // Warm golden aura light spilling from the Sanctuary Bagua Gate across the steps
-  const sanctuaryGlow = new THREE.PointLight(0xffcf56, 3.6, 26);
-  sanctuaryGlow.position.set(-20.4, 5.2, 0);
+  // Warm golden aura light spilling from the Sanctuary Bagua Gate across the Hero terrace
+  const sanctuaryGlow = new THREE.PointLight(0xffd266, 5.2, 34);
+  sanctuaryGlow.position.set(-19.6, 5.4, 0);
   scene.add(sanctuaryGlow);
 
-  // Shared Architectural Materials (anisotropic + crisp mipmapped stone tiles)
-  const stoneTileTex = polishEnvironmentTexture(createStoneTileTexture(), activeTextureRenderer, {
-    repeatX: 5.6,
-    repeatY: 2.45,
-  });
+  // Shared Architectural Materials: sunlit AI-painted `mat_floor_albedo.jpg` + 0-KB self-bump micro-relief!
+  const vfxPack = getVfxPbrTexturePack();
   const terraceStoneTex = polishEnvironmentTexture(createStoneTileTexture(), activeTextureRenderer, {
     repeatX: 0.86,
     repeatY: 2.42,
   });
 
+  const floorTex =
+    vfxPack.floorAlbedo ??
+    polishEnvironmentTexture(createStoneTileTexture(), activeTextureRenderer, {
+      repeatX: 5.6,
+      repeatY: 2.45,
+    });
   const deckTopMat = new THREE.MeshStandardMaterial({
-    map: stoneTileTex,
-    color: 0xffffff,
-    roughness: 0.86,
+    map: floorTex,
+    bumpMap: floorTex,
+    bumpScale: 0.1,
+    color: initPal.floor,
+    roughness: 0.78,
     metalness: 0.06,
   });
   const terraceTopMat = new THREE.MeshStandardMaterial({
     map: terraceStoneTex,
-    color: 0xf0fafb,
-    roughness: 0.84,
+    bumpMap: terraceStoneTex,
+    bumpScale: 0.09,
+    color: initPal.floor,
+    roughness: 0.76,
     metalness: 0.07,
   });
 
-  const bridgeBodyMat = flatMat(0x1f3642, { roughness: 0.9, metalness: 0.05 });
-  const wallMat = flatMat(0x325261, { roughness: 0.84 });
-  const darkStoneMat = flatMat(0x182b34, { roughness: 0.92 });
-  const archStoneMat = flatMat(0x27424f, { roughness: 0.86 });
-  const recessMat = flatMat(0x0b181f, { roughness: 0.96 });
-  const goldTrimMat = flatMat(0xe5b842, {
-    emissive: 0x6b4700,
-    emissiveIntensity: 0.38,
+  const bridgeBodyMat = flatMat(0x3d5c6a, { roughness: 0.86, metalness: 0.05 });
+  const wallMat = flatMat(0x648390, { roughness: 0.8 });
+  const darkStoneMat = flatMat(0x38525e, { roughness: 0.88 });
+  const archStoneMat = flatMat(0x4e6e7c, { roughness: 0.82 });
+  const recessMat = flatMat(0x1b303a, { roughness: 0.94 });
+  const goldTrimMat = flatMat(0xecc24e, {
+    emissive: 0x7a5200,
+    emissiveIntensity: 0.42,
+    roughness: 0.34,
+    metalness: 0.56,
+  });
+  const goldRoofMat = flatMat(0xf8c836, {
+    emissive: 0x945b00,
+    emissiveIntensity: 0.48,
     roughness: 0.36,
-    metalness: 0.58,
+    metalness: 0.4,
   });
-  const goldRoofMat = flatMat(0xf4be26, {
-    emissive: 0x8a5200,
-    emissiveIntensity: 0.45,
-    roughness: 0.38,
-    metalness: 0.42,
-  });
-  const jadeRoofMat = flatMat(0x1f7173, { roughness: 0.62, metalness: 0.14 });
-  const darkTimberMat = flatMat(0x3d2922, { roughness: 0.8 });
+  const jadeRoofMat = flatMat(0x2d9496, { roughness: 0.58, metalness: 0.14 });
+  const darkTimberMat = flatMat(0x5e3d31, { roughness: 0.78 });
   const jadeEyeMat = new THREE.MeshBasicMaterial({ color: 0x5eead4 });
 
   // Root container for static diorama geometry (batched by material & shadow flags at end of build)
@@ -1130,19 +1111,35 @@ export function buildXianxiaDiorama(
   deckSurface.receiveShadow = true;
   bridgeGroup.add(deckSurface);
 
-  // Deep dark-vignette perimeter contrast overlay framing the sunlit central courtyard
+  // Subtle perimeter margin overlay framing the sunlit central courtyard (kept light so edges never turn muddy!)
   const courtyardVignette = new THREE.Mesh(
     new THREE.PlaneGeometry(62, 27.0),
     new THREE.MeshBasicMaterial({
       map: createCourtyardVignetteTexture(),
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.55,
       depthWrite: false,
     })
   );
   courtyardVignette.rotation.x = -Math.PI / 2;
   courtyardVignette.position.set(4, 0.006, 0);
   bridgeGroup.add(courtyardVignette);
+
+  // Weathered imperial bronze-gold Taiji-Bagua inlaid relief medallion flush at courtyard center (concepts/19 signature!)
+  const centerBaguaInlay = new THREE.Mesh(
+    new THREE.PlaneGeometry(11.8, 11.8),
+    new THREE.MeshBasicMaterial({
+      map: createBaguaTexture(),
+      color: 0xe6c473,
+      transparent: true,
+      opacity: 0.3,
+      depthWrite: false,
+    })
+  );
+  centerBaguaInlay.rotation.x = -Math.PI / 2;
+  centerBaguaInlay.position.set(-1.5, 0.012, 0);
+  centerBaguaInlay.renderOrder = 1;
+  bridgeGroup.add(centerBaguaInlay);
 
   // Subtle carved stone runner curbs & gleaming golden border trims along the bridge lane
   const borderTrimGeo = new THREE.BoxGeometry(49.5, 0.04, 0.24);
@@ -1180,6 +1177,7 @@ export function buildXianxiaDiorama(
     new THREE.MeshBasicMaterial({
       color: 0xd9b355,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
       transparent: true,
       opacity: 0.56,
       depthWrite: false,
@@ -1195,11 +1193,12 @@ export function buildXianxiaDiorama(
     new THREE.PlaneGeometry(8.5, 8.5),
     new THREE.MeshBasicMaterial({
       map: courtBaguaTex,
-      color: 0xccf4ee,
+      color: 0xd8faf4,
       transparent: true,
-      opacity: 0.34,
+      opacity: 0.42,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     })
   );
   courtBagua.rotation.x = -Math.PI / 2;
@@ -1377,7 +1376,16 @@ export function buildXianxiaDiorama(
   const gateGroup = new THREE.Group();
   gateGroup.position.set(-23.2, 0.46, 0);
 
-  // Twin carved stone plinths + lacquered sanctuary gate pillars with golden collars
+  // Separate static-batched sub-group for tall central pagoda roof, upper pillar shafts & rear hall (hidden in 9:16 portrait)
+  const portraitOccluderGroup = new THREE.Group();
+  gateGroup.add(portraitOccluderGroup);
+
+  // VFX-02: Coherent low-profile pier finials & horizontal threshold Bagua medallion shown ONLY in 9:16 portrait view
+  const portraitLowGateGroup = new THREE.Group();
+  portraitLowGateGroup.visible = false;
+  gateGroup.add(portraitLowGateGroup);
+
+  // Twin carved stone plinths + split lacquered pillars (lower pier y=0..3.75 stays flush with curtain walls; upper shaft hides in portrait)
   for (const pz of [-3.4, 3.4]) {
     const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.75, 1.75), wallMat);
     plinth.position.set(0, 0.375, pz);
@@ -1385,32 +1393,56 @@ export function buildXianxiaDiorama(
     plinth.receiveShadow = true;
     gateGroup.add(plinth);
 
-    const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.64, 5.8, 8), darkTimberMat);
-    pillar.position.set(0, 3.45, pz);
-    pillar.castShadow = true;
-    gateGroup.add(pillar);
+    const lowerPillar = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.64, 3.0, 8), darkTimberMat);
+    lowerPillar.position.set(0, 2.25, pz);
+    lowerPillar.castShadow = true;
+    gateGroup.add(lowerPillar);
 
-    for (const cy of [1.1, 3.4, 5.7]) {
+    for (const cy of [1.1, 3.4]) {
       const band = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.66, 0.22, 8), goldTrimMat);
       band.position.set(0, cy, pz);
       gateGroup.add(band);
     }
+
+    // Upper shaft (y=3.75..6.35) + top collar hidden cleanly in 9:16 portrait mode
+    const upperPillar = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.6, 2.6, 8), darkTimberMat);
+    upperPillar.position.set(0, 5.05, pz);
+    upperPillar.castShadow = true;
+    portraitOccluderGroup.add(upperPillar);
+
+    const upperBand = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.66, 0.22, 8), goldTrimMat);
+    upperBand.position.set(0, 5.7, pz);
+    portraitOccluderGroup.add(upperBand);
+
+    // Carved stone-and-gold lotus pier capital seated atop y=3.75 in portrait mode (zero sawed-off stumps!)
+    const pierCap = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.32, 1.52), jadeRoofMat);
+    pierCap.position.set(0, 3.88, pz);
+    portraitLowGateGroup.add(pierCap);
+
+    const pierRim = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.12, 1.62), goldTrimMat);
+    pierRim.position.set(0, 3.68, pz);
+    portraitLowGateGroup.add(pierRim);
+
+    const pierJewel = new THREE.Mesh(new THREE.OctahedronGeometry(0.36, 0), goldRoofMat);
+    pierJewel.scale.set(0.85, 1.35, 0.85);
+    pierJewel.position.set(0, 4.32, pz);
+    portraitLowGateGroup.add(pierJewel);
   }
 
   // Ornate architrave lintel & Dougong bracket blocks
   const lintel = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.92, 8.6), darkTimberMat);
   lintel.position.set(0, 6.25, 0);
   lintel.castShadow = true;
-  gateGroup.add(lintel);
+  portraitOccluderGroup.add(lintel);
 
   const lintelGold = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.22, 8.75), goldTrimMat);
   lintelGold.position.set(0, 6.68, 0);
-  gateGroup.add(lintelGold);
+  portraitOccluderGroup.add(lintelGold);
 
   for (let dz = -3.0; dz <= 3.01; dz += 1.2) {
     const dougong = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.38, 0.42), goldTrimMat);
     dougong.position.set(0.12, 6.72, dz);
-    gateGroup.add(dougong);
+    portraitOccluderGroup.add(dougong);
   }
 
   // Sweeping Double-Tier Golden Pagoda Roof with upturned eaves & Chiwen dragon-tail ridge finials
@@ -1419,7 +1451,7 @@ export function buildXianxiaDiorama(
   roof1.scale.set(0.64, 1, 1.32);
   roof1.position.set(0, 7.65, 0);
   roof1.castShadow = true;
-  gateGroup.add(roof1);
+  portraitOccluderGroup.add(roof1);
 
   // Upturned golden corner eave flourishes on tier 1
   const eaveCurlGeo = new THREE.ConeGeometry(0.42, 1.15, 4);
@@ -1429,38 +1461,38 @@ export function buildXianxiaDiorama(
       curl.position.set(ex, 7.05, ez);
       curl.rotation.z = ex > 0 ? -0.65 : 0.65;
       curl.rotation.x = ez > 0 ? 0.55 : -0.55;
-      gateGroup.add(curl);
+      portraitOccluderGroup.add(curl);
     }
   }
 
   const midNeck = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.85, 5.6), darkTimberMat);
   midNeck.position.set(0, 8.45, 0);
-  gateGroup.add(midNeck);
+  portraitOccluderGroup.add(midNeck);
 
   const roof2 = new THREE.Mesh(new THREE.ConeGeometry(3.9, 1.75, 4), goldRoofMat);
   roof2.rotation.y = Math.PI / 4;
   roof2.scale.set(0.64, 1, 1.24);
   roof2.position.set(0, 9.55, 0);
   roof2.castShadow = true;
-  gateGroup.add(roof2);
+  portraitOccluderGroup.add(roof2);
 
   // Golden top ridge beam + twin Chiwen finials + central lotus jewel spire
   const ridgeBeam = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.38, 4.4), goldTrimMat);
   ridgeBeam.position.set(0, 10.38, 0);
-  gateGroup.add(ridgeBeam);
+  portraitOccluderGroup.add(ridgeBeam);
 
   for (const fz of [-2.15, 2.15]) {
     const chiwen = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.92, 4), goldRoofMat);
     chiwen.position.set(0, 10.75, fz);
     chiwen.rotation.x = fz > 0 ? 0.42 : -0.42;
-    gateGroup.add(chiwen);
+    portraitOccluderGroup.add(chiwen);
   }
   const gateSpire = new THREE.Mesh(new THREE.OctahedronGeometry(0.45, 0), goldRoofMat);
   gateSpire.scale.set(0.75, 1.55, 0.75);
   gateSpire.position.set(0, 11.05, 0);
-  gateGroup.add(gateSpire);
+  portraitOccluderGroup.add(gateSpire);
 
-  // ---- LUMINOUS ROTATING GOLDEN BAGUA SEAL + CRISP 3D GOLDEN HALO FRAME ----
+  // ---- LUMINOUS ROTATING GOLDEN BAGUA SEAL + CRISP 3D GOLDEN HALO FRAME (Landscape vertical; replaced by horizontal threshold seal in portrait!) ----
   const baguaTex = createBaguaTexture('#ffd566');
   const baguaDisc = new THREE.Mesh(
     new THREE.PlaneGeometry(5.15, 5.15),
@@ -1468,6 +1500,7 @@ export function buildXianxiaDiorama(
       map: baguaTex,
       color: 0xffffff,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
       transparent: true,
       opacity: 0.96,
       depthWrite: false,
@@ -1476,7 +1509,26 @@ export function buildXianxiaDiorama(
   baguaDisc.rotation.y = Math.PI / 2;
   baguaDisc.position.set(0.95, 3.35, 0);
   baguaDisc.userData.noBatch = true;
-  gateGroup.add(baguaDisc);
+  portraitOccluderGroup.add(baguaDisc);
+
+  // Horizontal threshold Bagua medallion embedded flush on the Sanctuary terrace floor for 9:16 portrait mode
+  const portraitGroundBagua = new THREE.Mesh(
+    new THREE.PlaneGeometry(6.2, 6.2),
+    new THREE.MeshBasicMaterial({
+      map: baguaTex,
+      color: 0xffdf7a,
+      side: THREE.DoubleSide,
+      forceSinglePass: true,
+      transparent: true,
+      opacity: 0.88,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  portraitGroundBagua.rotation.x = -Math.PI / 2;
+  portraitGroundBagua.position.set(1.4, 0.12, 0);
+  portraitGroundBagua.userData.noBatch = true;
+  portraitLowGateGroup.add(portraitGroundBagua);
 
   // Soft warm golden additive halo bloom behind the Bagua seal
   const baguaBackGlow = new THREE.Mesh(
@@ -1484,6 +1536,7 @@ export function buildXianxiaDiorama(
     new THREE.MeshBasicMaterial({
       color: 0xffcf56,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
       transparent: true,
       opacity: 0.22,
       blending: THREE.AdditiveBlending,
@@ -1492,7 +1545,7 @@ export function buildXianxiaDiorama(
   );
   baguaBackGlow.rotation.y = Math.PI / 2;
   baguaBackGlow.position.set(0.84, 3.35, 0);
-  gateGroup.add(baguaBackGlow);
+  portraitOccluderGroup.add(baguaBackGlow);
 
   // Crisp 3D Golden Octagonal Halo Frame cradling the rotating Bagua seal
   const haloFrameGroup = new THREE.Group();
@@ -1513,7 +1566,7 @@ export function buildXianxiaDiorama(
     stud.position.set(Math.cos(a) * 2.66, Math.sin(a) * 2.66, 0);
     haloFrameGroup.add(stud);
   }
-  gateGroup.add(haloFrameGroup);
+  portraitOccluderGroup.add(haloFrameGroup);
 
   // Sanctuary Wing Curtain Walls linking Gate to Twin Watchtowers
   for (const side of [-1, 1]) {
@@ -1532,34 +1585,34 @@ export function buildXianxiaDiorama(
     gateGroup.add(wingGold);
   }
 
-  // Rear Sanctuary Temple Hall silhouette behind the Gate (rich upper-left architectural framing)
+  // Rear Sanctuary Temple Hall silhouette behind the Gate (rich upper-left architectural framing in landscape; hidden in portrait!)
   const rearHall = new THREE.Mesh(new THREE.BoxGeometry(4.2, 5.2, 13.5), bridgeBodyMat);
   rearHall.position.set(-4.6, 2.6, 0);
   rearHall.receiveShadow = true;
-  gateGroup.add(rearHall);
+  portraitOccluderGroup.add(rearHall);
 
   const rearRoof1 = new THREE.Mesh(new THREE.ConeGeometry(8.6, 2.3, 4), jadeRoofMat);
   rearRoof1.rotation.y = Math.PI / 4;
   rearRoof1.scale.set(0.55, 1, 1.38);
   rearRoof1.position.set(-4.6, 6.2, 0);
-  gateGroup.add(rearRoof1);
+  portraitOccluderGroup.add(rearRoof1);
 
   const rearRoof2 = new THREE.Mesh(new THREE.ConeGeometry(5.6, 1.85, 4), jadeRoofMat);
   rearRoof2.rotation.y = Math.PI / 4;
   rearRoof2.scale.set(0.55, 1, 1.32);
   rearRoof2.position.set(-4.6, 7.85, 0);
-  gateGroup.add(rearRoof2);
+  portraitOccluderGroup.add(rearRoof2);
 
   const rearRidge = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.3, 6.4), goldTrimMat);
   rearRidge.position.set(-4.6, 8.75, 0);
-  gateGroup.add(rearRidge);
+  portraitOccluderGroup.add(rearRidge);
 
   // Warm glowing sanctuary hall window panels
   const windowGlowMat = new THREE.MeshBasicMaterial({ color: 0xffd782 });
   for (const wz of [-4.2, 0, 4.2]) {
     const win = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.35, 1.15), windowGlowMat);
     win.position.set(-2.46, 3.4, wz);
-    gateGroup.add(win);
+    portraitOccluderGroup.add(win);
   }
 
   // ---- TWIN WATCHTOWERS + SWAYING JADE & GOLD BANNERS ----
@@ -1671,20 +1724,12 @@ export function buildXianxiaDiorama(
 
   dioramaGroup.add(gateGroup);
 
-  // ==================== 5. GLOWING CYAN SANCTUARY ENERGY BARRIER ====================
-  const gateBarrier = new THREE.Mesh(
-    new THREE.PlaneGeometry(25.6, 4.2),
-    new THREE.MeshBasicMaterial({
-      color: 0x38e8d8,
-      transparent: true,
-      opacity: 0.24,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    })
-  );
+  // ==================== 5. ANIMATED GUOCHAO TAOIST WARD BARRIER ====================
+  const wardBarrierMat = createSanctuaryWardShaderMaterial();
+  const gateBarrier = new THREE.Mesh(new THREE.PlaneGeometry(25.6, 4.4), wardBarrierMat);
   gateBarrier.rotation.y = Math.PI / 2;
-  gateBarrier.position.set(ARENA_BOUNDS.gateX, 2.1, 0);
+  gateBarrier.position.set(ARENA_BOUNDS.gateX, 2.2, 0);
+  gateBarrier.renderOrder = 7;
   scene.add(gateBarrier);
 
   const barrierLine = new THREE.Mesh(
@@ -1695,9 +1740,9 @@ export function buildXianxiaDiorama(
   dioramaGroup.add(barrierLine);
 
   // ==================== 6. DRAMATIC CANYON CLIFFS, JADE PINES & LANTERNS ====================
-  const cliffMatDark = flatMat(0x132933, { roughness: 0.92 });
-  const cliffMatMid = flatMat(0x1c3a44, { roughness: 0.88 });
-  const cliffMatRed = flatMat(0x2f1614, { emissive: 0x54160a, emissiveIntensity: 0.4, roughness: 0.9 });
+  const cliffMatDark = flatMat(0x2b4e5e, { roughness: 0.88 });
+  const cliffMatMid = flatMat(0x3c6675, { roughness: 0.85 });
+  const cliffMatRed = flatMat(0x5c2c26, { emissive: 0x6e2010, emissiveIntensity: 0.42, roughness: 0.86 });
   const magmaCrackMat = new THREE.MeshBasicMaterial({ color: 0xff6b2b });
 
   const cliffSpecs: [number, number, number, number, number, boolean][] = [
@@ -1741,9 +1786,9 @@ export function buildXianxiaDiorama(
   }
 
   // Stylized Multi-Tiered Low-Poly Jade Pines near Sanctuary (canopies cast soft shadows)
-  const pineMat = flatMat(0x2a6e53, { roughness: 0.82 });
-  const pineLightMat = flatMat(0x3a8b68, { roughness: 0.78 });
-  const trunkMat = flatMat(0x4d3424, { roughness: 0.88 });
+  const pineMat = flatMat(0x358a66, { roughness: 0.8 });
+  const pineLightMat = flatMat(0x4aad80, { roughness: 0.76 });
+  const trunkMat = flatMat(0x63442e, { roughness: 0.86 });
   for (const [px, pz, scale] of [
     [-26.5, -15.2, 1.15],
     [-21.2, -16.2, 0.95],
@@ -1871,6 +1916,7 @@ export function buildXianxiaDiorama(
   const crysRingMat = new THREE.MeshBasicMaterial({
     color: 0x7ef9ff,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
     transparent: true,
     opacity: 0.72,
   });
@@ -1894,56 +1940,179 @@ export function buildXianxiaDiorama(
     floatingCrystals.push(c);
   }
 
-  // ==================== 7. DRIFTING LOW-POLY CLOUD BANKS & DEEP CANYON MIST ====================
-  // Deep glowing canyon mist layers beneath the arched bridge for dramatic vertical depth
-  const mistSanctuary = new THREE.Mesh(
-    new THREE.PlaneGeometry(76, 68),
-    new THREE.MeshBasicMaterial({
-      color: 0x165f70,
-      transparent: true,
-      opacity: 0.26,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    })
+  // ==================== 7. GUOCHAO INK MOUNTAIN HORIZON CYCLORAMA & SCROLLING CLOUD SEA ====================
+  // 1-DC 360° Curved Ink Mountain Horizon Cyclorama (`env_horizon_ink_vista.jpg`, toneMapped=false so distant clouds stay luminous!)
+  const horizonMat = new THREE.MeshBasicMaterial({
+    map: vfxPack.horizonVista,
+    color: initPal.horizon,
+    side: THREE.BackSide,
+    fog: false,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const horizonDome = new THREE.Mesh(
+    new THREE.CylinderGeometry(68, 68, 46, 28, 1, true),
+    horizonMat
   );
-  mistSanctuary.rotation.x = -Math.PI / 2;
-  mistSanctuary.position.set(-12, -8.8, 0);
-  dioramaGroup.add(mistSanctuary);
+  horizonDome.position.set(2, 6.5, 0);
+  horizonDome.renderOrder = -2;
+  scene.add(horizonDome);
 
-  const mistVolcanic = new THREE.Mesh(
-    new THREE.PlaneGeometry(52, 64),
-    new THREE.MeshBasicMaterial({
-      color: 0xa83214,
-      transparent: true,
-      opacity: 0.2,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    })
-  );
-  mistVolcanic.rotation.x = -Math.PI / 2;
-  mistVolcanic.position.set(28, -9.2, 0);
-  dioramaGroup.add(mistVolcanic);
+  // 1-DC Scrolling Guochao Ink Cloud Sea (`env_ink_cloud_sea.webp`, replaces flat solid mist planes -> -1 DC!)
+  const cloudSeaMat = new THREE.MeshBasicMaterial({
+    map: vfxPack.cloudSea,
+    color: initPal.cloud,
+    transparent: true,
+    opacity: 0.62,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const cloudSeaMesh = new THREE.Mesh(new THREE.PlaneGeometry(156, 132), cloudSeaMat);
+  cloudSeaMesh.rotation.x = -Math.PI / 2;
+  cloudSeaMesh.position.set(4, -9.2, 0);
+  cloudSeaMesh.onBeforeRender = () => {
+    const t = performance.now() * 0.000045;
+    if (vfxPack.cloudSea) {
+      vfxPack.cloudSea.offset.set(t, t * 0.45);
+    }
+  };
+  scene.add(cloudSeaMesh);
 
-  const mistDeep = new THREE.Mesh(
-    new THREE.PlaneGeometry(140, 110),
-    new THREE.MeshBasicMaterial({
-      color: 0x0e4d5e,
-      transparent: true,
-      opacity: 0.34,
-      depthWrite: false,
-    })
-  );
-  mistDeep.rotation.x = -Math.PI / 2;
-  mistDeep.position.set(4, -14.2, 0);
-  dioramaGroup.add(mistDeep);
-
+  const chasmFloorMat = new THREE.MeshBasicMaterial({ color: initPal.bg });
   const chasmFloor = new THREE.Mesh(
-    new THREE.PlaneGeometry(160, 125),
-    new THREE.MeshBasicMaterial({ color: 0x06131a })
+    new THREE.PlaneGeometry(168, 136),
+    chasmFloorMat
   );
   chasmFloor.rotation.x = -Math.PI / 2;
-  chasmFloor.position.set(4, -19.5, 0);
+  chasmFloor.position.set(4, -17.5, 0);
   dioramaGroup.add(chasmFloor);
+
+  // 6-Realm Atmosphere Palette + Dynamic Combat Mood Director (Boss Storm / Ultimate Ascension / Torch Flicker!)
+  const godRays = createSanctuaryGodRays();
+  scene.add(godRays.mesh);
+
+  const edgeMist = createCourtyardEdgeMist();
+  scene.add(edgeMist.mesh);
+
+  const brazierFx = createBrazierFlamesAndEmbers([
+    [-19.5, 1.85, -12.8, 1.15],
+    [-19.5, 1.85, 12.8, 1.15],
+    [-6.0, 1.32, -12.66, 0.98],
+    [-6.0, 1.32, 12.66, 0.98],
+    [12.0, 1.32, -12.66, 0.98],
+    [12.0, 1.32, 12.66, 0.98],
+  ]);
+  scene.add(brazierFx.group);
+
+  const ambientMotes = createEnhancedAmbientMotes();
+  scene.add(ambientMotes.points);
+
+  const driftingPetals = createDriftingCourtyardPetals();
+  scene.add(driftingPetals.mesh);
+
+  let activeRealmPal = REALM_ATMOSPHERE_SPECS.qingyun;
+  let moodBossWeight = 0;
+  let moodPhase2Weight = 0;
+  let moodUltWeight = 0;
+  const scratchColorA = new THREE.Color();
+  const scratchColorB = new THREE.Color();
+  const bossFogTint = new THREE.Color(0x3a1828);
+  const bossDemonTint = new THREE.Color(0xff3824);
+  const bossRayTint = new THREE.Color(0xff8c66);
+  const ultRayTint = new THREE.Color(0xfff0a8);
+  const ultSunTint = new THREE.Color(0xfff6cf);
+
+  const setRealmAtmosphere = (realmId: RealmId): void => {
+    const pal = REALM_ATMOSPHERE_SPECS[realmId] ?? REALM_ATMOSPHERE_SPECS.qingyun;
+    activeRealmPal = pal;
+    if (scene.background instanceof THREE.Color) scene.background.setHex(pal.bg);
+    if (scene.fog instanceof THREE.FogExp2) {
+      scene.fog.color.setHex(pal.fog);
+      scene.fog.density = pal.fogDensity;
+    }
+    hemi.color.setHex(pal.hemiSky);
+    hemi.groundColor.setHex(pal.hemiGround);
+    hemi.intensity = pal.hemiIntensity * liteBoostHemi;
+    sun.color.setHex(pal.sunColor);
+    sun.intensity = pal.sunIntensity * liteBoostSun;
+    horizonMat.color.setHex(pal.horizon);
+    deckTopMat.color.setHex(pal.floor);
+    terraceTopMat.color.setHex(pal.floor);
+    cloudSeaMat.color.setHex(pal.cloud);
+    chasmFloorMat.color.setHex(pal.bg);
+    demonGlow.color.setHex(pal.demonLight);
+    demonGlow.intensity = pal.demonIntensity;
+    godRays.material.uniforms.uColor.value.setHex(pal.godRayColor);
+    godRays.material.uniforms.uIntensity.value = pal.godRayIntensity;
+    edgeMist.material.uniforms.uColor.value.setHex(pal.mistColor);
+    edgeMist.material.uniforms.uOpacity.value = pal.mistOpacity;
+    ambientMotes.material.uniforms.uColorA.value.setHex(pal.moteColorA);
+    ambientMotes.material.uniforms.uColorB.value.setHex(pal.moteColorB);
+    ambientMotes.material.uniforms.uCell.value = pal.moteCell;
+    driftingPetals.material.uniforms.uColor.value.setHex(pal.petalColor);
+  };
+
+  const updateAtmosphere = (mood: CombatMoodInput): void => {
+    const t = mood.elapsed;
+    const lerpRate = Math.min(1, Math.max(0.01, mood.dt) * 2.6);
+    moodBossWeight += ((mood.bossActive ? 1 : 0) - moodBossWeight) * lerpRate;
+    moodPhase2Weight += ((mood.bossPhase2 ? 1 : 0) - moodPhase2Weight) * lerpRate;
+    moodUltWeight += ((mood.ultimateActive ? 1 : 0) - moodUltWeight) * (lerpRate * 1.4);
+
+    // 1. Update GPU shaders
+    godRays.material.uniforms.uTime.value = t;
+    edgeMist.material.uniforms.uTime.value = t;
+    brazierFx.flameMat.uniforms.uTime.value = t;
+    brazierFx.emberMat.uniforms.uTime.value = t;
+    ambientMotes.material.uniforms.uTime.value = t;
+    driftingPetals.material.uniforms.uTime.value = t;
+    wardBarrierMat.uniforms.uTime.value = t;
+    wardBarrierMat.uniforms.uFlash.value = mood.gateFlash;
+    wardBarrierMat.uniforms.uLowHp.value = mood.lowHpRatio;
+
+    // 2. Organic dual-harmonic torchlight flicker on palace lanterns & Sanctuary Gate bounce
+    const pulseA = Math.sin(t * 7.8) * 0.28 + Math.sin(t * 13.4) * 0.16;
+    const pulseB = Math.cos(t * 8.6 + 1.4) * 0.28 + Math.sin(t * 12.1 + 0.9) * 0.16;
+    if (lanternLights[0]) lanternLights[0].intensity = 3.25 + pulseA;
+    if (lanternLights[1]) lanternLights[1].intensity = 3.25 + pulseB;
+    sanctuaryGlow.intensity = 4.6 + Math.sin(t * 3.4) * 0.42 + moodUltWeight * 3.2;
+
+    // 3. Smooth Combat Mood Modulation: Boss Crimson Storm vs Ultimate Celestial Gold Ascension!
+    const pal = activeRealmPal;
+    if (scene.fog instanceof THREE.FogExp2) {
+      scratchColorA.setHex(pal.fog).lerp(bossFogTint, moodBossWeight * 0.34 + moodPhase2Weight * 0.24);
+      scene.fog.color.copy(scratchColorA);
+      scene.fog.density = pal.fogDensity * (1 + moodBossWeight * 0.14 + moodPhase2Weight * 0.14 - moodUltWeight * 0.16);
+    }
+
+    scratchColorA.setHex(pal.demonLight).lerp(bossDemonTint, moodBossWeight * 0.45 + moodPhase2Weight * 0.35);
+    demonGlow.color.copy(scratchColorA);
+    demonGlow.intensity = pal.demonIntensity * (1 + moodBossWeight * 0.32 + moodPhase2Weight * 0.42);
+
+    scratchColorA.setHex(pal.sunColor).lerp(ultSunTint, moodUltWeight * 0.72);
+    sun.color.copy(scratchColorA);
+    sun.intensity = pal.sunIntensity * liteBoostSun * (1 - moodPhase2Weight * 0.08 + moodUltWeight * 0.22);
+
+    scratchColorA.setHex(pal.godRayColor).lerp(bossRayTint, moodPhase2Weight * 0.48);
+    scratchColorB.copy(scratchColorA).lerp(ultRayTint, moodUltWeight * 0.75);
+    godRays.material.uniforms.uColor.value.copy(scratchColorB);
+    godRays.material.uniforms.uIntensity.value =
+      pal.godRayIntensity * (1 + moodUltWeight * 0.85 + moodBossWeight * 0.12);
+
+    ambientMotes.material.uniforms.uSpeedMult.value = 1.0 + moodUltWeight * 1.45 + moodPhase2Weight * 0.55;
+    ambientMotes.material.uniforms.uOpacity.value = 0.78 + moodUltWeight * 0.22;
+  };
+
+  const setAtmosphereEcoMode = (eco: boolean): void => {
+    edgeMist.mesh.visible = !eco;
+    driftingPetals.mesh.visible = !eco;
+  };
+
+  // Batch portrait occluder & low-gate groups independently & preserve toggleability during full diorama batching
+  batchStaticMeshesInRoot(portraitOccluderGroup);
+  portraitOccluderGroup.userData.noBatch = true;
+  batchStaticMeshesInRoot(portraitLowGateGroup);
+  portraitLowGateGroup.userData.noBatch = true;
 
   // Batch all static diorama meshes (~400 loose meshes -> ~30 merged DrawCalls, 0 visual drift!)
   batchStaticMeshesInRoot(dioramaGroup);
@@ -2011,10 +2180,18 @@ export function buildXianxiaDiorama(
   scene.add(cloudTopInstanced);
   scene.add(cloudBottomInstanced);
 
-  // 8. Floating Golden Ambient Qi Dust Motes drifting across the miniature diorama
-  scene.add(createAmbientQiMotes());
-
-  return { gateBarrier, baguaDisc, lanternLights, floatingCrystals };
+  return {
+    gateBarrier,
+    baguaDisc,
+    lanternLights,
+    floatingCrystals,
+    portraitOccluderGroup,
+    portraitLowGateGroup,
+    portraitGroundBagua,
+    setRealmAtmosphere,
+    updateAtmosphere,
+    setAtmosphereEcoMode,
+  };
 }
 
 /**
@@ -2068,6 +2245,7 @@ export function createHeroVisual(): HeroVisual {
       map: heroRuneTex,
       color: 0x5ce1e6,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
       transparent: true,
       opacity: 0.92,
       blending: THREE.AdditiveBlending,
@@ -2095,40 +2273,168 @@ export function createHeroVisual(): HeroVisual {
   };
   bodyGroup.add(spriteMesh);
 
+  // 4b. Wave-1 Golden Astral Dharma Avatar (additive projection rising behind Hero during 6s Ultimate!)
+  const dharmaTex = loadMetaArtSpriteTexture('hero_dharma_avatar.png', 0x000000);
+  const dharmaGeo = new THREE.PlaneGeometry(7.2, 7.2);
+  dharmaGeo.translate(0, 3.6, 0);
+  const dharmaMat = new THREE.MeshBasicMaterial({
+    map: dharmaTex,
+    color: 0xffefaa,
+    transparent: true,
+    opacity: 0.0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    forceSinglePass: true,
+  });
+  const dharmaAvatarMesh = new THREE.Mesh(dharmaGeo, dharmaMat);
+  dharmaAvatarMesh.position.set(-0.55, 0.35, -0.42);
+  dharmaAvatarMesh.visible = false;
+  dharmaAvatarMesh.renderOrder = 14;
+  bodyGroup.add(dharmaAvatarMesh);
+
   root.add(bodyGroup);
 
-  // 5. Sculpted 3D Orbital Flying Swords (faceted diamond blade + golden crossguard + pommel!)
+  // 5. High-Density Sculpted 3D Orbital Han-Jian Swords (1 DC per blade, Damascus Xuan-Tie PBR + gilded fuller runes!)
   const orbitGroup = new THREE.Group();
   orbitGroup.position.y = 1.12;
   const orbitSwords: THREE.Mesh[] = [];
 
-  const orbitBladeGeo = createDiamondBladeGeometry(1.42, 0.155, 0.075, -0.36);
-  const orbitBladeMat = flatMat(0xffe67a, {
-    emissive: 0xf59e0b,
-    emissiveIntensity: 1.0,
-    roughness: 0.26,
-    metalness: 0.48,
+  const orbitSwordGeo = createHeroHanJianGeometry();
+  const orbitSwordMat = createSwordPbrMaterial({
+    tintHex: 0xffffff,
+    emissiveHex: 0xffcc55,
+    emissiveIntensity: 1.05,
+    repeatX: 1,
+    repeatY: 1.35,
   });
 
   for (let i = 0; i < 12; i++) {
-    const sw = createSculptedSwordMesh({
-      bladeGeo: orbitBladeGeo,
-      bladeMat: orbitBladeMat,
-      guardMat: goldMat,
-      gripMat: darkGripMat,
-      pommelMat: cyanAccentMat,
-      guardX: -0.36,
-      guardSpan: 0.58,
-      gripLength: 0.3,
-      pommelRadius: 0.085,
-    });
+    const sw = new THREE.Mesh(orbitSwordGeo, orbitSwordMat);
+    sw.scale.setScalar(0.84);
     sw.visible = i < 4;
     orbitGroup.add(sw);
     orbitSwords.push(sw);
   }
   root.add(orbitGroup);
 
-  return { root, bodyGroup, swordBoard, orbitGroup, orbitSwords, auraRing, spriteMesh };
+  void goldMat;
+  void cyanAccentMat;
+  void darkGripMat;
+
+  return { root, bodyGroup, swordBoard, orbitGroup, orbitSwords, auraRing, spriteMesh, dharmaAvatarMesh };
+}
+
+/**
+ * Route A Tactical 3D Golden Focus Reticle: marks player-tapped Boss / Minion / Ground point.
+ */
+export function createFocusReticleVisual(): FocusReticleVisual {
+  const root = new THREE.Group();
+  root.visible = false;
+
+  const runeTex = getCachedSceneRuneTexture('#fde047');
+  const outerRing = new THREE.Mesh(
+    new THREE.PlaneGeometry(3.8, 3.8),
+    new THREE.MeshBasicMaterial({
+      map: runeTex,
+      color: 0xfde047,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      forceSinglePass: true,
+    })
+  );
+  outerRing.rotation.x = -Math.PI / 2;
+  outerRing.position.y = 0.09;
+  outerRing.renderOrder = 8;
+  root.add(outerRing);
+
+  const innerRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.75, 1.05, 28),
+    new THREE.MeshBasicMaterial({
+      color: 0x7ef9ff,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      forceSinglePass: true,
+    })
+  );
+  innerRing.rotation.x = -Math.PI / 2;
+  innerRing.position.y = 0.1;
+  innerRing.renderOrder = 9;
+  root.add(innerRing);
+
+  return { root, outerRing, innerRing };
+}
+
+/**
+ * Route A Live 3D Tower Drag-Placement Ghost Ring: previews tower range & drop location under finger.
+ */
+export function createTowerGhostVisual(): TowerGhostVisual {
+  const root = new THREE.Group();
+  root.visible = false;
+
+  const rangeMat = new THREE.MeshBasicMaterial({
+    color: 0x7ef9ff,
+    transparent: true,
+    opacity: 0.78,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    forceSinglePass: true,
+  });
+  const rangeRing = new THREE.Mesh(new THREE.RingGeometry(7.2, 7.65, 44), rangeMat);
+  rangeRing.rotation.x = -Math.PI / 2;
+  rangeRing.position.y = 0.11;
+  rangeRing.renderOrder = 9;
+  root.add(rangeRing);
+
+  const coreMat = new THREE.MeshBasicMaterial({
+    map: getCachedSceneRuneTexture('#7ef9ff'),
+    color: 0x7ef9ff,
+    transparent: true,
+    opacity: 0.86,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    forceSinglePass: true,
+  });
+  const coreDisc = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 3.2), coreMat);
+  coreDisc.rotation.x = -Math.PI / 2;
+  coreDisc.position.y = 0.12;
+  coreDisc.renderOrder = 10;
+  root.add(coreDisc);
+
+  const beaconMat = new THREE.MeshBasicMaterial({
+    color: 0xfde047,
+    transparent: true,
+    opacity: 0.42,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    forceSinglePass: true,
+  });
+  const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.85, 4.6, 12, 1, true), beaconMat);
+  beacon.position.y = 2.35;
+  beacon.renderOrder = 10;
+  root.add(beacon);
+
+  return {
+    root,
+    rangeRing,
+    coreDisc,
+    beacon,
+    setAppearance: (colorHex: number, valid: boolean) => {
+      const col = valid ? colorHex : 0xff4d6d;
+      rangeMat.color.setHex(col);
+      coreMat.color.setHex(col);
+      beaconMat.color.setHex(valid ? 0xfde047 : 0xff4d6d);
+    },
+  };
 }
 
 /**
@@ -2154,8 +2460,8 @@ export function createTowerVisual(spec: TowerSpec): TowerVisual {
   // 1. Soft 3D Grounded Contact Shadow Disc
   root.add(createGroundedShadowDisc(1.78, 0.032, 0.86));
 
-  // 2. Crisp Rotating Xianxia Rune Circle tactical ground range ring
-  const runeTex = createRuneCircleTexture(hexToCss(spec.colorHex));
+  // 2. Crisp Rotating Xianxia Rune Circle tactical ground range ring (cached GPU texture)
+  const runeTex = getCachedSceneRuneTexture(hexToCss(spec.colorHex));
   const ringSize = spec.range * 0.88;
   const rangeRing = new THREE.Mesh(
     new THREE.PlaneGeometry(ringSize, ringSize),
@@ -2163,6 +2469,7 @@ export function createTowerVisual(spec: TowerSpec): TowerVisual {
       map: runeTex,
       color: 0xffffff,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
       transparent: true,
       opacity: 0.64,
       blending: THREE.AdditiveBlending,
@@ -2186,22 +2493,18 @@ export function createTowerVisual(spec: TowerSpec): TowerVisual {
   pedTrim.position.y = 0.09;
   staticGroup.add(pedTrim);
 
-  // 4. HD-2D Illuminated Pagoda Tower Sprite Billboard (cohesive across all 3 tower kinds!)
-  const towerTex = loadSpriteTexture('./assets/sprites/tower_thunder_pagoda.png');
-  const towerTint =
-    spec.kind === 'thunder_pagoda'
-      ? 0xffffff
-      : spec.kind === 'frost_altar'
-        ? 0x9cf0ff
-        : 0xffe8a3;
-
+  // 4. Bespoke 2×2 HD-2D Spirit Tower Atlas (`towers_atlas.png`, per-geometry UV -> ZERO texture `.offset` mutation!)
+  const towerTex = loadSpriteTexture('./assets/sprites/towers_atlas.png');
   const spriteMesh = createHd2dSpriteMesh(towerTex, 4.15, 4.15, {
-    color: towerTint,
+    color: 0xffffff,
     emissive: spec.colorHex,
     emissiveIntensity: 0.24,
     roughness: 0.82,
     metalness: 0.05,
   });
+  const towerCol = spec.kind === 'frost_altar' || spec.kind === 'prism_mirror' ? 1 : 0;
+  const towerRow = spec.kind === 'sword_monolith' || spec.kind === 'prism_mirror' ? 1 : 0;
+  setPlaneAtlasCellUv(spriteMesh.geometry as THREE.PlaneGeometry, towerCol, towerRow, 2, 2, 0.012);
   spriteMesh.position.set(0, 0.06, 0.04);
   root.add(spriteMesh);
 
@@ -2416,7 +2719,7 @@ export function createBossVisual(element: ElementType, bossId?: string): BossVis
   const floorGlow = new THREE.Mesh(
     new THREE.PlaneGeometry(6.8, 6.8),
     new THREE.MeshBasicMaterial({
-      map: createGlowParticleTexture(),
+      map: getCachedSceneGlowTexture(),
       color: meta.colorHex,
       transparent: true,
       opacity: 0.32,
@@ -2428,8 +2731,16 @@ export function createBossVisual(element: ElementType, bossId?: string): BossVis
   floorGlow.position.y = 0.045;
   root.add(floorGlow);
 
-  // 2. Towering Dedicated HD-2D Boss Sprite Billboard (pure white base preserves bespoke artwork colors!)
-  const bossTex = loadSpriteTexture(resolveBossSpriteUrl(element, bossId));
+  // 2. Towering Dedicated HD-2D Boss Sprite Billboard (Ch.6-30 Bosses stream from `subpackages/meta_art/`!)
+  const bossSpriteUrl = resolveBossSpriteUrl(element, bossId);
+  const bossFileName = bossSpriteUrl.split('/').pop() ?? 'boss_flame_lord.png';
+  const isMetaArtBoss =
+    bossFileName !== 'boss_flame_lord.png' &&
+    bossFileName !== 'boss_ancient_treant.png' &&
+    bossFileName !== 'boss_iron_golem.png';
+  const bossTex = isMetaArtBoss
+    ? loadMetaArtSpriteTexture(bossFileName, meta.colorHex)
+    : loadSpriteTexture(bossSpriteUrl);
   const spriteMesh = createHd2dSpriteMesh(bossTex, 7.6, 7.6, {
     color: 0xffffff,
     emissive: meta.colorHex,
@@ -2492,14 +2803,15 @@ export function createBossVisual(element: ElementType, bossId?: string): BossVis
   );
   shieldMesh.add(shieldWire);
 
-  // Ornate rotating equatorial elemental rune halo attached to shieldMesh
-  const bossRuneTex = createRuneCircleTexture(meta.cssColor);
+  // Ornate rotating equatorial elemental rune halo attached to shieldMesh (cached GPU texture)
+  const bossRuneTex = getCachedSceneRuneTexture(meta.cssColor);
   const equatorialHalo = new THREE.Mesh(
     new THREE.PlaneGeometry(9.6, 9.6),
     new THREE.MeshBasicMaterial({
       map: bossRuneTex,
       color: 0xffffff,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
       transparent: true,
       opacity: 0.78,
       blending: THREE.AdditiveBlending,

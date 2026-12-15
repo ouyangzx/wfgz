@@ -4,6 +4,12 @@ node_modules/
 # Build artifacts
 dist/
 dist-minigame/
+dist-minigame-bundle/
+
+# Python cache & raw AI source plates
+__pycache__/
+*.py[cod]
+scripts/source_plates/
 
 # Local tooling / graph cache
 .graphflow/
@@ -15,3 +21,5 @@ Thumbs.db
 # Logs & local env secrets
 *.log
 .env*
+*.jks
+*.keystore

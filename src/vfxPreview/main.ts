@@ -1,6 +1,7 @@
 import './style.css';
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
@@ -14,13 +15,15 @@ import {
 } from '../xianxia/core/elementalField';
 import { ElementType } from '../xianxia/core/types';
 import {
+  attachOptionalGlbOverride,
+  createCourtyardFloorPbrMaterial,
+  createSwordPbrMaterial,
+} from '../xianxia/render/assets';
+import {
   createElementalFieldGroundShaderMaterial,
   createFresnelShieldShaderMaterial,
 } from '../xianxia/render/shaders';
-import {
-  createBaguaTexture,
-  createStoneTileTexture,
-} from '../xianxia/render/textures';
+import { createHeroHanJianGeometry } from '../xianxia/render/vfxGeometry';
 import {
   CastSealSystem,
   DragonRibbonTrail,
@@ -46,8 +49,8 @@ import {
   buildSwordDomainMesh,
   buildTowerLaserFence,
   buildTriTowerArrayMesh,
-  createFlyingSwordGeometry,
   disposeVfxObject,
+  getCachedBaguaTexture,
   getCachedFrostIceTexture,
   updateBlackHoleMesh,
   updateFlameVortexMesh,
@@ -63,6 +66,7 @@ import {
   updateTriTowerArrayMesh,
 } from '../xianxia/render/vfx';
 import {
+  IceDragonFlightMode,
   ReactionVisualKind,
   buildAbsoluteZeroDomeMesh,
   buildAncientFurnaceMesh,
@@ -73,6 +77,7 @@ import {
   buildFusionSwordFireMesh,
   buildFusionSwordIceMesh,
   buildIceCometLanceMesh,
+  buildIceDragonV2Mesh,
   buildMeteorSlamV2Mesh,
   buildMyriadSwordArrayMesh,
   buildPantianSealMesh,
@@ -88,6 +93,7 @@ import {
   updateFusionSwordFireMesh,
   updateFusionSwordIceMesh,
   updateIceCometLanceMesh,
+  updateIceDragonV2Mesh,
   updateMeteorSlamV2Mesh,
   updateMyriadSwordArrayMesh,
   updatePantianSealMesh,
@@ -252,6 +258,14 @@ class VfxPreviewStudio {
     this.scene.background = new THREE.Color(0x060f14);
     this.scene.fog = new THREE.FogExp2(0x071319, 0.015);
 
+    // Real Studio HDR Image-Based Lighting (IBL) via RoomEnvironment + PMREMGenerator
+    // Gives metallic Shang-Zhou bronze swords/furnaces & crystal dragon scales crisp physical reflections!
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environment = envTex;
+    this.scene.environmentIntensity = 1.2;
+    pmrem.dispose();
+
     this.camera = new THREE.PerspectiveCamera(36, window.innerWidth / window.innerHeight, 0.5, 180);
 
     this.composer = new EffectComposer(this.renderer);
@@ -318,28 +332,23 @@ class VfxPreviewStudio {
     rim.position.set(18, 12, -14);
     this.scene.add(rim);
 
-    // Carved emerald-slate temple stone plaza using actual game texture
-    const stoneTex = createStoneTileTexture();
-    stoneTex.repeat.set(12, 8);
+    // Carved dark celadon-bluestone temple courtyard with real 512px PBR Albedo + Normal + Roughness!
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(66, 44),
-      new THREE.MeshStandardMaterial({
-        map: stoneTex,
-        roughness: 0.84,
-        metalness: 0.14,
-      })
+      createCourtyardFloorPbrMaterial()
     );
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
     this.scene.add(floor);
 
-    // Subtle stone perimeter lines & central inlaid Bagua meditation medallion
+    // Subtle inlaid Imperial Gold Bagua meditation medallion on the temple courtyard
     const baguaDecal = new THREE.Mesh(
-      new THREE.PlaneGeometry(11.5, 11.5),
+      new THREE.PlaneGeometry(11.8, 11.8),
       new THREE.MeshBasicMaterial({
-        map: createBaguaTexture('#68989e'),
+        map: getCachedBaguaTexture('#ffd670'),
+        color: 0xd8c38e,
         transparent: true,
-        opacity: 0.14,
+        opacity: 0.24,
         depthWrite: false,
       })
     );
@@ -904,30 +913,97 @@ class VfxPreviewStudio {
       return;
     }
 
-    // 8. 破空巨剑 · 天剑斩仙
+    // 8. 破空巨剑 · 太古斩仙剑（含 8 面汉剑精模近赏 / 5-DC 巨剑 / 巨剑+天剑雨）
     if (id === 'sword_giant') {
+      this.castSeals.spawnSeal(-6.2, 0, 5.4, 0xe6a23c, 0.48);
+      if (tier === 1) {
+        // Lv.1 青云御剑 · 高精 PBR 汉剑 360° 悬浮近赏台 + 5 柄汉剑展扇齐射
+        this.loopInterval = 4.2;
+        const showcaseGroup = new THREE.Group();
+        const showcaseMat = createSwordPbrMaterial({
+          tintHex: 0xffffff,
+          emissiveHex: 0xffcc55,
+          emissiveIntensity: 1.05,
+          repeatX: 1,
+          repeatY: 1.4,
+        });
+        const showcaseSword = new THREE.Mesh(createHeroHanJianGeometry(), showcaseMat);
+        showcaseSword.scale.setScalar(2.65);
+        showcaseSword.rotation.set(0.18, 0.35, 0.22);
+        showcaseGroup.add(showcaseSword);
+        attachOptionalGlbOverride('sword_han', showcaseGroup, showcaseSword, { scale: 2.65 });
+        showcaseGroup.position.set(0.6, 2.35, 0);
+        this.scene.add(showcaseGroup);
+        this.actors.push({
+          kind: 'hero_sword_showcase',
+          mesh: showcaseGroup,
+          life: 0,
+          maxLife: 4.0,
+          x: 0.6,
+          z: 0,
+          vx: 0,
+          vz: 0,
+          radius: 3.0,
+          colorHex: 0xf5c969,
+          aux: { swordMat: showcaseMat },
+        });
+
+        const angles = [-0.34, -0.17, 0, 0.17, 0.34];
+        angles.forEach((ang, idx) => {
+          this.spawnDemoProjectile({
+            x: -6.0,
+            z: (idx - 2) * 0.95,
+            angle: ang,
+            speed: 13.5,
+            element: 'metal',
+            colorHex: idx === 2 ? 0xf5c969 : 0x7dd3fc,
+            trajectory: 'straight',
+            useChakram: false,
+            scale: 1.55,
+            triggers: [],
+          });
+        });
+        return;
+      }
+
+      // Lv.3 / Lv.5: 6.8m 商周雕塑巨剑 + 2 柄护翼汉剑齐进
       this.loopInterval = 3.2;
-      this.castSeals.spawnSeal(-6.2, 0, 5.4, 0xfde047, 0.46);
-      this.slashArcs.spawnSlash(-5.5, 1.3, 0, 0, 4.4, 0xfde047, 0.28);
-      const mesh = buildGrandSwordMesh(0xfde047);
-      mesh.position.set(-5.8, 1.42, 0);
+      this.slashArcs.spawnSlash(-5.5, 1.35, 0, 0, 4.6, 0xfde047, 0.28);
+      const mesh = buildGrandSwordMesh(0xe6a23c);
+      mesh.position.set(-6.0, 1.48, 0);
       this.scene.add(mesh);
       this.actors.push({
         kind: 'grand_sword',
         mesh,
         life: 0,
-        maxLife: 1.5,
-        x: -5.8,
+        maxLife: 1.75,
+        x: -6.0,
         z: 0,
-        vx: 15.5,
+        vx: 11.8,
         vz: 0,
-        radius: 3.0,
-        colorHex: 0xfde047,
+        radius: 3.2,
+        colorHex: 0xe6a23c,
         aux: { vfxTimer: 0 },
       });
+      // Flanking upgraded Han-Jian escorts showcasing both sword tiers together
+      for (const side of [-1, 1]) {
+        this.spawnDemoProjectile({
+          x: -6.4,
+          z: side * 2.15,
+          angle: -side * 0.04,
+          speed: 14.5,
+          element: 'metal',
+          colorHex: 0xf5c969,
+          trajectory: 'straight',
+          useChakram: false,
+          scale: 1.38,
+          triggers: [],
+          isChild: true,
+        });
+      }
       if (tier === 5) {
         this.schedule(0.55, () => {
-          const rain = buildSkySwordRainMesh(5.2, 10, 0xfde047, 0x38bdf8);
+          const rain = buildSkySwordRainMesh(5.2, 12, 0xf5c969, 0x38bdf8);
           rain.position.set(4.5, 0, 0);
           this.scene.add(rain);
           this.actors.push({
@@ -940,37 +1016,87 @@ class VfxPreviewStudio {
             vx: 0,
             vz: 0,
             radius: 5.2,
-            colorHex: 0xfde047,
+            colorHex: 0xf5c969,
           });
         });
       }
       return;
     }
 
-    // 9. 双龙冰原 · 沧溟冰海
+    // 9. 双龙冰原 · 沧溟冰海（支持 Legacy 散珠平飞 vs V2 连续脊柱+鹿角龙首+3D腾跃/双龙螺旋/盘龙镇海）
     if (id === 'ice_twin') {
-      this.loopInterval = 3.6;
+      if (isLegacy) {
+        this.loopInterval = 3.6;
+        const count = tier === 1 ? 1 : 2;
+        for (let i = 0; i < count; i++) {
+          const bz = count === 2 ? (i === 0 ? -2.4 : 2.4) : 0;
+          const { group, segments } = buildIceDragonMesh(0x38bdf8, 0x7ef9ff);
+          group.position.set(-6.5, 0, bz);
+          this.scene.add(group);
+          const ribbon = new DragonRibbonTrail(-6.5, 1.18, bz, 0x38bdf8);
+          this.scene.add(ribbon.mesh);
+          this.dragonRibbons.push(ribbon);
+          this.actors.push({
+            kind: 'ice_dragon',
+            mesh: group,
+            life: 0,
+            maxLife: 2.1,
+            x: -6.5,
+            z: bz,
+            vx: 10.5,
+            vz: 0,
+            radius: 3.8,
+            colorHex: 0x38bdf8,
+            aux: { segments, ribbon, baseZ: bz, phaseOffset: i * Math.PI, erupt: false, lv5: tier === 5 },
+          });
+        }
+        return;
+      }
+
+      // V2 Sculpted Continuous-Body Ice Dragon with true 3D flight choreography!
+      const mode: IceDragonFlightMode =
+        tier === 1 ? 'leap_dive' : tier === 3 ? 'twin_helix' : 'coiling_sea';
       const count = tier === 1 ? 1 : 2;
+      const maxLife = tier === 1 ? 2.55 : tier === 3 ? 2.75 : 3.3;
+      this.loopInterval = tier === 1 ? 3.2 : tier === 3 ? 3.55 : 4.15;
+      this.castSeals.spawnSeal(-6.6, 0, tier === 5 ? 5.8 : 5.0, 0x38bdf8, 0.52);
+
       for (let i = 0; i < count; i++) {
-        const bz = count === 2 ? (i === 0 ? -2.4 : 2.4) : 0;
-        const { group, segments } = buildIceDragonMesh(0x38bdf8, 0x7ef9ff);
-        group.position.set(-6.5, 0, bz);
-        this.scene.add(group);
-        const ribbon = new DragonRibbonTrail(-6.5, 1.18, bz, 0x38bdf8);
+        const startZ = mode === 'coiling_sea' ? (i === 0 ? -1.4 : 1.4) : 0;
+        const primaryHex = i === 0 ? 0x146c94 : 0x1e40af;
+        const accentHex = i === 0 ? 0x67e8f9 : 0xbae6fd;
+        const dragonV2 = buildIceDragonV2Mesh({
+          mode,
+          phaseOffset: i * Math.PI,
+          startX: -6.8,
+          startZ,
+          primaryHex,
+          accentHex,
+        });
+        // IMPORTANT: Keep dragonV2 root at (0,0,0) because ContinuousIceDragonBody writes world-space vertices!
+        this.scene.add(dragonV2);
+
+        const ribbon = new DragonRibbonTrail(-6.8, 1.5, startZ, i === 0 ? 0x38bdf8 : 0x7ef9ff);
         this.scene.add(ribbon.mesh);
         this.dragonRibbons.push(ribbon);
+
         this.actors.push({
-          kind: 'ice_dragon',
-          mesh: group,
+          kind: 'ice_dragon_v2',
+          mesh: dragonV2,
           life: 0,
-          maxLife: 2.1,
-          x: -6.5,
-          z: bz,
-          vx: 10.5,
+          maxLife,
+          x: -6.8,
+          z: startZ,
+          vx: 0,
           vz: 0,
-          radius: 3.8,
-          colorHex: 0x38bdf8,
-          aux: { segments, ribbon, baseZ: bz, phaseOffset: i * Math.PI, erupt: false, lv5: tier === 5 },
+          radius: 4.0,
+          colorHex: i === 0 ? 0x38bdf8 : 0x7ef9ff,
+          aux: {
+            ribbon,
+            paintEl: 'water' as ElementType,
+            lv5: tier === 5,
+            isPrimary: i === 0,
+          },
         });
       }
       return;
@@ -1391,24 +1517,30 @@ class VfxPreviewStudio {
         aux: { ribbonIds: [] as number[], triggers },
       });
     } else if (this.comboTrajectory === 'slither') {
-      const { group, segments } = buildIceDragonMesh(elMeta.colorHex, 0xffffff);
-      group.position.set(-6.2, 0, 0);
-      this.scene.add(group);
-      const ribbon = new DragonRibbonTrail(-6.2, 1.18, 0, elMeta.colorHex);
+      const dragonV2 = buildIceDragonV2Mesh({
+        mode: 'leap_dive',
+        phaseOffset: 0,
+        startX: -6.4,
+        startZ: 0,
+        primaryHex: elMeta.colorHex,
+        accentHex: 0xffffff,
+      });
+      this.scene.add(dragonV2);
+      const ribbon = new DragonRibbonTrail(-6.4, 1.5, 0, elMeta.colorHex);
       this.scene.add(ribbon.mesh);
       this.dragonRibbons.push(ribbon);
       this.actors.push({
-        kind: 'ice_dragon',
-        mesh: group,
+        kind: 'ice_dragon_v2',
+        mesh: dragonV2,
         life: 0,
-        maxLife: 1.9,
-        x: -6.2,
+        maxLife: 2.35,
+        x: -6.4,
         z: 0,
-        vx: 11.5,
+        vx: 0,
         vz: 0,
-        radius: 3.4,
+        radius: 3.6,
         colorHex: elMeta.colorHex,
-        aux: { segments, ribbon, baseZ: 0, phaseOffset: 0, paintEl: this.comboElement, triggers },
+        aux: { ribbon, paintEl: this.comboElement, triggers, lv5: false, isPrimary: true },
       });
     } else {
       const count = 5;
@@ -1476,10 +1608,16 @@ class VfxPreviewStudio {
       mesh = buildChakramWheelMesh(opts.colorHex, 0xfde047, opts.scale * 0.72);
     } else {
       const sword = new THREE.Mesh(
-        createFlyingSwordGeometry(),
-        new THREE.MeshBasicMaterial({ color: opts.colorHex, vertexColors: true })
+        createHeroHanJianGeometry(),
+        createSwordPbrMaterial({
+          tintHex: 0xffffff,
+          emissiveHex: opts.colorHex,
+          emissiveIntensity: 1.42,
+          repeatX: 1,
+          repeatY: 1.35,
+        })
       );
-      sword.scale.setScalar(opts.scale * 1.15);
+      sword.scale.setScalar(opts.scale * 1.12);
       mesh = sword;
     }
     mesh.position.set(opts.x, 1.15, opts.z);
@@ -1640,6 +1778,98 @@ class VfxPreviewStudio {
           this.scene.add(erupt);
           this.actors.push({ kind: 'glacial_eruption', mesh: erupt, life: 0, maxLife: 1.05, x: Math.min(9.5, a.x), z: a.z, vx: 0, vz: 0, radius: 3.8, colorHex: a.colorHex });
         }
+      } else if (a.kind === 'ice_dragon_v2') {
+        const res = updateIceDragonV2Mesh(a.mesh, a.life, a.maxLife, dt);
+        a.x = res.headX;
+        a.z = res.headZ;
+        const ribbon = a.aux?.ribbon as DragonRibbonTrail | undefined;
+        ribbon?.update(res.headX, res.headY, res.headZ, dt);
+
+        const paintEl = (a.aux?.paintEl as ElementType | undefined) ?? 'water';
+        const triggers = (a.aux?.triggers as PreviewTrigger[] | undefined) ?? [];
+
+        // Paint 288-cell elemental field (stronger swath when diving low over the bluestone floor!)
+        if (Math.random() < dt * 16) {
+          const brushR = res.headY < 2.1 ? 3.2 : 2.1;
+          this.elementalField.paintCircle(paintEl, res.headX, res.headZ, brushR, 0.92);
+          this.glowBursts.emitFrostMist(res.headX, Math.max(0.35, res.headY), res.headZ, a.colorHex, 2);
+          if (res.headY < 2.6) {
+            this.pulseDummies(res.headX, res.headZ, 4.0, paintEl === 'fire' ? 'burn' : 'freeze');
+          }
+        }
+
+        // Tactile ground-dive frost crash splash!
+        if (res.diveSplashNow) {
+          this.shockwavePool.spawn(res.headX, res.headZ, 4.4, 0x67e8f9, 0.42);
+          this.slashArcs.spawnCrossSlash(res.headX, 0.95, res.headZ, 3.6, 0xe0f4ff);
+          this.glowBursts.emitBurst(res.headX, 0.75, res.headZ, 0x67e8f9, 14, { speedMax: 12, upMax: 8.5 });
+          this.elementalField.paintCircle(paintEl, res.headX, res.headZ, 3.8, 1.0);
+          this.pulseDummies(res.headX, res.headZ, 4.8, paintEl === 'fire' ? 'burn' : 'freeze');
+
+          const splashErupt = buildGlacialEruptionMesh(2.4, a.colorHex);
+          splashErupt.position.set(res.headX, 0, res.headZ);
+          this.scene.add(splashErupt);
+          this.actors.push({
+            kind: 'glacial_eruption',
+            mesh: splashErupt,
+            life: 0,
+            maxLife: 0.85,
+            x: res.headX,
+            z: res.headZ,
+            vx: 0,
+            vz: 0,
+            radius: 2.4,
+            colorHex: a.colorHex,
+          });
+          if (triggers.includes('on_crit_lightning')) {
+            this.beamPool.spawnSkyBolt(res.headX, res.headZ, 0xe879f9, 0.36);
+          }
+        }
+
+        // Finale glacial eruption on completion
+        if (a.life >= a.maxLife) {
+          const isLv5 = Boolean(a.aux?.lv5);
+          const isPrimary = Boolean(a.aux?.isPrimary);
+          if (isLv5 && isPrimary) {
+            const fx = 3.2;
+            const fz = 0;
+            this.shockwavePool.spawn(fx, fz, 6.8, 0x7ef9ff, 0.48);
+            this.pulseDummies(fx, fz, 6.4, 'freeze');
+            const erupt = buildGlacialEruptionMesh(4.6, a.colorHex);
+            erupt.position.set(fx, 0, fz);
+            this.scene.add(erupt);
+            this.actors.push({
+              kind: 'glacial_eruption',
+              mesh: erupt,
+              life: 0,
+              maxLife: 1.15,
+              x: fx,
+              z: fz,
+              vx: 0,
+              vz: 0,
+              radius: 4.6,
+              colorHex: a.colorHex,
+            });
+          } else if (!isLv5) {
+            const fx = Math.max(-6, Math.min(9.5, res.headX));
+            const fz = Math.max(-5, Math.min(5, res.headZ));
+            const erupt = buildGlacialEruptionMesh(3.4, a.colorHex);
+            erupt.position.set(fx, 0, fz);
+            this.scene.add(erupt);
+            this.actors.push({
+              kind: 'glacial_eruption',
+              mesh: erupt,
+              life: 0,
+              maxLife: 1.0,
+              x: fx,
+              z: fz,
+              vx: 0,
+              vz: 0,
+              radius: 3.4,
+              colorHex: a.colorHex,
+            });
+          }
+        }
       } else if (a.kind === 'ice_comet_v2') {
         a.x += a.vx * dt;
         a.mesh.position.set(a.x, 1.35, a.z);
@@ -1670,7 +1900,7 @@ class VfxPreviewStudio {
       } else if (a.kind === 'glacial_eruption') {
         updateGlacialEruptionMesh(a.mesh, a.life, a.maxLife);
       } else if (a.kind === 'sword_myriad') {
-        const { swordHeads } = updateMyriadSwordArrayMesh(a.mesh, a.life, dt);
+        const { swordHeads } = updateMyriadSwordArrayMesh(a.mesh, a.life, dt, true);
         const rIds = (a.aux?.ribbonIds as number[]) ?? [];
         const triggers = (a.aux?.triggers as PreviewTrigger[] | undefined) ?? [];
         swordHeads.forEach((h, idx) => {
@@ -1691,6 +1921,11 @@ class VfxPreviewStudio {
             }
           }
         });
+      } else if (a.kind === 'hero_sword_showcase') {
+        a.mesh.rotation.y += dt * 1.35;
+        a.mesh.position.y = 2.35 + Math.sin(a.life * 3.2) * 0.22;
+        const sMat = a.aux?.swordMat as THREE.MeshPhysicalMaterial | undefined;
+        if (sMat) sMat.emissiveIntensity = 1.25 + Math.sin(a.life * 6.5) * 0.45;
       } else if (a.kind === 'grand_sword') {
         a.x += a.vx * dt;
         a.mesh.position.set(a.x, 1.42, a.z);
@@ -1900,7 +2135,12 @@ class VfxPreviewStudio {
         p.colorHex = 0xff5a26;
         p.mesh.scale.multiplyScalar(1.28);
         if (p.isChakram) setChakramInfusion(p.mesh as THREE.Group, 0xff5a26, 0xfde047);
-        else ((p.mesh as THREE.Mesh).material as THREE.MeshBasicMaterial).color.setHex(0xff5a26);
+        else {
+          const mat = (p.mesh as THREE.Mesh).material as THREE.MeshPhysicalMaterial;
+          mat.color.setHex(0xffc99e);
+          mat.emissive.setHex(0xff5a26);
+          mat.emissiveIntensity = 2.4;
+        }
         this.flipbooks.spawnExplosion(p.x, 1.15, p.z, 2.8, 0xff7833, 0.3);
         this.glowBursts.emitBurst(p.x, 1.1, p.z, 0xff7833, 7);
       } else if (!p.infused && frostX !== undefined && p.x >= frostX) {
@@ -1908,7 +2148,12 @@ class VfxPreviewStudio {
         p.colorHex = 0x67e8f9;
         p.mesh.scale.multiplyScalar(1.18);
         if (p.isChakram) setChakramInfusion(p.mesh as THREE.Group, 0x67e8f9, 0xffffff);
-        else ((p.mesh as THREE.Mesh).material as THREE.MeshBasicMaterial).color.setHex(0x67e8f9);
+        else {
+          const mat = (p.mesh as THREE.Mesh).material as THREE.MeshPhysicalMaterial;
+          mat.color.setHex(0xd4f6ff);
+          mat.emissive.setHex(0x38bdf8);
+          mat.emissiveIntensity = 2.2;
+        }
         this.glowBursts.emitBurst(p.x, 1.1, p.z, 0x7ef9ff, 7);
       }
 

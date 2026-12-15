@@ -5,7 +5,7 @@ export const COMPENDIUM_STORAGE_KEY = 'wanfa_compendium_v1';
 export const COMPENDIUM_REWARD_STONES = 10;
 export const COMPENDIUM_SECRET_REWARD_STONES = 15;
 export const SHANHAI_BESTIARY_TOTALS = {
-  minions: 8,
+  minions: 10,
   bosses: 9,
   bossSecrets: 9,
 } as const;
@@ -90,6 +90,10 @@ const MISTY_CLUES: Record<string, string> = {
   'beast:thunder_roc': '「于护法灵兽坛祈愿，有缘结契劈落九霄紫雷的九霄雷鹏…」',
   'beast:flame_phoenix': '「于护法灵兽坛祈愿，有缘结契绽放赤莲火羽护阵的焚天朱雀…」',
   'beast:wood_tortoise': '「于护法灵兽坛祈愿，有缘结契催生青木灵丹的青木玄龟…」',
+  'beast:gold_qilin': '「于护法灵兽坛祈愿，有缘结契降下太白麒麟印破甲的鎏金麒麟…」',
+  'beast:void_kunpeng': '「于护法灵兽坛祈愿，有缘结契掀动北冥星涡聚怪的归墟鲲鹏…」',
+  'beast:earth_xuanwu': '「于护法灵兽坛祈愿，有缘结契镇山震晕妖潮并护阵的玄黄玄武…」',
+  'beast:azure_dragon': '「于护法灵兽坛祈愿，有缘结契唤动太初青雷龙息的青霄应龙…」',
   'hybrid:dual_alchemy': '「藏经阁内收藏两门以上自创神通时，可投入双神通炼丹炉杂交出异变仙法…」',
 };
 
@@ -97,7 +101,7 @@ export function getMistyClue(category: MistyClueCategory, id: string): string {
   const key = `${category}:${id}`;
   if (MISTY_CLUES[key]) return MISTY_CLUES[key];
   if (category === 'secret_mantra') {
-    return '「在 AI 悟道台吟诵仙侠古诀或人间奇言，或许会唤醒沉睡的隐世真言…」';
+    return '「探索秘境奇遇或斩杀大妖拓印残卷，再于『万法参悟台』三槽拼印即可破封上古绝学…」';
   }
   if (category === 'boss_secret') {
     return '「顺应五行生克与大妖异象破绽，或可触发隐秘破局奇效…」';

@@ -1,5 +1,6 @@
 import { analytics } from '../../platform/analytics';
 import { ELEMENT_META } from '../content/elements';
+import { balanceSpellDpsBudget } from '../dao/daoBalance';
 import {
   ElementType,
   SoulCoreInfusion,
@@ -304,23 +305,8 @@ function buildCausalPartnerHint(
   return '推荐因果搭档：齐发飞剑穿过【八卦火域】触发【剑过火海】，或斩击【沧溟冰龙】冻结目标触发 2.5×【碎冰爆击】！';
 }
 
-export function enforceRealmBudget(raw: SpellSpec, realmLevel: number): SpellSpec {
-  const isGenesis = raw.rank === '创世大道';
-  const maxDamage = Math.round(140 * (1 + (realmLevel - 1) * 0.28) * (isGenesis ? 1.25 : 1.0));
-  const minDamage = 28;
-  const minCooldown = raw.carrier === 'deploy_turret' ? 4.0 : isGenesis ? 1.2 : 1.35;
-  const maxRadius = isGenesis ? 9.6 : 8.8;
-  const maxTriggers = isGenesis || (raw.devourCount ?? 0) > 0 ? 4 : 3;
-
-  return {
-    ...raw,
-    baseDamage: Math.max(minDamage, Math.min(maxDamage, Math.round(raw.baseDamage))),
-    baseCooldown: Number(Math.max(minCooldown, Math.min(8.0, raw.baseCooldown)).toFixed(2)),
-    baseRadius: Number(Math.max(2.6, Math.min(maxRadius, raw.baseRadius)).toFixed(1)),
-    baseCount: Math.max(1, Math.min(isGenesis ? 20 : 18, Math.round(raw.baseCount))),
-    pierce: Math.max(1, Math.min(10, Math.round(raw.pierce))),
-    triggers: (raw.triggers ?? []).slice(0, maxTriggers),
-  };
+export function enforceRealmBudget(raw: SpellSpec, _realmLevel = 1): SpellSpec {
+  return balanceSpellDpsBudget(raw);
 }
 
 /**
@@ -427,7 +413,7 @@ export function formatSoulCoreLabel(core: SoulCoreInfusion): string {
  */
 export class LocalSemanticSpellProvider implements SpellAiProvider {
   public readonly id = 'local_semantic';
-  public readonly label = '本地因果道法编译器 (0ms)';
+  public readonly label = '本地因果道法引擎（瞬时推演）';
 
   public async forgeSpell(req: SpellForgeRequest): Promise<SpellSpec> {
     const startTs = Date.now();

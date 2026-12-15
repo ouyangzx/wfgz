@@ -63,6 +63,27 @@ export interface OffscreenCanvasLike {
   getContext(contextId: '2d'): CanvasRenderingContext2D | null;
 }
 
+export interface InnerAudioContextLike {
+  src: string;
+  volume: number;
+  loop?: boolean;
+  play: () => void;
+  stop: () => void;
+  destroy?: () => void;
+  onEnded?: (cb: () => void) => void;
+  onError?: (cb: () => void) => void;
+}
+
+export interface ViewportMetrics {
+  width: number;
+  height: number;
+  pixelRatio: number;
+  safeTop: number;
+  safeBottom: number;
+  menuButtonRight: number;
+  menuButtonBottom: number;
+}
+
 interface MiniGameSdkLike {
   createRewardedVideoAd?: (opts: { adUnitId: string }) => {
     onClose: (cb: (res?: { isEnded?: boolean }) => void) => void;
@@ -86,8 +107,53 @@ interface MiniGameSdkLike {
   triggerGC?: () => void;
   setKeepScreenOn?: (opts: { keepScreenOn: boolean }) => void;
   createCanvas?: () => OffscreenCanvasLike;
+  createImage?: () => HTMLImageElement;
   createWebAudioContext?: () => AudioContext;
+  createInnerAudioContext?: () => InnerAudioContextLike;
   onAudioInterruptionEnd?: (cb: () => void) => void;
+  getWindowInfo?: () => {
+    windowWidth: number;
+    windowHeight: number;
+    pixelRatio: number;
+    safeArea?: { top?: number; bottom?: number; left?: number; right?: number; width?: number; height?: number };
+  };
+  getSystemInfoSync?: () => {
+    windowWidth: number;
+    windowHeight: number;
+    pixelRatio: number;
+    safeArea?: { top?: number; bottom?: number };
+  };
+  getMenuButtonBoundingClientRect?: () => { top: number; bottom: number; left: number; right: number; width: number; height: number };
+  getFileSystemManager?: () => {
+    readFile: (opts: {
+      filePath: string;
+      encoding?: string;
+      success?: (res: { data: ArrayBuffer | string }) => void;
+      fail?: (err: unknown) => void;
+    }) => void;
+    accessSync?: (path: string) => void;
+  };
+  navigateToScene?: (opts: { scene: string; success?: () => void; fail?: (err: unknown) => void }) => void;
+  checkScene?: (opts: { scene: string; success?: (res: { isExist?: boolean }) => void; fail?: () => void }) => void;
+  onTouchStart?: (cb: (e: { changedTouches?: Array<{ identifier?: number; clientX?: number; clientY?: number; pageX?: number; pageY?: number }> }) => void) => void;
+  onTouchMove?: (cb: (e: { changedTouches?: Array<{ identifier?: number; clientX?: number; clientY?: number; pageX?: number; pageY?: number }> }) => void) => void;
+  onTouchEnd?: (cb: (e: { changedTouches?: Array<{ identifier?: number; clientX?: number; clientY?: number; pageX?: number; pageY?: number }> }) => void) => void;
+  onTouchCancel?: (cb: (e: { changedTouches?: Array<{ identifier?: number; clientX?: number; clientY?: number; pageX?: number; pageY?: number }> }) => void) => void;
+  offTouchStart?: (cb: (...args: any[]) => void) => void;
+  offTouchMove?: (cb: (...args: any[]) => void) => void;
+  offTouchEnd?: (cb: (...args: any[]) => void) => void;
+  offTouchCancel?: (cb: (...args: any[]) => void) => void;
+  onWindowResize?: (cb: (res?: { windowWidth?: number; windowHeight?: number }) => void) => void;
+  offWindowResize?: (cb: (...args: any[]) => void) => void;
+  loadSubpackage?: (opts: {
+    name: string;
+    success?: () => void;
+    fail?: (err: unknown) => void;
+  }) => void;
+  openPrivacyContract?: (opts?: {
+    success?: () => void;
+    fail?: (err: unknown) => void;
+  }) => void;
 }
 
 interface GlobalHostEnv {
@@ -196,17 +262,49 @@ class MiniGamePlatform {
   public readonly kind: PlatformKind;
   private adSimulator: AdSimulatorHook | null = null;
   private telemetry: AdTelemetry;
+  private mainCanvasRef: unknown = null;
+  private customAdUnits: Partial<Record<AdPlacement, string>> = {};
+  private adInFlight = false;
 
   constructor() {
     const env = globalThis as unknown as GlobalHostEnv;
-    if (env.tt && typeof env.tt.createRewardedVideoAd === 'function') {
+    if (env.tt && (typeof env.tt.createRewardedVideoAd === 'function' || typeof env.tt.createCanvas === 'function')) {
       this.kind = 'douyin';
-    } else if (env.wx && typeof env.wx.createRewardedVideoAd === 'function') {
+    } else if (env.wx && (typeof env.wx.createRewardedVideoAd === 'function' || typeof env.wx.createCanvas === 'function')) {
       this.kind = 'wechat';
     } else {
       this.kind = 'web';
     }
     this.telemetry = this.loadTelemetry();
+  }
+
+  /**
+   * Registers the sole onscreen WeChat/Douyin canvas claimed at line 1 of wxAdapter.ts.
+   * Prevents any earlier procedural texture call from accidentally hijacking the onscreen canvas.
+   */
+  public registerMainCanvas(canvas: unknown): void {
+    this.mainCanvasRef = canvas;
+  }
+
+  public getMainCanvas<T = HTMLCanvasElement>(): T | null {
+    return (this.mainCanvasRef as T | null) ?? null;
+  }
+
+  public configureAdUnitIds(overrides: Partial<Record<AdPlacement, string>>): void {
+    this.customAdUnits = { ...this.customAdUnits, ...overrides };
+  }
+
+  private resolveAdUnitId(kind: 'wechat' | 'douyin', placement: AdPlacement): string {
+    const globalOverrides = (
+      globalThis as unknown as {
+        __WANFA_AD_UNITS__?: Partial<Record<'wechat' | 'douyin', Partial<Record<AdPlacement, string>>>>;
+      }
+    ).__WANFA_AD_UNITS__;
+    return (
+      this.customAdUnits[placement] ||
+      globalOverrides?.[kind]?.[placement] ||
+      AD_UNIT_IDS[kind][placement]
+    );
   }
 
   private getNativeSdk(): MiniGameSdkLike | null {
@@ -271,32 +369,61 @@ class MiniGamePlatform {
   }
 
   public resetTelemetry(): void {
+    const isQaAllowed = Boolean(
+      (typeof import.meta !== 'undefined' && (import.meta as { env?: { DEV?: boolean } }).env?.DEV) ||
+      (globalThis as unknown as { __WANFA_QA_DEBUG__?: boolean }).__WANFA_QA_DEBUG__
+    );
+    if (!isQaAllowed) return;
     this.telemetry = defaultTelemetry();
     this.saveTelemetry();
   }
 
   private loadTelemetry(): AdTelemetry {
-    const raw = this.getStorage<Partial<AdTelemetry>>(TELEMETRY_KEY, {});
+    const rawAny = this.getStorage<unknown>(TELEMETRY_KEY, {});
+    const raw: Partial<AdTelemetry> =
+      rawAny && typeof rawAny === 'object' && !Array.isArray(rawAny) ? (rawAny as Partial<AdTelemetry>) : {};
     const base = defaultTelemetry();
     const today = getLocalDateKey();
     const sameDay = raw.dailyDateKey === today;
+    const nonNeg = (v: unknown, fb = 0): number =>
+      typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : fb;
 
+    const byPlacement = zeroPlacementMap();
+    const dailyByPlacement = zeroPlacementMap();
+    const rawBy =
+      raw.byPlacement && typeof raw.byPlacement === 'object' && !Array.isArray(raw.byPlacement)
+        ? (raw.byPlacement as Record<string, unknown>)
+        : null;
+    const rawDailyBy =
+      sameDay &&
+      raw.dailyByPlacement &&
+      typeof raw.dailyByPlacement === 'object' &&
+      !Array.isArray(raw.dailyByPlacement)
+        ? (raw.dailyByPlacement as Record<string, unknown>)
+        : null;
+    for (const p of AD_PLACEMENT_ORDER) {
+      if (rawBy && Object.prototype.hasOwnProperty.call(rawBy, p)) {
+        byPlacement[p] = nonNeg(rawBy[p], 0);
+      }
+      if (rawDailyBy && Object.prototype.hasOwnProperty.call(rawDailyBy, p)) {
+        dailyByPlacement[p] = nonNeg(rawDailyBy[p], 0);
+      }
+    }
+
+    const totalAdsWatched = nonNeg(raw.totalAdsWatched, 0);
+    const assumedEcpmCny =
+      typeof raw.assumedEcpmCny === 'number' && Number.isFinite(raw.assumedEcpmCny) && raw.assumedEcpmCny > 0
+        ? raw.assumedEcpmCny
+        : base.assumedEcpmCny;
     const merged: AdTelemetry = {
-      ...base,
-      ...raw,
-      byPlacement: {
-        ...base.byPlacement,
-        ...(raw.byPlacement ?? {}),
-      },
+      totalAdsWatched,
+      byPlacement,
       dailyDateKey: today,
-      dailyTotalAds: sameDay && typeof raw.dailyTotalAds === 'number' ? Math.max(0, Math.floor(raw.dailyTotalAds)) : 0,
-      dailyByPlacement: sameDay
-        ? { ...zeroPlacementMap(), ...(raw.dailyByPlacement ?? {}) }
-        : zeroPlacementMap(),
+      dailyTotalAds: sameDay ? nonNeg(raw.dailyTotalAds, 0) : 0,
+      dailyByPlacement,
+      assumedEcpmCny,
+      estimatedRevenueCny: Number(((totalAdsWatched * assumedEcpmCny) / 1000).toFixed(4)),
     };
-    merged.estimatedRevenueCny = Number(
-      ((merged.totalAdsWatched * merged.assumedEcpmCny) / 1000).toFixed(4)
-    );
     return merged;
   }
 
@@ -380,59 +507,125 @@ class MiniGamePlatform {
   }
 
   public async showRewardedAd(placement: AdPlacement, rewardLabel: string): Promise<boolean> {
+    if (this.adInFlight) {
+      return false;
+    }
     const allowance = this.canShowAd(placement);
     if (!allowance.allowed) {
       return false;
     }
 
-    const adFree = isAdFreeCardActive();
-    analytics.track('ad_click', { placement, is_ad_free_card: adFree });
+    this.adInFlight = true;
+    try {
+      const adFree = isAdFreeCardActive();
+      analytics.track('ad_click', { placement, is_ad_free_card: adFree });
 
-    if (adFree) {
-      this.recordAdCompletion(placement, true);
-      return true;
-    }
+      if (adFree) {
+        this.recordAdCompletion(placement, true);
+        return true;
+      }
 
-    if (this.kind === 'wechat' || this.kind === 'douyin') {
-      const sdk = this.getNativeSdk();
-      const adUnitId = AD_UNIT_IDS[this.kind][placement];
-      if (!sdk || typeof sdk.createRewardedVideoAd !== 'function') return false;
-      return new Promise<boolean>((resolve) => {
-        try {
-          const ad = sdk.createRewardedVideoAd!({ adUnitId });
-          const onClose = (res?: { isEnded?: boolean }) => {
-            ad.offClose?.(onClose);
-            ad.offError?.(onError);
-            const completed = !res || Boolean(res.isEnded);
+      if (this.kind === 'wechat' || this.kind === 'douyin') {
+        const sdk = this.getNativeSdk();
+        const adUnitId = this.resolveAdUnitId(this.kind, placement);
+        if (!sdk || typeof sdk.createRewardedVideoAd !== 'function') return false;
+        return await new Promise<boolean>((resolve) => {
+          let settled = false;
+          let timeoutId: ReturnType<typeof setTimeout> | null = null;
+          let ad: ReturnType<NonNullable<MiniGameSdkLike['createRewardedVideoAd']>> | null = null;
+
+          const finish = (completed: boolean) => {
+            if (settled) return;
+            settled = true;
+            if (timeoutId !== null) {
+              clearTimeout(timeoutId);
+              timeoutId = null;
+            }
+            if (ad) {
+              ad.offClose?.(onClose);
+              ad.offError?.(onError);
+            }
             if (completed) this.recordAdCompletion(placement, false);
             resolve(completed);
           };
-          const onError = () => {
-            ad.offClose?.(onClose);
-            ad.offError?.(onError);
-            resolve(false);
+
+          let inInitialShow = true;
+          const onClose = (res?: { isEnded?: boolean }) => {
+            const completed = !res || Boolean(res.isEnded);
+            finish(completed);
           };
-          ad.onClose(onClose);
-          ad.onError(onError);
-          ad.show().catch(() => {
-            ad.load()
-              .then(() => ad.show())
-              .catch(() => resolve(false));
-          });
-        } catch {
-          resolve(false);
-        }
-      });
-    }
+          const onError = () => {
+            // Do not preempt the cold-cache ad.load().then(() => ad.show()) fallback on initial show failure!
+            if (inInitialShow) return;
+            finish(false);
+          };
+          const armPostShowSafetyNet = () => {
+            if (settled) return;
+            if (timeoutId !== null) clearTimeout(timeoutId);
+            // Video playback + interactive end-cards routinely exceed 45s on WeChat/Douyin -> 180s post-show guard
+            timeoutId = setTimeout(() => finish(false), 180_000);
+          };
 
-    if (this.adSimulator) {
-      const completed = await this.adSimulator(placement, rewardLabel);
-      if (completed) this.recordAdCompletion(placement, false);
-      return completed;
-    }
+          try {
+            ad = sdk.createRewardedVideoAd!({ adUnitId });
+            ad.onClose(onClose);
+            ad.onError(onError);
+            timeoutId = setTimeout(() => finish(false), 15_000);
+            ad.show()
+              .then(() => {
+                inInitialShow = false;
+                armPostShowSafetyNet();
+              })
+              .catch(() => {
+                if (!ad || settled) return;
+                ad.load()
+                  .then(() => {
+                    if (!ad || settled) return;
+                    return ad.show().then(() => {
+                      inInitialShow = false;
+                      armPostShowSafetyNet();
+                    });
+                  })
+                  .catch(() => {
+                    inInitialShow = false;
+                    finish(false);
+                  });
+              });
+          } catch {
+            inInitialShow = false;
+            finish(false);
+          }
+        });
+      }
 
-    this.recordAdCompletion(placement, false);
-    return true;
+      if (this.adSimulator) {
+        const completed = await this.adSimulator(placement, rewardLabel);
+        if (completed) this.recordAdCompletion(placement, false);
+        return completed;
+      }
+
+      this.recordAdCompletion(placement, false);
+      return true;
+    } finally {
+      this.adInFlight = false;
+    }
+  }
+
+  public openPrivacyContract(): Promise<boolean> {
+    const sdk = this.getNativeSdk();
+    if (!sdk || typeof sdk.openPrivacyContract !== 'function') {
+      return Promise.resolve(false);
+    }
+    return new Promise<boolean>((resolve) => {
+      try {
+        sdk.openPrivacyContract!({
+          success: () => resolve(true),
+          fail: () => resolve(false),
+        });
+      } catch {
+        resolve(false);
+      }
+    });
   }
 
   public async shareSpellScroll(payload: ShareSpellPayload): Promise<{ shared: boolean; text: string }> {
@@ -451,9 +644,14 @@ class MiniGamePlatform {
         if (payload.inviterOpenId) {
           queryParts.push(`inviterOpenId=${encodeURIComponent(payload.inviterOpenId)}`);
         }
+        const shareImg =
+          payload.imageUrl ||
+          (this.kind !== 'web'
+            ? 'assets/sprites/share_scroll_bg_5x4.jpg'
+            : './assets/sprites/share_scroll_bg_5x4.jpg');
         sdk.shareAppMessage({
           title: text,
-          ...(payload.imageUrl ? { imageUrl: payload.imageUrl } : {}),
+          imageUrl: shareImg,
           ...(queryParts.length > 0 ? { query: queryParts.join('&') } : {}),
         });
         return { shared: true, text };
@@ -565,6 +763,10 @@ class MiniGamePlatform {
     try {
       const sdk = this.getNativeSdk();
       if (sdk && typeof sdk.createCanvas === 'function') {
+        // Guard against stealing the sole onscreen canvas on WeChat/Douyin if called before wxAdapter boots
+        if (!this.mainCanvasRef) {
+          this.mainCanvasRef = sdk.createCanvas();
+        }
         const c = sdk.createCanvas();
         c.width = w;
         c.height = h;
@@ -586,6 +788,178 @@ class MiniGamePlatform {
     return null;
   }
 
+  public getViewportMetrics(): ViewportMetrics {
+    try {
+      const sdk = this.getNativeSdk();
+      if (sdk) {
+        const info = sdk.getWindowInfo?.() ?? sdk.getSystemInfoSync?.();
+        const width = info?.windowWidth || 390;
+        const height = info?.windowHeight || 844;
+        const pixelRatio = info?.pixelRatio || 2;
+        const safeTop = info?.safeArea?.top ?? 44;
+        const safeBottom = info?.safeArea?.bottom ? Math.max(0, height - info.safeArea.bottom) : 24;
+        let menuButtonRight = width - 12;
+        let menuButtonBottom = safeTop + 36;
+        try {
+          const rect = sdk.getMenuButtonBoundingClientRect?.();
+          // Guard against Android WeChat cold-start zeroed rect ({left:0, top:0, width:0, bottom:0})
+          if (rect && rect.width > 0 && rect.left > 100 && rect.bottom > 0) {
+            menuButtonRight = rect.left - 8;
+            menuButtonBottom = rect.bottom + 6;
+          }
+        } catch {
+          // ignore
+        }
+        return { width, height, pixelRatio, safeTop, safeBottom, menuButtonRight, menuButtonBottom };
+      }
+      const win = globalThis as unknown as { innerWidth?: number; innerHeight?: number; devicePixelRatio?: number };
+      const width = win.innerWidth || 1280;
+      const height = win.innerHeight || 720;
+      return {
+        width,
+        height,
+        pixelRatio: win.devicePixelRatio || 1,
+        safeTop: height > width ? 20 : 8,
+        safeBottom: height > width ? 18 : 8,
+        menuButtonRight: width - 12,
+        menuButtonBottom: height > width ? 54 : 36,
+      };
+    } catch {
+      return {
+        width: 390,
+        height: 844,
+        pixelRatio: 1,
+        safeTop: 24,
+        safeBottom: 20,
+        menuButtonRight: 300,
+        menuButtonBottom: 60,
+      };
+    }
+  }
+
+  public createInnerAudioContext(): InnerAudioContextLike | null {
+    try {
+      const sdk = this.getNativeSdk();
+      if (sdk && typeof sdk.createInnerAudioContext === 'function') {
+        return sdk.createInnerAudioContext();
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  public readLocalBinaryFile(filePath: string): Promise<ArrayBuffer | null> {
+    const sdk = this.getNativeSdk();
+    const fsm = sdk?.getFileSystemManager?.();
+    if (!fsm) return Promise.resolve(null);
+    const normalized = filePath.replace(/^\.\//, '');
+    return new Promise<ArrayBuffer | null>((resolve) => {
+      try {
+        fsm.readFile({
+          filePath: normalized,
+          success: (res) => {
+            if (res.data instanceof ArrayBuffer) {
+              resolve(res.data);
+            } else {
+              resolve(null);
+            }
+          },
+          fail: () => resolve(null),
+        });
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  public navigateToDouyinSidebar(): Promise<boolean> {
+    const sdk = this.getNativeSdk();
+    if (this.kind !== 'douyin' || !sdk || typeof sdk.navigateToScene !== 'function') {
+      return Promise.resolve(false);
+    }
+    return new Promise<boolean>((resolve) => {
+      try {
+        sdk.navigateToScene!({
+          scene: 'sidebar',
+          success: () => resolve(true),
+          fail: () => resolve(false),
+        });
+      } catch {
+        resolve(false);
+      }
+    });
+  }
+
+  private readonly subpackagePromises = new Map<string, Promise<boolean>>();
+
+  /**
+   * Loads a WeChat/Douyin subpackage on demand (immediately resolves true on Web).
+   */
+  public loadSubpackage(name: string): Promise<boolean> {
+    const existing = this.subpackagePromises.get(name);
+    if (existing) return existing;
+    const sdk = this.getNativeSdk();
+    if (!sdk || typeof sdk.loadSubpackage !== 'function') {
+      const resolved = Promise.resolve(true);
+      this.subpackagePromises.set(name, resolved);
+      return resolved;
+    }
+    const p = new Promise<boolean>((resolve) => {
+      try {
+        sdk.loadSubpackage!({
+          name,
+          success: () => resolve(true),
+          fail: () => {
+            this.subpackagePromises.delete(name);
+            resolve(false);
+          },
+        });
+      } catch {
+        this.subpackagePromises.delete(name);
+        resolve(false);
+      }
+    });
+    this.subpackagePromises.set(name, p);
+    return p;
+  }
+
+  public onWindowResize(cb: () => void): () => void {
+    const sdk = this.getNativeSdk();
+    if (sdk && typeof sdk.onWindowResize === 'function') {
+      const listener = () => cb();
+      sdk.onWindowResize(listener);
+      return () => {
+        sdk.offWindowResize?.(listener);
+      };
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', cb);
+      return () => window.removeEventListener('resize', cb);
+    }
+    return () => {};
+  }
+
+  /**
+   * Resolves VFX PBR texture URL across Web (`./assets/vfx/...`) and Mini-Game (`subpackages/vfx_pbr/...`).
+   */
+  public resolveVfxAssetUrl(fileName: string): string {
+    if (this.kind !== 'web') {
+      return `subpackages/vfx_pbr/${fileName}`;
+    }
+    return `./assets/vfx/${fileName}`;
+  }
+
+  /**
+   * Resolves Meta Art & Ch.6-30 Boss sprite URL across Web (`./assets/sprites/...`) and Mini-Game (`subpackages/meta_art/...`).
+   */
+  public resolveMetaArtAssetUrl(fileName: string): string {
+    if (this.kind !== 'web') {
+      return `subpackages/meta_art/${fileName}`;
+    }
+    return `./assets/sprites/${fileName}`;
+  }
+
   public createAudioContext(): AudioContext | null {
     try {
       const sdk = this.getNativeSdk();
@@ -593,7 +967,7 @@ class MiniGamePlatform {
         const ctx = sdk.createWebAudioContext();
         sdk.onAudioInterruptionEnd?.(() => {
           if (ctx.state === 'suspended') {
-            ctx.resume().catch(() => {});
+            void Promise.resolve(ctx.resume()).catch(() => {});
           }
         });
         return ctx;

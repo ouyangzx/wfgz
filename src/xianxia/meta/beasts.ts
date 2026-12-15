@@ -3,15 +3,21 @@ import { getLocalDateKey, platform } from '../../platform/minigame';
 
 const BEAST_STORAGE_KEY = 'wanfa_spirit_beasts_v1';
 
-export type BeastId = 'ice_tiger' | 'thunder_roc' | 'flame_phoenix' | 'wood_tortoise';
+import type { BeastId } from '../core/types';
+export type { BeastId };
 export type BeastQualityTier = 'heaven' | 'hongmeng';
 export type BeastPullSource = 'talisman' | 'free' | 'ad';
 
+/** 8 Guardian Spirit Beasts (4 Permanent + 4 Seasonal Mythic, §7.1). */
 export const BEAST_ORDER: readonly BeastId[] = [
   'ice_tiger',
   'thunder_roc',
   'flame_phoenix',
   'wood_tortoise',
+  'gold_qilin',
+  'void_kunpeng',
+  'earth_xuanwu',
+  'azure_dragon',
 ];
 
 export const BEAST_MAX_STAR = 5;
@@ -245,6 +251,78 @@ export const BEAST_SPECS: Record<BeastId, BeastSpec> = {
       return `护山减伤 +${Math.round(a.gateDmgReduction * 100)}% · 吸灵 +${Math.round(a.xpPickupBonus * 100)}%`;
     },
   },
+  gold_qilin: {
+    id: 'gold_qilin',
+    name: '鎏金麒麟',
+    title: '太白瑞兽 · 赛季限定',
+    icon: '🦁',
+    accent: '#facc15',
+    bgTint: 'rgba(120, 84, 14, 0.44)',
+    tier: 'hongmeng',
+    tierLabel: '鸿蒙圣兽',
+    activeIntervalSec: 8,
+    activeName: '太白麒麟印',
+    activeDesc: '主战每 8 秒降下金霄瑞印斩裂妖潮并赋予目标【脆弱】易伤',
+    auraName: '瑞金破军',
+    formatAuraAtStar: (star) => {
+      const a = getBeastAuraStats('gold_qilin', star);
+      return `全法术伤害 +${Math.round(a.damageMultBonus * 100)}%`;
+    },
+  },
+  void_kunpeng: {
+    id: 'void_kunpeng',
+    name: '归墟鲲鹏',
+    title: '北冥扶摇 · 赛季限定',
+    icon: '🐋',
+    accent: '#818cf8',
+    bgTint: 'rgba(42, 34, 108, 0.46)',
+    tier: 'hongmeng',
+    tierLabel: '鸿蒙圣兽',
+    activeIntervalSec: 9,
+    activeName: '北冥星涡',
+    activeDesc: '主战每 9 秒掀动归墟星涡牵引妖潮并引爆虚空震荡',
+    auraName: '扶摇九万',
+    formatAuraAtStar: (star) => {
+      const a = getBeastAuraStats('void_kunpeng', star);
+      return `全法术伤害 +${Math.round(a.damageMultBonus * 100)}% · 暴击 +${(a.critChanceBonus * 100).toFixed(1)}%`;
+    },
+  },
+  earth_xuanwu: {
+    id: 'earth_xuanwu',
+    name: '玄黄玄武',
+    title: '昆仑镇渊 · 赛季限定',
+    icon: '🐢',
+    accent: '#d99b43',
+    bgTint: 'rgba(92, 58, 18, 0.44)',
+    tier: 'heaven',
+    tierLabel: '天阶神兽',
+    activeIntervalSec: 9,
+    activeName: '五岳镇山震',
+    activeDesc: '主战每 9 秒以土系重震眩晕妖潮克雷破盾，并回复护山大阵 5% 气血',
+    auraName: '昆仑镇岳',
+    formatAuraAtStar: (star) => {
+      const a = getBeastAuraStats('earth_xuanwu', star);
+      return `大妖破盾 +${Math.round(a.shieldBreakBonus * 100)}% · 护山减伤 +${Math.round(a.gateDmgReduction * 100)}%`;
+    },
+  },
+  azure_dragon: {
+    id: 'azure_dragon',
+    name: '青霄应龙',
+    title: '东海御雷 · 赛季限定',
+    icon: '🐉',
+    accent: '#2dd4bf',
+    bgTint: 'rgba(13, 86, 82, 0.46)',
+    tier: 'hongmeng',
+    tierLabel: '鸿蒙圣兽',
+    activeIntervalSec: 7.5,
+    activeName: '青霄风雷吟',
+    activeDesc: '主战每 7.5 秒呼唤风雷龙吟贯穿全场并引爆极寒超导与感电',
+    auraName: '真龙天威',
+    formatAuraAtStar: (star) => {
+      const a = getBeastAuraStats('azure_dragon', star);
+      return `暴击 +${(a.critChanceBonus * 100).toFixed(1)}% · 破盾 +${Math.round(a.shieldBreakBonus * 100)}%`;
+    },
+  },
 };
 
 export const BEAST_BOND_TIERS: readonly BeastBondTierSpec[] = [
@@ -252,8 +330,8 @@ export const BEAST_BOND_TIERS: readonly BeastBondTierSpec[] = [
     id: 'bond_2',
     requiredOwned: 2,
     name: '双兽镇山',
-    desc: '收录 2 只护法灵兽：全法术伤害 +5% · 护山减伤 +4%',
-    damageMultBonus: 0.05,
+    desc: '收录 2 只护法灵兽：全法术伤害 +6% · 护山减伤 +4%',
+    damageMultBonus: 0.06,
     critChanceBonus: 0,
     shieldBreakBonus: 0,
     gateDmgReduction: 0.04,
@@ -262,8 +340,8 @@ export const BEAST_BOND_TIERS: readonly BeastBondTierSpec[] = [
     id: 'bond_3',
     requiredOwned: 3,
     name: '三灵齐鸣',
-    desc: '收录 3 只护法灵兽：全法术伤害 +10% · 暴击率 +3% · 大妖破盾 +8%',
-    damageMultBonus: 0.1,
+    desc: '收录 3 只护法灵兽：全法术伤害 +12% · 暴击率 +3% · 大妖破盾 +8%',
+    damageMultBonus: 0.12,
     critChanceBonus: 0.03,
     shieldBreakBonus: 0.08,
     gateDmgReduction: 0.04,
@@ -272,11 +350,31 @@ export const BEAST_BOND_TIERS: readonly BeastBondTierSpec[] = [
     id: 'bond_4',
     requiredOwned: 4,
     name: '四象归宗',
-    desc: '集齐四方圣兽：全法术伤害 +18% · 暴击率 +6% · 破盾 +15% · 护山减伤 +8%',
-    damageMultBonus: 0.18,
+    desc: '收录 4 只护法灵兽：全法术伤害 +20% · 暴击率 +6% · 破盾 +15% · 护山减伤 +8%',
+    damageMultBonus: 0.2,
     critChanceBonus: 0.06,
     shieldBreakBonus: 0.15,
     gateDmgReduction: 0.08,
+  },
+  {
+    id: 'bond_6',
+    requiredOwned: 6,
+    name: '六合镇岳',
+    desc: '收录 6 只护法灵兽：全法术伤害 +28% · 暴击率 +9% · 破盾 +24% · 护山减伤 +10%',
+    damageMultBonus: 0.28,
+    critChanceBonus: 0.09,
+    shieldBreakBonus: 0.24,
+    gateDmgReduction: 0.1,
+  },
+  {
+    id: 'bond_8',
+    requiredOwned: 8,
+    name: '八荒万兽',
+    desc: '集齐八方圣兽：全法术伤害 +36% · 暴击率 +12% · 破盾 +32% · 护山减伤 +12%',
+    damageMultBonus: 0.36,
+    critChanceBonus: 0.12,
+    shieldBreakBonus: 0.32,
+    gateDmgReduction: 0.12,
   },
 ];
 
@@ -284,14 +382,14 @@ export const BEAST_BOND_TIERS: readonly BeastBondTierSpec[] = [
 export const BEAST_GACHA_ODDS: readonly BeastGachaOddsEntry[] = [
   {
     id: 'hongmeng_beast',
-    label: '鸿蒙整兽（焚天朱雀 / 九霄雷鹏）',
+    label: '鸿蒙整兽（朱雀 / 雷鹏 / 麒麟 / 鲲鹏 / 应龙）',
     color: '#fb923c',
     weight: 15,
     pctLabel: '1.5%',
   },
   {
     id: 'heaven_beast',
-    label: '天阶整兽（玄冰白虎 / 青木玄龟）',
+    label: '天阶整兽（玄冰白虎 / 青木玄龟 / 玄黄玄武）',
     color: '#c084fc',
     weight: 35,
     pctLabel: '3.5%',
@@ -312,8 +410,8 @@ export const BEAST_GACHA_ODDS: readonly BeastGachaOddsEntry[] = [
   },
 ];
 
-const HEAVEN_POOL: readonly BeastId[] = ['ice_tiger', 'wood_tortoise'];
-const HONGMENG_POOL: readonly BeastId[] = ['thunder_roc', 'flame_phoenix'];
+const HEAVEN_POOL: readonly BeastId[] = ['ice_tiger', 'wood_tortoise', 'earth_xuanwu'];
+const HONGMENG_POOL: readonly BeastId[] = ['thunder_roc', 'flame_phoenix', 'gold_qilin', 'void_kunpeng', 'azure_dragon'];
 
 function clampStar(v: unknown): number {
   const n = typeof v === 'number' && Number.isFinite(v) ? Math.floor(v) : 1;
@@ -325,7 +423,7 @@ function nonNegInt(v: unknown, fallback = 0): number {
 }
 
 function isValidBeastId(v: unknown): v is BeastId {
-  return v === 'ice_tiger' || v === 'thunder_roc' || v === 'flame_phoenix' || v === 'wood_tortoise';
+  return typeof v === 'string' && Object.prototype.hasOwnProperty.call(BEAST_SPECS, v);
 }
 
 export function getBeastStarUpCost(starLevel: number): number | null {
@@ -342,14 +440,14 @@ export function getBeastAuraStats(id: BeastId, starLevel: number): BeastAuraStat
       return {
         damageMultBonus: 0,
         critChanceBonus: 0,
-        shieldBreakBonus: Number((0.18 + delta * 0.06).toFixed(4)),
+        shieldBreakBonus: Number((0.18 + delta * 0.05).toFixed(4)),
         gateDmgReduction: 0,
         xpPickupBonus: 0,
       };
     case 'thunder_roc':
       return {
         damageMultBonus: 0,
-        critChanceBonus: Number((0.06 + delta * 0.025).toFixed(4)),
+        critChanceBonus: Number((0.05 + delta * 0.02).toFixed(4)),
         shieldBreakBonus: 0,
         gateDmgReduction: 0,
         xpPickupBonus: 0,
@@ -370,6 +468,38 @@ export function getBeastAuraStats(id: BeastId, starLevel: number): BeastAuraStat
         gateDmgReduction: Number((0.12 + delta * 0.03).toFixed(4)),
         xpPickupBonus: Number((0.35 + delta * 0.1).toFixed(4)),
       };
+    case 'gold_qilin':
+      return {
+        damageMultBonus: Number((0.14 + delta * 0.045).toFixed(4)),
+        critChanceBonus: 0,
+        shieldBreakBonus: 0,
+        gateDmgReduction: 0,
+        xpPickupBonus: 0,
+      };
+    case 'void_kunpeng':
+      return {
+        damageMultBonus: Number((0.1 + delta * 0.035).toFixed(4)),
+        critChanceBonus: Number((0.03 + delta * 0.01).toFixed(4)),
+        shieldBreakBonus: 0,
+        gateDmgReduction: 0,
+        xpPickupBonus: 0,
+      };
+    case 'earth_xuanwu':
+      return {
+        damageMultBonus: 0,
+        critChanceBonus: 0,
+        shieldBreakBonus: Number((0.12 + delta * 0.04).toFixed(4)),
+        gateDmgReduction: Number((0.14 + delta * 0.03).toFixed(4)),
+        xpPickupBonus: 0,
+      };
+    case 'azure_dragon':
+      return {
+        damageMultBonus: 0,
+        critChanceBonus: Number((0.045 + delta * 0.018).toFixed(4)),
+        shieldBreakBonus: Number((0.14 + delta * 0.045).toFixed(4)),
+        gateDmgReduction: 0,
+        xpPickupBonus: 0,
+      };
   }
 }
 
@@ -379,6 +509,10 @@ function createDefaultItems(): Record<BeastId, BeastItemState> {
     thunder_roc: { id: 'thunder_roc', owned: false, starLevel: 1, shards: 0 },
     flame_phoenix: { id: 'flame_phoenix', owned: false, starLevel: 1, shards: 0 },
     wood_tortoise: { id: 'wood_tortoise', owned: false, starLevel: 1, shards: 0 },
+    gold_qilin: { id: 'gold_qilin', owned: false, starLevel: 1, shards: 0 },
+    void_kunpeng: { id: 'void_kunpeng', owned: false, starLevel: 1, shards: 0 },
+    earth_xuanwu: { id: 'earth_xuanwu', owned: false, starLevel: 1, shards: 0 },
+    azure_dragon: { id: 'azure_dragon', owned: false, starLevel: 1, shards: 0 },
   };
 }
 
@@ -589,9 +723,10 @@ class GuardianSpiritBeastStore {
 
     this.cachedBonuses.primaryBeastId = primaryId;
     this.cachedBonuses.primaryBeastStar = primaryStar;
-    this.cachedBonuses.damageMultBonus = Number(damageMultBonus.toFixed(4));
-    this.cachedBonuses.critChanceBonus = Number(critChanceBonus.toFixed(4));
-    this.cachedBonuses.shieldBreakBonus = Number(shieldBreakBonus.toFixed(4));
+    // Cap totals cleanly to §7.1 budget (attack +65%, crit +14%, shield break +45%)
+    this.cachedBonuses.damageMultBonus = Math.min(0.65, Number(damageMultBonus.toFixed(4)));
+    this.cachedBonuses.critChanceBonus = Math.min(0.14, Number(critChanceBonus.toFixed(4)));
+    this.cachedBonuses.shieldBreakBonus = Math.min(0.45, Number(shieldBreakBonus.toFixed(4)));
     this.cachedBonuses.gateDmgReduction = Math.min(0.45, Number(gateDmgReduction.toFixed(4)));
     this.cachedBonuses.xpPickupBonus = Number(xpPickupBonus.toFixed(4));
     this.cachedBonuses.ownedCount = ownedCount;
@@ -838,6 +973,22 @@ class GuardianSpiritBeastStore {
       pityToHeaven: Math.max(1, BEAST_PITY_HEAVEN - this.state.pityHeavenCounter),
       pityToHongmeng: Math.max(1, BEAST_PITY_HONGMENG - this.state.pityHongmengCounter),
     };
+  }
+
+  public grantBeast(id: BeastId): { newlyUnlocked: boolean; shardsGained: number } {
+    const item = this.state.items[id];
+    if (!item) return { newlyUnlocked: false, shardsGained: 0 };
+    if (!item.owned) {
+      item.owned = true;
+      item.starLevel = Math.max(1, item.starLevel);
+      this.autoSlotOnUnlock(id);
+      this.save();
+      return { newlyUnlocked: true, shardsGained: 0 };
+    }
+    const shardsGained = 20;
+    item.shards += shardsGained;
+    this.save();
+    return { newlyUnlocked: false, shardsGained };
   }
 
   public setPrimaryBeast(id: BeastId | null): BeastSlotActionResult {

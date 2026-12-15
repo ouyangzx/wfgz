@@ -1,11 +1,18 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { setLiteMaterialMode } from './render/assets';
+import { GuochaoFilmicGradeShader } from './render/atmosphere';
+
+declare const __MINIGAME_NATIVE__: boolean | undefined;
+const COMPILE_MINIGAME_NATIVE = typeof __MINIGAME_NATIVE__ !== 'undefined' && __MINIGAME_NATIVE__ === true;
 import { devourForgeSpell, extractSoulCore, formatSoulCoreLabel } from './ai/spellProvider';
 import { sfx } from './audio';
-import { ELEMENT_META, doesCounter, getWeaknessElement } from './content/elements';
+import { ELEMENT_META, doesCounter, getTieredElementMultiplier, getWeaknessElement } from './content/elements';
 import {
   BOSS_CATALOG,
   BOSS_SEQUENCE,
@@ -49,7 +56,19 @@ import {
 } from './content/swordArchetype';
 import { TOWER_CATALOG } from './content/towers';
 import { rollUpgrades } from './content/upgrades';
-import { AutoMoveOutput, autoPilot } from './core/autoPilot';
+import { autoPilot } from './core/autoPilot';
+import {
+  computeAdaptiveBossCap,
+  computeBossWaveMultiplier,
+  computeChapterGateDamageMult,
+  computeChapterRecPower,
+  computeEliteHpMultiplier,
+  computeMineDynamicHpMult,
+  computeQualityDensityProfile,
+  computeWaveMinionHpScale,
+  computeWaveXpDropChance,
+  getWaveXpBudget,
+} from './core/balanceFormulas';
 import { CAUSAL_RULE_BITS, CausalEventSlot, CausalScheduler } from './core/causalScheduler';
 import { spellCodex } from './core/codex';
 import { compendium } from './core/compendium';
@@ -87,19 +106,24 @@ import { feelTelemetry } from './core/feelTelemetry';
 import { sectMeta } from './core/sectMeta';
 import { MinionSpatialGrid } from './core/spatialGrid';
 import { computeScaledCooldown, executeSpellSpec } from './core/spellRegistry';
+import { daoClueStore } from './dao/daoEngine';
+import { getDaoRecipeBranches } from './dao/daoRecipes';
 import {
   ActiveBeastHud,
   ActiveBondInfo,
   ActiveEncounterHud,
+  AnySkillBranchId,
   BossSecretCounterId,
   BossSpec,
+  BranchSlotKey,
   CausalFeedEntry,
   CausalSynergyId,
   CausalTierLevel,
   CausalTierSpec,
   CombatContext,
-  CoreSlotKey,
   CursedOathId,
+  DamageBreakdownEntry,
+  DamageSourceKey,
   DualResonanceInfo,
   DynamicEncounterId,
   ElementType,
@@ -115,6 +139,7 @@ import {
   RunMode,
   SkillBranchId,
   SkillBranchSpec,
+  SpellModifier,
   SoulCoreInfusion,
   SpellSlotHud,
   SpellSpec,
@@ -147,13 +172,18 @@ import {
   ARENA_BOUNDS,
   BossVisual,
   DioramaHandles,
+  FocusReticleVisual,
   HeroVisual,
+  TowerGhostVisual,
   TowerVisual,
   buildXianxiaDiorama,
   createBossVisual,
+  createFocusReticleVisual,
   createHeroVisual,
   createShanhaiMinionAtlasMaterial,
+  createTowerGhostVisual,
   createTowerVisual,
+  orientHd2dSpriteForCamera,
   setSceneTextureRenderer,
 } from './scene';
 import {
@@ -165,11 +195,9 @@ import {
   TowerLaserVisual,
   TriTowerArrayVisual,
   buildBossTelegraphRings,
-  buildFlameVortexMesh,
   buildFrostWaveMesh,
   buildGlacialEruptionMesh,
   buildGrandSwordMesh,
-  buildIceDragonMesh,
   buildImpactDecalMesh,
   buildQiNodeMesh,
   buildSkySwordRainMesh,
@@ -185,7 +213,6 @@ import {
   updateFrostWaveMesh,
   updateGlacialEruptionMesh,
   updateGrandSwordMesh,
-  updateIceDragonMesh,
   updateImpactDecalMesh,
   updateMeteorEffectMesh,
   updateQiNodeMesh,
@@ -209,6 +236,11 @@ import {
   createPrismMirrorVisual,
 } from './render/companionsAndPortals';
 import {
+  getDaoistGlyphAtlasTexture,
+  getVfxNoiseFlowTexture,
+  getXianxiaBrushRibbonTexture,
+} from './render/textures';
+import {
   createElementalFieldGroundShaderMaterial,
   createFresnelShieldShaderMaterial,
 } from './render/shaders';
@@ -217,12 +249,12 @@ import {
   buildAbsoluteZeroDomeMesh,
   buildAncientFurnaceMesh,
   buildArmillaryVoidMesh,
-  buildBlackHoleV2Mesh,
   buildChakramWheelMesh,
   buildFusionIceThunderMesh,
   buildFusionSwordFireMesh,
   buildFusionSwordIceMesh,
   buildIceCometLanceMesh,
+  buildIceDragonV2Mesh,
   buildMeteorSlamV2Mesh,
   buildMyriadSwordArrayMesh,
   buildPantianSealMesh,
@@ -234,6 +266,7 @@ import {
   updateArmillaryVoidMesh,
   updateBlackHoleV2Mesh,
   updateChakramWheelMesh,
+  updateCombatIceDragonV2Mesh,
   updateFusionIceThunderMesh,
   updateFusionSwordFireMesh,
   updateFusionSwordIceMesh,
@@ -251,6 +284,19 @@ import { platform } from '../platform/minigame';
 
 export type { VictorySummaryInfo };
 
+export interface EngineBootOptions {
+  /** Native WeChat/Douyin zero-DOM mode: bypasses Bloom/RoomEnvironment, uses IBL-free lite materials, disables antialias/shadows, and composites HUD orthogonally onto the main WebGL canvas. */
+  miniGameNative?: boolean;
+  /** Optional UI touch interceptor invoked before floating joystick (returns true if UI consumed the touch). */
+  onPointerIntercept?: (phase: 'down' | 'move' | 'up' | 'cancel', x: number, y: number, id: number) => boolean;
+  /** Optional post-3D orthogonal overlay hook (used by Phase 2 CanvasUiEngine). */
+  onAfterRender?: (renderer: THREE.WebGLRenderer) => void;
+  /** Optional hook queried on WebGL context restore to decide whether combat should unpause. */
+  shouldUnpauseOnContextRestored?: () => boolean;
+  /** Forces 9:16 longitudinal rotated portrait camera regardless of viewport aspect ratio. */
+  forcePortraitCamera?: boolean;
+}
+
 export interface EngineEvents {
   onHudUpdate: (hud: GameHudSnapshot) => void;
   onLevelUpChoices: (
@@ -259,10 +305,16 @@ export interface EngineEvents {
     buildState: UpgradeBuildState,
     jackpot?: UpgradeJackpotResult
   ) => void;
-  onBranchEvolution?: (slotKey: CoreSlotKey, branches: SkillBranchSpec[]) => void;
+  onBranchEvolution?: (slotKey: BranchSlotKey, branches: SkillBranchSpec[], customTitle?: string) => void;
   onStageForkChoices?: (choices: StageForkOption[]) => void;
   onVictory?: (info: VictorySummaryInfo) => void;
-  onBossAppear: (bossName: string, bossElement: ElementType, weakness: ElementType, traitHint: string) => void;
+  onBossAppear: (
+    bossName: string,
+    bossElement: ElementType,
+    weakness: ElementType,
+    traitHint: string,
+    bossId?: string
+  ) => void;
   onGameOver: (
     kills: number,
     wave: number,
@@ -302,6 +354,9 @@ interface Minion {
   vz: number;
   hp: number;
   maxHp: number;
+  /** Ch.11+ Elite 30% elemental membrane (counter/reaction shreds at 2.2x!) */
+  eliteShield: number;
+  eliteMaxShield: number;
   speed: number;
   scale: number;
   xpValue: number;
@@ -345,6 +400,8 @@ interface BossState {
   hitFlash: number;
   stunTimer: number;
   burnAntiHealTimer: number;
+  /** GF-19-06: Water/Frost chill duration enabling 「玄冰蚀骨」 % max HP frost erosion against Bosses */
+  frostChillTimer: number;
   attackTimer: number;
   recentHpDmg: number;
   recentShieldDmg: number;
@@ -363,6 +420,16 @@ interface ActiveTower {
   lifeLeft: number;
   fireTimer: number;
   visual: TowerVisual;
+  sourceKey?: DamageSourceKey;
+  customMeta?: {
+    damage: number;
+    element: ElementType;
+    secondaryElement: ElementType;
+    triggers: SpellTrigger[];
+    modifiers: SpellModifier[];
+    rangeMult?: number;
+    durationMult?: number;
+  };
 }
 
 interface TowerLaserLink {
@@ -424,6 +491,9 @@ interface Projectile {
   isRingBurst: boolean;
   prismSplitDone: boolean;
   portalWarped: boolean;
+  secondaryElement?: ElementType;
+  modifiers?: SpellModifier[];
+  sourceKey?: DamageSourceKey;
 }
 
 interface DebrisShard {
@@ -500,12 +570,19 @@ interface ActiveAreaEffect {
   trailTimer?: number;
   vfxTimer?: number;
   level?: number;
-  branch?: SkillBranchId;
+  branch?: AnySkillBranchId;
   phaseOffset?: number;
   frostDuration?: number;
   meteorTimer?: number;
   angle?: number;
   primaryHex?: number;
+  secondaryHex?: number;
+  secondaryElement?: ElementType;
+  trajectory?: TrajectoryBehavior;
+  modifiers?: SpellModifier[];
+  sourceKey?: DamageSourceKey;
+  splitCd?: number;
+  returnDone?: boolean;
   hitSet?: Set<number>;
   bossErupted?: boolean;
   mesh: THREE.Object3D;
@@ -514,6 +591,7 @@ interface ActiveAreaEffect {
   triggers: SpellTrigger[];
   triggered?: boolean;
   empowered?: boolean; // e.g., Black Hole devoured a Fire Tornado!
+  disposed?: boolean;
 }
 
 interface CorpseBomb {
@@ -523,6 +601,7 @@ interface CorpseBomb {
   damage: number;
   element: ElementType;
   depth: number;
+  sourceKey?: DamageSourceKey;
 }
 
 const REACTION_BY_ID = new Map<string, ElementalReactionSpec>(
@@ -768,8 +847,29 @@ export class Xianxia3DEngine {
   private events: EngineEvents;
 
   private renderer: THREE.WebGLRenderer;
-  private composer: EffectComposer;
-  private bloomPass: UnrealBloomPass;
+  private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private gradePass: ShaderPass | null = null;
+  private readonly miniGameNative: boolean;
+  private readonly forcePortraitCamera: boolean;
+  private isPortraitCamera = false;
+  private onPointerIntercept?: EngineBootOptions['onPointerIntercept'];
+  private onAfterRender?: EngineBootOptions['onAfterRender'];
+  private shouldUnpauseOnContextRestored?: EngineBootOptions['shouldUnpauseOnContextRestored'];
+  private unsubNativeTouch: (() => void) | null = null;
+  private unsubWindowResize: (() => void) | null = null;
+  private hudOrthoScene: THREE.Scene | null = null;
+  private hudOrthoCam: THREE.OrthographicCamera | null = null;
+  private hudOverlayTex: THREE.CanvasTexture | null = null;
+  private hudOverlayMat: THREE.MeshBasicMaterial | null = null;
+  private hudOverlayMesh: THREE.Mesh | null = null;
+  private hudOverlayHadContent = false;
+  private hudOverlayThrottleAccum = 0;
+  private renderingSuspended = false;
+  private defeatStonesAlreadyPaid = 0;
+  private glCanvasRef: HTMLCanvasElement;
+  private onContextLostHandler: ((ev: Event) => void) | null = null;
+  private onContextRestoredHandler: (() => void) | null = null;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private baseCamPos = new THREE.Vector3(-6.2, 41.5, 34.5);
@@ -836,13 +936,28 @@ export class Xianxia3DEngine {
   private pops: FloatingPop[] = [];
 
   private projVec = new THREE.Vector3();
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly rayNdc = new THREE.Vector2();
+  private readonly rayPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  private readonly rayHitScratch = new THREE.Vector3();
+
+  // Route A Stationary Sanctuary Anchor, 3D Focus Reticle & Live Tower Drag Placement Ghost
+  private readonly routeAHeroX = -15.0;
+  private readonly routeAHeroZ = 0;
+  private focusReticle: FocusReticleVisual;
+  private towerGhost: TowerGhostVisual;
+  private focusMode: 'none' | 'boss' | 'minion' | 'point' = 'none';
+  private focusMinionIdx = -1;
+  private focusX = 0;
+  private focusZ = 0;
+  private focusTimer = 0;
+  private towerDragging = false;
+  private towerDragX = -2.0;
+  private towerDragZ = 0;
 
   // Hero & Sanctuary State
-  private heroX = -11.5;
+  private heroX = -15.0;
   private heroZ = 0;
-  private heroVx = 0;
-  private heroVz = 0;
-  private heroFacingX = 1;
   private heroHp = 100;
   private heroMaxHp = 100;
   private gateHp = 100;
@@ -853,8 +968,6 @@ export class Xianxia3DEngine {
   private dashCooldown = 0;
   private dashDirX = 1;
   private dashDirZ = 0;
-  private dashStartX = 0;
-  private dashStartZ = 0;
   private dashGhostAccum = 0;
   private dashElement: ElementType | null = null;
   private perfectDashBuffLeft = 0;
@@ -898,6 +1011,27 @@ export class Xianxia3DEngine {
   private readonly portalExitX = 10.5;
   private readonly portalExitZ = -3.8;
   private bossTrialDamage = 0;
+  private runDamageBySource: Record<DamageSourceKey, number> = {
+    sword: 0,
+    ice: 0,
+    lightning: 0,
+    vortex: 0,
+    custom: 0,
+    tower: 0,
+    reaction: 0,
+    beast: 0,
+  };
+  private envRT: THREE.WebGLRenderTarget | null = null;
+  private activeDamageSourceOverride: DamageSourceKey | null = null;
+  private activeCastSourceKey: DamageSourceKey | null = null;
+  private lastCritLightningAt = -10;
+  private lastRuneReactionCdrAt = -10;
+  private waveXpDropped = 0;
+  private gateHitIFrame = 0;
+  private wave5VanguardBossSpawned = false;
+  private defeatRewardsGranted = false;
+  private pendingModalQueue: Array<() => void> = [];
+  private readonly nearestEnemyScratch = { x: 0, z: 0 };
   private weeklySpec: WeeklyTrialSpec | null = null;
   private weeklyRng: (() => number) | null = null;
   private weeklyAffixLabels: string[] = [];
@@ -922,7 +1056,7 @@ export class Xianxia3DEngine {
   // Ultimate Charge, Branch Evolution, Fusions & Cursed Oaths
   private ultimateCharge = 0;
   private ultimateActiveLeft = 0;
-  private pendingBranchQueue: CoreSlotKey[] = [];
+  private pendingBranchQueue: BranchSlotKey[] = [];
   private activeFusions = new Set<FusionRecipeId>();
   private synergyCounts: Partial<Record<CausalSynergyId, number>> = {};
   private triTowerActivated = false;
@@ -999,38 +1133,33 @@ export class Xianxia3DEngine {
   private appliedMetaBonuses: AllMetaBonuses = { ...computeAllMetaBonuses() };
   private gateShieldBlocksLeft = 0;
   private autoPilotEnabled = false;
-  private readonly autoMoveScratch: AutoMoveOutput = {
-    dx: 0,
-    dz: 0,
-    shouldDash: false,
-    active: false,
-    intent: 'manual',
-  };
   private unsubMemoryWarning: (() => void) | null = null;
   private runStartElapsed = 0;
   private bossSpawnElapsed = 0;
+  // PERF-08: Preallocated zero-GC scratch buffers for execLightningChain()
+  private readonly chainVisitedStamp = new Uint32Array(MAX_MINIONS);
+  private chainVisitToken = 0;
+  private readonly chainHitIndices: number[] = [];
+  private readonly chainPointsPool: THREE.Vector3[] = Array.from({ length: 128 }, () => new THREE.Vector3());
+  private readonly chainPointsView: THREE.Vector3[] = [];
+  private readonly chainBranchPts: [THREE.Vector3, THREE.Vector3, THREE.Vector3] = [
+    new THREE.Vector3(),
+    new THREE.Vector3(),
+    new THREE.Vector3(),
+  ];
   private bossKillsThisRun = 0;
   private maxCausalComboThisRun = 0;
   private qualityPreset: QualityPreset = 'high';
 
   // Controls
   private keys = new Set<string>();
-  private joystick = {
-    active: false,
-    pointerId: -1,
-    originX: 0,
-    originY: 0,
-    currX: 0,
-    currY: 0,
-    dx: 0,
-    dz: 0,
-  };
 
   // Loop & Juice
   private rafId = 0;
   private lastTs = 0;
   private elapsed = 0;
   private paused = false;
+  private wasPausedBeforeContextLoss = false;
   private ended = false;
   private speed2x = false;
   private hitStopTimer = 0;
@@ -1053,46 +1182,114 @@ export class Xianxia3DEngine {
     glCanvas: HTMLCanvasElement,
     hudCanvas: HTMLCanvasElement,
     events: EngineEvents,
-    autoStart = false
+    autoStart = false,
+    bootOptions?: EngineBootOptions
   ) {
     this.hudCanvas = hudCanvas;
+    this.glCanvasRef = glCanvas;
     const hctx = hudCanvas.getContext('2d');
     if (!hctx) throw new Error('2D HUD canvas context unavailable');
     this.hudCtx = hctx;
     this.events = events;
+    this.miniGameNative = COMPILE_MINIGAME_NATIVE || Boolean(bootOptions?.miniGameNative);
+    this.forcePortraitCamera = Boolean(bootOptions?.forcePortraitCamera);
+    this.onPointerIntercept = bootOptions?.onPointerIntercept;
+    this.onAfterRender = bootOptions?.onAfterRender;
+    this.shouldUnpauseOnContextRestored = bootOptions?.shouldUnpauseOnContextRestored;
+
+    // Couple IBL omission with bright IBL-free stylized material mode BEFORE any mesh/pool is created!
+    setLiteMaterialMode(this.miniGameNative);
 
     this.renderer = new THREE.WebGLRenderer({
       canvas: glCanvas,
-      antialias: true,
+      antialias: !this.miniGameNative,
       powerPreference: 'high-performance',
     });
-    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.enabled = !this.miniGameNative;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = this.miniGameNative ? 1.34 : 1.26;
     this.renderer.info.autoReset = false;
+
+    // PERF-04: Gracefully suspend/resume WebGL on mobile background eviction
+    if (typeof glCanvas.addEventListener === 'function') {
+      this.onContextLostHandler = (ev: Event) => {
+        ev.preventDefault?.();
+        this.wasPausedBeforeContextLoss = this.paused;
+        this.suspendRendering();
+      };
+      this.onContextRestoredHandler = () => {
+        const allowUnpause = this.shouldUnpauseOnContextRestored
+          ? this.shouldUnpauseOnContextRestored() && !this.ended
+          : !this.wasPausedBeforeContextLoss && !this.ended;
+        this.resumeRendering(allowUnpause);
+      };
+      glCanvas.addEventListener('webglcontextlost', this.onContextLostHandler);
+      glCanvas.addEventListener('webglcontextrestored', this.onContextRestoredHandler);
+    }
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(35, 16 / 9, 0.5, 180);
     this.camera.position.copy(this.baseCamPos);
     this.camera.lookAt(this.camLookAt);
 
-    this.composer = new EffectComposer(this.renderer);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(Math.max(1, Math.floor(1280 * 0.5)), Math.max(1, Math.floor(720 * 0.5))),
-      0.36,
-      0.34,
-      0.85
-    );
-    this.composer.addPass(this.bloomPass);
-    this.composer.addPass(new OutputPass());
+    if (!COMPILE_MINIGAME_NATIVE && !this.miniGameNative) {
+      try {
+        const pmrem = new THREE.PMREMGenerator(this.renderer);
+        const envScene = new RoomEnvironment();
+        this.envRT = pmrem.fromScene(envScene, 0.04);
+        this.scene.environment = this.envRT.texture;
+        this.scene.environmentIntensity = 1.42;
+        envScene.dispose();
+        pmrem.dispose();
+      } catch {
+        // Fallback gracefully on ultra-constrained WebGL contexts
+        setLiteMaterialMode(true);
+      }
+
+      this.composer = new EffectComposer(this.renderer);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(Math.max(1, Math.floor(1280 * 0.5)), Math.max(1, Math.floor(720 * 0.5))),
+        0.36,
+        0.38,
+        0.85
+      );
+      this.composer.addPass(this.bloomPass);
+      this.composer.addPass(new OutputPass());
+      this.gradePass = new ShaderPass(GuochaoFilmicGradeShader);
+      this.composer.addPass(this.gradePass);
+    } else {
+      // Lightweight orthogonal quad compositor for offscreen 2D HUD canvas on single-canvas WeChat/Douyin runtimes
+      this.hudOrthoScene = new THREE.Scene();
+      this.hudOrthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+      this.hudOverlayTex = new THREE.CanvasTexture(this.hudCanvas);
+      this.hudOverlayTex.colorSpace = THREE.SRGBColorSpace;
+      this.hudOverlayTex.minFilter = THREE.LinearFilter;
+      this.hudOverlayTex.magFilter = THREE.LinearFilter;
+      this.hudOverlayTex.generateMipmaps = false;
+      this.hudOverlayMat = new THREE.MeshBasicMaterial({
+        map: this.hudOverlayTex,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      this.hudOverlayMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.hudOverlayMat);
+      this.hudOverlayMesh.frustumCulled = false;
+      this.hudOrthoScene.add(this.hudOverlayMesh);
+    }
 
     setSceneTextureRenderer(this.renderer);
     this.diorama = buildXianxiaDiorama(this.scene, this.renderer);
     this.heroVisual = createHeroVisual();
     this.heroVisual.root.position.set(this.heroX, 0, this.heroZ);
     this.scene.add(this.heroVisual.root);
+
+    this.focusReticle = createFocusReticleVisual();
+    this.scene.add(this.focusReticle.root);
+    this.towerGhost = createTowerGhostVisual();
+    this.scene.add(this.towerGhost.root);
 
     // Single-Drawcall 600-Minion HD-2D Illustrated Billboard Sprite Swarm (4x2 Shan Hai Jing atlas)
     const minionQuadGeo = new THREE.PlaneGeometry(1, 1);
@@ -1134,6 +1331,7 @@ export class Xianxia3DEngine {
     });
     this.minionShadowMesh = new THREE.InstancedMesh(shadowGeo, shadowMat, MAX_MINIONS);
     this.minionShadowMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.minionShadowMesh.frustumCulled = false;
     this.scene.add(this.minionShadowMesh);
 
     // Lightweight 8-face Minion Ice Cages (-90% vertices, 0 heavy SDF loops -> 60 FPS on mobile!)
@@ -1142,6 +1340,7 @@ export class Xianxia3DEngine {
     this.minionIceMat.uniforms.uOpacity.value = 0.78;
     this.minionIceMesh = new THREE.InstancedMesh(iceBoxGeo, this.minionIceMat, MAX_MINIONS);
     this.minionIceMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.minionIceMesh.frustumCulled = false;
     this.minionIceMesh.count = 0;
     this.scene.add(this.minionIceMesh);
 
@@ -1149,6 +1348,7 @@ export class Xianxia3DEngine {
     const debrisMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     this.debrisMesh = new THREE.InstancedMesh(debrisGeo, debrisMat, MAX_DEBRIS);
     this.debrisMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.debrisMesh.frustumCulled = false;
     this.debrisMesh.count = 0;
     this.scene.add(this.debrisMesh);
 
@@ -1156,6 +1356,7 @@ export class Xianxia3DEngine {
     const xpMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     this.xpMesh = new THREE.InstancedMesh(xpGeo, xpMat, MAX_XP);
     this.xpMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.xpMesh.frustumCulled = false;
     this.xpMesh.count = 0;
     this.scene.add(this.xpMesh);
 
@@ -1163,6 +1364,7 @@ export class Xianxia3DEngine {
     const projMat = new THREE.MeshBasicMaterial({ color: 0xffffff, vertexColors: true });
     this.projMesh = new THREE.InstancedMesh(projGeo, projMat, MAX_PROJECTILES);
     this.projMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.projMesh.frustumCulled = false;
     this.projMesh.count = 0;
     this.scene.add(this.projMesh);
 
@@ -1196,6 +1398,15 @@ export class Xianxia3DEngine {
     this.scene.add(this.fieldGroundMesh);
 
     this.initPools();
+    // PERF-07: Pre-warm heavy procedural VFX textures & compile baseline scene shaders at boot to eliminate mid-combat first-cast spikes!
+    getVfxNoiseFlowTexture();
+    getXianxiaBrushRibbonTexture();
+    getDaoistGlyphAtlasTexture();
+    try {
+      this.renderer.compile(this.scene, this.camera);
+    } catch {
+      // Safe no-op on constrained mini-game drivers
+    }
     this.unsubFeelTelemetry = feelTelemetry.attachToBus(this.bus);
     const savedQuality = platform.getStorage<string>('wanfa_quality_preset', 'high');
     this.qualityPreset = savedQuality === 'eco' || savedQuality === 'medium' ? savedQuality : 'high';
@@ -1243,6 +1454,8 @@ export class Xianxia3DEngine {
       vz: 0,
       hp: 0,
       maxHp: 1,
+      eliteShield: 0,
+      eliteMaxShield: 0,
       speed: 2,
       scale: 0.6,
       xpValue: 2,
@@ -1343,6 +1556,9 @@ export class Xianxia3DEngine {
       isRingBurst: false,
       prismSplitDone: false,
       portalWarped: false,
+      secondaryElement: undefined,
+      modifiers: undefined,
+      sourceKey: undefined,
     }));
   }
 
@@ -1375,13 +1591,51 @@ export class Xianxia3DEngine {
     this.dungeonTimerLeft = 0;
     this.currentStageId = getStageSpec(stageId).id;
     this.endlessMode = false;
+    // Wave-1 #1: Sync 6-Realm dynamic sky, fog, courtyard floor, ink mountain horizon & cloud sea!
+    this.diorama.setRealmAtmosphere(getStageSpec(this.currentStageId).realmId);
     this.onTitleScreen = false;
     this.startNewRun();
+  }
+
+  public enterTitleDiorama(): void {
+    this.clearDynamicMeshes();
+    this.minions.forEach((m) => (m.alive = false));
+    this.debris.forEach((d) => (d.alive = false));
+    this.xpGems.forEach((g) => (g.alive = false));
+    this.projectiles.forEach((p) => {
+      p.alive = false;
+      p.ribbonId = -1;
+    });
+    this.pops.length = 0;
+    this.boss = null;
+    this.pendingBranchQueue = [];
+    this.pendingModalQueue = [];
+    this.spellSlots = [];
+    this.orbitSwordCount = 2;
+    this.syncOrbitSwords();
+    this.portalVisual.setVisible(false);
+    platform.setKeepScreenOn(false);
+    this.onTitleScreen = true;
+    this.paused = true;
+    this.ended = false;
+    this.clearHeldInputs();
+    this.heroX = this.routeAHeroX;
+    this.heroZ = this.routeAHeroZ;
+    this.heroVisual.root.position.set(this.heroX, 0, this.heroZ);
+    this.heroVisual.dharmaAvatarMesh.visible = false;
+    this.focusMode = 'none';
+    this.focusTimer = 0;
+    this.focusReticle.root.visible = false;
+    this.towerDragging = false;
+    this.towerGhost.root.visible = false;
+    this.pushHud();
   }
 
   public startDungeon(mode: 'mine' | 'tower' | 'boss_trial' | 'weekly_trial', floor?: number): void {
     this.runMode = mode;
     this.endlessMode = false;
+    // Wave-1 #1: Sync 6-Realm dynamic sky, fog, courtyard floor, ink mountain horizon & cloud sea!
+    this.diorama.setRealmAtmosphere(getStageSpec(this.currentStageId).realmId);
     this.onTitleScreen = false;
     if (mode === 'tower') {
       const snap = dungeonStore.getSnapshot();
@@ -1438,6 +1692,7 @@ export class Xianxia3DEngine {
     this.paused = false;
     this.wave += 1;
     this.waveTimer = 0;
+    this.waveXpDropped = 0;
     this.waveEliteSpawned = 0;
     this.waveQiNodeSpawned = 0;
     this.heroHp = Math.min(this.heroMaxHp, this.heroHp + Math.round(this.heroMaxHp * 0.35));
@@ -1451,6 +1706,8 @@ export class Xianxia3DEngine {
   }
 
   public startNewRun(): void {
+    // Wave-1 #1: Sync 6-Realm dynamic sky, fog, courtyard floor, ink mountain horizon & cloud sea!
+    this.diorama.setRealmAtmosphere(getStageSpec(this.currentStageId).realmId);
     this.onTitleScreen = false;
     this.endlessMode = false;
     this.clearDynamicMeshes();
@@ -1486,14 +1743,19 @@ export class Xianxia3DEngine {
     autoPilot.reset();
     platform.setKeepScreenOn(true);
 
-    this.heroX = -11.5;
-    this.heroZ = 0;
-    this.heroVx = 0;
-    this.heroVz = 0;
-    this.heroMaxHp = 100 + mb.bonusMaxHp;
-    this.heroHp = this.heroMaxHp;
+    this.heroX = this.routeAHeroX;
+    this.heroZ = this.routeAHeroZ;
+    this.focusMode = 'none';
+    this.focusMinionIdx = -1;
+    this.focusTimer = 0;
+    this.focusReticle.root.visible = false;
+    this.towerDragging = false;
+    this.towerGhost.root.visible = false;
+    this.heroVisual.dharmaAvatarMesh.visible = false;
     this.gateMaxHp = 100 + mb.bonusMaxHp;
     this.gateHp = this.gateMaxHp;
+    this.heroMaxHp = this.gateMaxHp;
+    this.heroHp = this.gateHp;
     this.gateFlash = 0;
     this.heroInvuln = 0;
     this.dashTimer = 0;
@@ -1509,6 +1771,14 @@ export class Xianxia3DEngine {
     this.kills = 0;
     this.bossKillsThisRun = 0;
     this.maxCausalComboThisRun = 0;
+    this.runDamageBySource.sword = 0;
+    this.runDamageBySource.ice = 0;
+    this.runDamageBySource.lightning = 0;
+    this.runDamageBySource.vortex = 0;
+    this.runDamageBySource.custom = 0;
+    this.runDamageBySource.tower = 0;
+    this.runDamageBySource.reaction = 0;
+    this.runDamageBySource.beast = 0;
     this.wave = 1;
     this.waveTimer = 0;
     this.spawnAccum = 0;
@@ -1521,6 +1791,20 @@ export class Xianxia3DEngine {
     this.ultimateCharge = Math.min(100, Math.max(0, mb.startingUltCharge));
     this.ultimateActiveLeft = 0;
     this.pendingBranchQueue = [];
+    this.pendingModalQueue = [];
+    this.defeatRewardsGranted = false;
+    this.defeatStonesAlreadyPaid = 0;
+    if (this.runMode !== 'weekly_trial') {
+      this.weeklySpec = null;
+      this.weeklyRng = null;
+    }
+    this.activeDamageSourceOverride = null;
+    this.activeCastSourceKey = null;
+    this.lastCritLightningAt = -10;
+    this.lastRuneReactionCdrAt = -10;
+    this.waveXpDropped = 0;
+    this.gateHitIFrame = 0;
+    this.wave5VanguardBossSpawned = false;
     this.activeFusions.clear();
     this.synergyCounts = {};
     this.triTowerActivated = false;
@@ -1674,6 +1958,10 @@ export class Xianxia3DEngine {
           sl.level = 3;
         }
         this.recomputeAllSlotCooldowns();
+        // GF-19-15: Let players customize ALL 4 core Lv.3 branches at Boss Trial start!
+        for (const sl of this.spellSlots) {
+          this.enqueuePendingBranchIfReady(sl);
+        }
       }
     }
 
@@ -1707,9 +1995,7 @@ export class Xianxia3DEngine {
             : this.runMode === 'weekly_trial'
               ? `dungeon_weekly_${this.weeklySpec?.weekKey ?? 'cur'}`
               : `dungeon_tower_${this.towerFloor}`;
-    const feelMode: 'stage' | 'mine' | 'tower' =
-      this.runMode === 'stage' || this.runMode === 'mine' || this.runMode === 'tower' ? this.runMode : 'tower';
-    feelTelemetry.startRun(runStageKey, feelMode);
+    feelTelemetry.startRun(runStageKey, this.runMode);
 
     analytics.track('stage_start', {
       stage_id: runStageKey,
@@ -1734,6 +2020,10 @@ export class Xianxia3DEngine {
       if (this.boss) {
         this.boss.maxHp = 999999999;
         this.boss.hp = 999999999;
+        // GF-19-03: Standardize Boss Trial shield independent of last-played mainline chapter!
+        const stdShield = Math.round(this.boss.spec.baseShield * 2.5);
+        this.boss.maxShield = stdShield;
+        this.boss.shield = stdShield;
         this.boss.x = 14.5;
         this.boss.visual.root.position.set(14.5, 0, 0);
       }
@@ -1792,6 +2082,7 @@ export class Xianxia3DEngine {
   private clearDynamicMeshes(): void {
     if (this.boss) {
       this.scene.remove(this.boss.visual.root);
+      disposeVfxObject(this.boss.visual.root);
       if (this.boss.fresnelShieldMat) this.boss.fresnelShieldMat.dispose();
       this.boss = null;
     }
@@ -1816,7 +2107,10 @@ export class Xianxia3DEngine {
       disposeVfxObject(fe.mesh);
     }
     this.fieldEvents = [];
-    for (const tw of this.towers) this.scene.remove(tw.visual.root);
+    for (const tw of this.towers) {
+      this.scene.remove(tw.visual.root);
+      disposeVfxObject(tw.visual.root);
+    }
     this.towers = [];
     this.clearTowerLinks();
     this.dashGhosts.clear();
@@ -1920,6 +2214,36 @@ export class Xianxia3DEngine {
 
   public setPaused(p: boolean): void {
     this.paused = p;
+    if (p) {
+      this.clearHeldInputs();
+    }
+  }
+
+  /** PERF-02: Fully cancels RAF & WebGL draws on wx/tt.onHide to prevent iOS Metal background kill. */
+  public suspendRendering(): void {
+    this.renderingSuspended = true;
+    this.paused = true;
+    this.clearHeldInputs();
+    if (this.rafId) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    }
+  }
+
+  /** PERF-02: Resumes RAF cleanly after wx/tt.onShow with clamped delta and modal-safe pause state. */
+  public resumeRendering(unpause = false): void {
+    if (unpause && !this.ended && !this.onTitleScreen) {
+      this.paused = false;
+    }
+    if (!this.renderingSuspended) return;
+    this.renderingSuspended = false;
+    this.lastTs = performance.now();
+    this.rafId = requestAnimationFrame(this.loop);
+  }
+
+  private clearHeldInputs(): void {
+    this.keys.clear();
+    this.cancelTowerDrag();
   }
 
   public setSpeed2x(enabled: boolean): void {
@@ -1944,12 +2268,14 @@ export class Xianxia3DEngine {
 
   private applyQualitySettings(refreshMaterials: boolean): void {
     const isEco = this.qualityPreset === 'eco';
-    this.renderer.shadowMap.enabled = !isEco;
-    this.renderer.shadowMap.needsUpdate = true;
+    const allowShadows = !isEco && !this.miniGameNative;
+    this.renderer.shadowMap.enabled = allowShadows;
+    this.renderer.shadowMap.needsUpdate = allowShadows;
+    this.diorama.setAtmosphereEcoMode(isEco);
 
     this.scene.traverse((obj) => {
-      if (obj instanceof THREE.DirectionalLight) {
-        obj.castShadow = !isEco;
+      if (obj instanceof THREE.DirectionalLight && obj.userData.isPrimaryShadowLight) {
+        obj.castShadow = allowShadows;
       } else if (obj instanceof THREE.Points && obj !== this.glowBursts.points) {
         obj.visible = !isEco;
       } else if (refreshMaterials && obj instanceof THREE.Mesh) {
@@ -2086,6 +2412,7 @@ export class Xianxia3DEngine {
     if (!this.ended && !this.onTitleScreen) {
       this.castSlot(newSlot);
     }
+    this.enqueuePendingBranchIfReady(newSlot);
     this.recomputeDualResonances();
     this.pushHud();
   }
@@ -2136,6 +2463,7 @@ export class Xianxia3DEngine {
       spell_rank: evolved.rank ?? '创世大道',
       action: 'devour',
     });
+    this.enqueuePendingBranchIfReady(slot);
     this.recomputeDualResonances();
     this.pushHud();
     return evolved;
@@ -2195,6 +2523,70 @@ export class Xianxia3DEngine {
     return coreKeys.filter((key) => this.spellSlots.some((s) => s.slotKey === key && s.unlocked));
   }
 
+  private recordRunDamage(amount: number, element: ElementType, isReaction = false): void {
+    if (amount <= 0) return;
+    if (this.activeDamageSourceOverride) {
+      this.runDamageBySource[this.activeDamageSourceOverride] += amount;
+      return;
+    }
+    if (isReaction) {
+      this.runDamageBySource.reaction += amount;
+      return;
+    }
+    const customSlot = this.spellSlots.find((s) => s.slotKey === 'custom' && s.unlocked);
+    if (
+      customSlot &&
+      (element === 'earth' ||
+        element === 'wood' ||
+        element === 'void' ||
+        (customSlot.spec.primary === element &&
+          !this.spellSlots.some((s) => s.slotKey !== 'custom' && s.unlocked && s.spec.primary === element)))
+    ) {
+      this.runDamageBySource.custom += amount;
+      return;
+    }
+    if (element === 'metal') this.runDamageBySource.sword += amount;
+    else if (element === 'water') this.runDamageBySource.ice += amount;
+    else if (element === 'thunder') this.runDamageBySource.lightning += amount;
+    else if (element === 'fire') this.runDamageBySource.vortex += amount;
+    else this.runDamageBySource.custom += amount;
+  }
+
+  public getDamageBreakdown(): DamageBreakdownEntry[] {
+    const customSlot = this.spellSlots.find((s) => s.slotKey === 'custom' && s.unlocked);
+    const meta: Record<DamageSourceKey, { label: string; icon: string; color: string }> = {
+      sword: { label: '青云剑诀', icon: '⚔️', color: '#ffcf56' },
+      ice: { label: '沧溟冰龙', icon: '🐉', color: '#38bdf8' },
+      lightning: { label: '九霄雷链', icon: '⚡', color: '#c084fc' },
+      vortex: { label: '焚天火旋', icon: '🔥', color: '#ff5a26' },
+      custom: {
+        label: customSlot ? `《${customSlot.spec.name}》` : '本命秘传神通',
+        icon: customSlot?.spec.icon ?? '☯',
+        color: customSlot ? ELEMENT_META[customSlot.spec.primary].cssColor : '#f472b6',
+      },
+      tower: { label: '灵塔光栅大阵', icon: '⛩️', color: '#42e3ce' },
+      reaction: { label: '元素反应·因果', icon: '⛓️', color: '#fde047' },
+      beast: { label: '护法灵兽', icon: '🐾', color: '#93c5fd' },
+    };
+
+    const keys: DamageSourceKey[] = ['sword', 'ice', 'lightning', 'vortex', 'custom', 'reaction', 'tower', 'beast'];
+    let total = 0;
+    for (const k of keys) total += this.runDamageBySource[k];
+    if (total <= 0) return [];
+
+    return keys
+      .filter((k) => this.runDamageBySource[k] > 0)
+      .map((k) => ({
+        key: k,
+        label: meta[k].label,
+        icon: meta[k].icon,
+        color: meta[k].color,
+        damage: Math.round(this.runDamageBySource[k]),
+        pct: Math.max(1, Math.round((this.runDamageBySource[k] / total) * 100)),
+      }))
+      .sort((a, b) => b.damage - a.damage);
+  }
+
   public setAutoPilot(enabled: boolean): void {
     this.autoPilotEnabled = Boolean(enabled);
     if (!this.autoPilotEnabled) {
@@ -2209,14 +2601,87 @@ export class Xianxia3DEngine {
 
   public triggerManualSpell(slotKey: string): void {
     sfx.unlock();
-    if (this.paused || this.ended) return;
+    if (this.paused || this.ended || this.onTitleScreen) return;
     const slot = this.spellSlots.find((s) => s.slotKey === slotKey);
-    if (slot && slot.unlocked && (slot.cooldownLeft <= 0 || slotKey === 'sword')) {
+    // Strict cooldown enforcement with crisp 0.08s manual input buffer (prevents zero-CD spam)
+    if (slot && slot.unlocked && slot.cooldownLeft <= 0.08) {
       this.castSlot(slot);
     }
   }
 
-  public applyBranchEvolution(slotKey: string, branchId: SkillBranchId): void {
+  private withDamageSource<T>(sourceKey: DamageSourceKey | undefined, fn: () => T): T {
+    if (!sourceKey) return fn();
+    const prev = this.activeDamageSourceOverride;
+    this.activeDamageSourceOverride = sourceKey;
+    try {
+      return fn();
+    } finally {
+      this.activeDamageSourceOverride = prev;
+    }
+  }
+
+  private emitAreaSplitShards(
+    x: number,
+    z: number,
+    baseDamage: number,
+    element: ElementType,
+    sourceKey?: DamageSourceKey
+  ): void {
+    const meta = ELEMENT_META[element];
+    const baseAng = Math.random() * Math.PI * 2;
+    for (let k = 0; k < 3; k++) {
+      const ang = baseAng + (k / 3) * Math.PI * 2;
+      this.spawnProjectile({
+        x,
+        z,
+        vx: Math.cos(ang) * 27,
+        vz: Math.sin(ang) * 27,
+        damage: Math.max(12, Math.round(baseDamage * 0.48)),
+        element,
+        pierce: 2,
+        scale: 0.72,
+        colorHex: meta.colorHex,
+        trajectory: 'homing',
+        triggers: [],
+        isChild: true,
+        sourceKey,
+      });
+    }
+  }
+
+  private applyVortexMicroPull(x: number, z: number, radius = 3.6, strength = 1.65): void {
+    this.glowBursts.emitInwardSpiral(x, 1.0, z, radius * 0.85, 0xc084fc, 4);
+    this.minionGrid.queryRadius(x, z, radius, (j) => {
+      const nm = this.minions[j];
+      if (!nm.alive || nm.dying) return;
+      const dx = x - nm.x;
+      const dz = z - nm.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 0.35 && d <= radius) {
+        const pull = Math.min(d - 0.25, strength);
+        nm.x += (dx / d) * pull;
+        nm.z += (dz / d) * pull;
+      }
+    });
+  }
+
+  private tryDropDaoScrollClue(preferElement?: ElementType, sourceLabel = '秘境机缘'): void {
+    const dropped = daoClueStore.grantRandomUndiscoveredClue(preferElement);
+    if (!dropped) return;
+    this.spawnShockwave(this.heroX, this.heroZ, 6.2, 0xfde047);
+    this.addPop(
+      this.heroX,
+      3.9,
+      this.heroZ,
+      `📜 拓印残卷：《${dropped.title}》线索!`,
+      '#fde047',
+      1.26,
+      'boss_counter'
+    );
+    this.events.onToast(`📜 ${sourceLabel}获得上古残卷线索！前往「万法参悟台 → 秘卷残页」即可参悟破封！`);
+  }
+
+  public applyBranchEvolution(slotKey: string, branchId: AnySkillBranchId): void {
     const slot = this.spellSlots.find((s) => s.slotKey === slotKey);
     if (!slot) {
       this.paused = false;
@@ -2236,7 +2701,9 @@ export class Xianxia3DEngine {
       slot.ascendStacks ?? 0
     );
     slot.cooldownLeft = Math.min(slot.cooldownLeft, slot.maxCooldown);
-    compendium.recordBranch(branchId);
+    if (slotKey !== 'custom') {
+      compendium.recordBranch(branchId as SkillBranchId);
+    }
     feelTelemetry.recordBranchPick(slotKey, branchId);
     analytics.track('branch_evolve_pick', {
       stage_id: this.currentStageId,
@@ -2245,7 +2712,8 @@ export class Xianxia3DEngine {
       branch_id: branchId,
     });
 
-    const spec = getBranchSpec(branchId);
+    const customPair = slotKey === 'custom' ? (slot.spec.customBranches ?? getDaoRecipeBranches(slot.spec.recipeId)) : null;
+    const spec = customPair ? customPair.find((b) => b.id === branchId) : getBranchSpec(branchId as SkillBranchId);
     sfx.playBreakthrough();
     platform.vibrate('heavy');
     this.spawnShockwave(this.heroX, this.heroZ, 8.8, 0xfde047);
@@ -2272,7 +2740,7 @@ export class Xianxia3DEngine {
   /** ☯ 太极剑心大招 (Q): 0.18s impact freeze, 3x full-screen Sky Sword Rain, field blast & 6s Sword Immortal Avatar! */
   public triggerUltimate(): void {
     sfx.unlock();
-    if (this.paused || this.ended) return;
+    if (this.paused || this.ended || this.onTitleScreen) return;
     if (this.ultimateCharge < 100) {
       this.events.onToast(`☯ 太极剑心蓄能 ${Math.floor(this.ultimateCharge)}%，斩妖/因果/踩聚灵阵眼可快速蓄满！`);
       return;
@@ -2355,7 +2823,7 @@ export class Xianxia3DEngine {
 
   public triggerDeployTower(): void {
     sfx.unlock();
-    if (this.paused || this.ended) return;
+    if (this.paused || this.ended || this.onTitleScreen) return;
     if (this.towerSealed) {
       this.events.onToast('⚔️ 已立下【孤峰剑意】禁忌誓约，灵塔永久封印！');
       return;
@@ -2364,15 +2832,77 @@ export class Xianxia3DEngine {
       this.events.onToast('⛩️ 灵塔次数不足！升级选取「🔓 习得引雷灵塔」或宗门心法可获更多灵塔！');
       return;
     }
-    if (this.deployTowerAt(this.selectedTowerKind, this.heroX + 1.8, this.heroZ)) {
+    // Route A smart placement: prefer active focus target or midfield chokepoint ahead of Sanctuary Terrace
+    const targetX = this.focusTimer > 0 ? Math.max(-8.0, Math.min(14.0, this.focusX)) : -4.2;
+    const targetZ = this.focusTimer > 0 ? Math.max(-9.0, Math.min(9.0, this.focusZ)) : 0;
+    if (this.deployTowerAt(this.selectedTowerKind, targetX, targetZ)) {
       this.towerCharges -= 1;
       this.pushHud();
     }
   }
 
+  /** Route A: Project screen coordinates (CSS px) onto battlefield plane y = 0 (zero-GC). */
+  private screenToBattlefield(screenX: number, screenY: number, out: THREE.Vector3): boolean {
+    const vw = Math.max(1, this.viewW);
+    const vh = Math.max(1, this.viewH);
+    this.rayNdc.set((screenX / vw) * 2 - 1, -(screenY / vh) * 2 + 1);
+    this.raycaster.setFromCamera(this.rayNdc, this.camera);
+    const hit = this.raycaster.ray.intersectPlane(this.rayPlane, out);
+    return hit !== null && Number.isFinite(out.x) && Number.isFinite(out.z);
+  }
+
+  public beginTowerDrag(screenX: number, screenY: number): boolean {
+    if (this.paused || this.ended || this.onTitleScreen || this.towerSealed || this.towerCharges <= 0) {
+      return false;
+    }
+    this.towerDragging = true;
+    this.updateTowerDrag(screenX, screenY);
+    this.towerGhost.root.visible = true;
+    return true;
+  }
+
+  public updateTowerDrag(screenX: number, screenY: number): void {
+    if (!this.towerDragging) return;
+    const spec = TOWER_CATALOG[this.selectedTowerKind];
+    if (this.screenToBattlefield(screenX, screenY, this.rayHitScratch)) {
+      this.towerDragX = Math.max(ARENA_BOUNDS.minX + 3.2, Math.min(ARENA_BOUNDS.maxX - 3.5, this.rayHitScratch.x));
+      this.towerDragZ = Math.max(ARENA_BOUNDS.minZ + 1.4, Math.min(ARENA_BOUNDS.maxZ - 1.4, this.rayHitScratch.z));
+      this.towerGhost.root.position.set(this.towerDragX, 0, this.towerDragZ);
+      this.towerGhost.setAppearance(spec.colorHex, true);
+      this.towerGhost.root.visible = true;
+    }
+  }
+
+  public commitTowerDrag(screenX: number, screenY: number, wasDragged: boolean): boolean {
+    const active = this.towerDragging;
+    this.towerDragging = false;
+    this.towerGhost.root.visible = false;
+    if (!active || this.paused || this.ended || this.onTitleScreen) return false;
+    if (!wasDragged) {
+      this.triggerDeployTower();
+      return true;
+    }
+    if (this.towerSealed || this.towerCharges <= 0) return false;
+    if (this.screenToBattlefield(screenX, screenY, this.rayHitScratch)) {
+      this.towerDragX = Math.max(ARENA_BOUNDS.minX + 3.2, Math.min(ARENA_BOUNDS.maxX - 3.5, this.rayHitScratch.x));
+      this.towerDragZ = Math.max(ARENA_BOUNDS.minZ + 1.4, Math.min(ARENA_BOUNDS.maxZ - 1.4, this.rayHitScratch.z));
+    }
+    if (this.deployTowerAt(this.selectedTowerKind, this.towerDragX, this.towerDragZ, undefined, true)) {
+      this.towerCharges -= 1;
+      this.pushHud();
+      return true;
+    }
+    return false;
+  }
+
+  public cancelTowerDrag(): void {
+    this.towerDragging = false;
+    this.towerGhost.root.visible = false;
+  }
+
   public cycleTowerKind(): TowerKind {
     sfx.unlock();
-    if (this.paused || this.ended) return this.selectedTowerKind;
+    if (this.paused || this.ended || this.onTitleScreen) return this.selectedTowerKind;
     if (this.unlockedTowers.length <= 1) {
       this.events.onToast('⛩️ 升级解锁「寒冰封魔坛」或「剑意残碑」后可按 R 自由切塔！');
       return this.selectedTowerKind;
@@ -2393,40 +2923,54 @@ export class Xianxia3DEngine {
     return this.selectedTowerKind;
   }
 
-  public deployTowerAt(kind: TowerKind, x: number, z: number): boolean {
+  public deployTowerAt(
+    kind: TowerKind,
+    x: number,
+    z: number,
+    customMeta?: ActiveTower['customMeta'],
+    skipAutoSpace = false
+  ): boolean {
     if (this.towerSealed) return false;
     if (this.towers.length >= MAX_ACTIVE_TOWERS) {
       const oldest = this.towers.shift();
-      if (oldest) this.scene.remove(oldest.visual.root);
+      if (oldest) {
+        this.scene.remove(oldest.visual.root);
+        disposeVfxObject(oldest.visual.root);
+      }
     }
     const spec = TOWER_CATALOG[kind];
     let tx = Math.max(ARENA_BOUNDS.minX + 1, Math.min(ARENA_BOUNDS.maxX - 2, x));
     let tz = Math.max(ARENA_BOUNDS.minZ + 1, Math.min(ARENA_BOUNDS.maxZ - 1, z));
 
     // Smart auto-spacing: if player taps E in place, spread towers into a clean laser line (2nd) or equilateral triangle (3rd)!
-    for (let pass = 0; pass < 2; pass++) {
-      let shifted = false;
-      for (const other of this.towers) {
-        const dist = Math.hypot(other.x - tx, other.z - tz);
-        if (dist < 4.8) {
-          if (this.towers.length >= 2 && pass === 0) {
-            const t0 = this.towers[0];
-            const t1 = this.towers[1];
-            const midZ = (t0.z + t1.z) * 0.5;
-            tx = Math.max(ARENA_BOUNDS.minX + 1.5, Math.min(ARENA_BOUNDS.maxX - 2, Math.max(t0.x, t1.x) + 4.8));
-            tz = Math.max(ARENA_BOUNDS.minZ + 1.8, Math.min(ARENA_BOUNDS.maxZ - 1.8, midZ >= 0 ? -5.8 : 5.8));
-          } else {
-            const shiftZ = other.z <= 0 ? 6.2 : -6.2;
-            tz = Math.max(ARENA_BOUNDS.minZ + 1.5, Math.min(ARENA_BOUNDS.maxZ - 1.5, other.z + shiftZ));
-            tx = Math.max(ARENA_BOUNDS.minX + 1.5, Math.min(ARENA_BOUNDS.maxX - 2, other.x + 2.4));
+    if (!skipAutoSpace) {
+      for (let pass = 0; pass < 2; pass++) {
+        let shifted = false;
+        for (const other of this.towers) {
+          const dist = Math.hypot(other.x - tx, other.z - tz);
+          if (dist < 4.8) {
+            if (this.towers.length >= 2 && pass === 0) {
+              const t0 = this.towers[0];
+              const t1 = this.towers[1];
+              const midZ = (t0.z + t1.z) * 0.5;
+              tx = Math.max(ARENA_BOUNDS.minX + 1.5, Math.min(ARENA_BOUNDS.maxX - 2, Math.max(t0.x, t1.x) + 4.8));
+              tz = Math.max(ARENA_BOUNDS.minZ + 1.8, Math.min(ARENA_BOUNDS.maxZ - 1.8, midZ >= 0 ? -5.8 : 5.8));
+            } else {
+              const shiftZ = other.z <= 0 ? 6.2 : -6.2;
+              tz = Math.max(ARENA_BOUNDS.minZ + 1.5, Math.min(ARENA_BOUNDS.maxZ - 1.5, other.z + shiftZ));
+              tx = Math.max(ARENA_BOUNDS.minX + 1.5, Math.min(ARENA_BOUNDS.maxX - 2, other.x + 2.4));
+            }
+            shifted = true;
           }
-          shifted = true;
         }
+        if (!shifted) break;
       }
-      if (!shifted) break;
     }
 
     const visual = kind === 'prism_mirror' ? createPrismMirrorVisual(spec) : createTowerVisual(spec);
+    if (visual.spriteMesh) {
+      orientHd2dSpriteForCamera(visual.spriteMesh, this.isPortraitCamera);
+    }
     visual.root.position.set(tx, 0, tz);
     this.scene.add(visual.root);
 
@@ -2434,58 +2978,89 @@ export class Xianxia3DEngine {
       kind,
       x: tx,
       z: tz,
-      lifeLeft: spec.duration * this.towerDurationMult,
+      lifeLeft: spec.duration * this.towerDurationMult * (customMeta?.durationMult ?? 1.0),
       fireTimer: 0.25,
       visual,
+      sourceKey: customMeta ? (this.activeCastSourceKey ?? 'custom') : 'tower',
+      customMeta,
     });
     this.rebuildTowerLinks();
 
     sfx.playHeavySlam();
     platform.vibrate('medium');
-    this.spawnShockwave(tx, tz, 4.4, spec.colorHex);
-    this.addPop(tx, 3.2, tz, `${spec.icon} ${spec.name}落阵!`, ELEMENT_META[spec.element].cssColor, 1.12);
+    this.spawnShockwave(tx, tz, 4.4, customMeta ? ELEMENT_META[customMeta.element].colorHex : spec.colorHex);
+    this.addPop(tx, 3.2, tz, `${spec.icon} ${customMeta ? '秘传' : ''}${spec.name}落阵!`, ELEMENT_META[customMeta?.element ?? spec.element].cssColor, 1.12);
     this.bus.emit('tower:deployed', { kind, x: tx, z: tz });
     return true;
   }
 
-  public triggerDash(): void {
+  /** Route A: Stationary 「⚡ 剑意破招」 — anchors Sword Immortal at Sanctuary Terrace, unleashes calligraphy parry wave! */
+  public triggerDash(overrideDirX?: number, overrideDirZ?: number): void {
     sfx.unlock();
-    if (this.paused || this.ended || this.dashCooldown > 0) return;
-    const len = Math.hypot(this.heroVx, this.heroVz);
-    if (len > 0.2) {
-      this.dashDirX = this.heroVx / len;
-      this.dashDirZ = this.heroVz / len;
+    if (this.paused || this.ended || this.onTitleScreen || this.dashCooldown > 0) return;
+    const ovLen = overrideDirX !== undefined && overrideDirZ !== undefined ? Math.hypot(overrideDirX, overrideDirZ) : 0;
+    if (ovLen > 0.1) {
+      this.dashDirX = overrideDirX! / ovLen;
+      this.dashDirZ = overrideDirZ! / ovLen;
+    } else if (this.focusTimer > 0) {
+      const fdx = this.focusX - this.heroX;
+      const fdz = this.focusZ - this.heroZ;
+      const fl = Math.hypot(fdx, fdz);
+      this.dashDirX = fl > 0.2 ? fdx / fl : 1;
+      this.dashDirZ = fl > 0.2 ? fdz / fl : 0;
     } else {
-      this.dashDirX = this.heroFacingX;
+      this.dashDirX = 1;
       this.dashDirZ = 0;
     }
-    this.dashStartX = this.heroX;
-    this.dashStartZ = this.heroZ;
-    this.dashTimer = 0.22;
+    this.dashTimer = 0.26;
     this.dashCooldown = 1.4;
-    this.heroInvuln = 0.36;
+    this.heroInvuln = 0.48;
     this.perfectDashTriggeredThisDash = false;
 
-    // Check Perfect Dash Counter condition at takeoff (inside/skimming Boss red telegraph OR >=3 adjacent demons!)
+    const waveHex = this.dashElement ? ELEMENT_META[this.dashElement].colorHex : 0x7ef9ff;
+    const aimYaw = -Math.atan2(this.dashDirZ, this.dashDirX);
+    this.dashGhosts.spawn(this.heroX + this.dashDirX * 2.2, 1.05, this.heroZ + this.dashDirZ * 2.2, waveHex, 0.36, aimYaw, 1.35);
+    this.slashArcs.spawnSlash(this.heroX + this.dashDirX * 2.5, 1.15, this.heroZ + this.dashDirZ * 2.5, aimYaw, 5.4, waveHex, 0.26);
+    this.castSeals.spawnSeal(this.heroX, this.heroZ, 4.6, waveHex, 0.34);
+
+    // Repel & cleave encroaching demons within Sanctuary parry arc!
+    const cleaveDmg = Math.round((34 + this.level * 9) * this.getEffectiveDamageMult());
+    const cleaveEl: ElementType = this.dashElement ?? 'metal';
+    this.minionGrid.queryRadius(this.heroX + 2.5, this.heroZ, 9.0, (idx) => {
+      const m = this.minions[idx];
+      if (!m.alive || m.dying) return;
+      const dist = Math.hypot(m.x - this.heroX, m.z - this.heroZ);
+      if (dist <= 8.5) {
+        this.damageMinion(idx, cleaveDmg, cleaveEl, 11.5, 3.8, ['on_kill_explode']);
+      }
+    });
+
+    // Check Perfect Parry Counter condition: active Boss telegraph OR Boss inhale OR >=2 encroaching demons!
     if (this.checkPerfectDashCondition()) {
       this.activatePerfectDashCounter();
     } else {
       sfx.playDash();
       platform.vibrate('light');
-      this.addPop(this.heroX, 2.5, this.heroZ, '💨 御剑瞬移!', '#7ef9ff', 0.92);
+      this.addPop(this.heroX + 1.2, 2.7, this.heroZ, '⚡ 剑意破招!', '#7ef9ff', 1.0);
     }
   }
 
   private checkPerfectDashCondition(): boolean {
-    for (const tg of this.telegraphs) {
-      if (Math.hypot(tg.x - this.heroX, tg.z - this.heroZ) <= tg.radius + 2.0) {
+    // Route A: Any active Boss telegraph threatens the stationary Sanctuary or battlefield — timely parry counters it!
+    for (let i = this.telegraphs.length - 1; i >= 0; i--) {
+      const tg = this.telegraphs[i];
+      const nearHero = Math.hypot(tg.x - this.heroX, tg.z - this.heroZ) <= tg.radius + 5.5;
+      if (nearHero || tg.timer / Math.max(0.1, tg.duration) >= 0.25) {
         return true;
       }
     }
+    if (this.boss && this.boss.alive && this.boss.inhaleWindowLeft > 0) {
+      return true;
+    }
     let nearbyCount = 0;
-    this.minionGrid.queryRadius(this.heroX, this.heroZ, 4.2, (idx) => {
+    this.minionGrid.queryRadius(this.heroX + 2.2, this.heroZ, 8.2, (idx) => {
       const m = this.minions[idx];
-      if (m.alive && !m.dying && Math.hypot(m.x - this.heroX, m.z - this.heroZ) <= 4.2) {
+      if (m.alive && !m.dying && Math.hypot(m.x - this.heroX, m.z - this.heroZ) <= 8.2) {
         nearbyCount++;
         if (nearbyCount >= 2) return true;
       }
@@ -2553,12 +3128,12 @@ export class Xianxia3DEngine {
       });
     }
 
-    this.addPop(this.heroX, 3.3, this.heroZ, '⚡ 极限闪避 · 剑意反斩!', '#7ef9ff', 1.32, 'synergy');
+    this.addPop(this.heroX + 1.2, 3.4, this.heroZ, '⚡ 完美破招 · 万剑反斩!', '#7ef9ff', 1.34, 'synergy');
     this.pushHud();
   }
 
   private triggerDashCompletionEffects(): void {
-    // 1. Check dash element (from Roguelike upgrade or custom spell 'on_dash_cast')
+    // 1. Check parry element (from Roguelike upgrade or custom spell 'on_dash_cast')
     const customHasDash = this.customSpell?.triggers.includes('on_dash_cast');
     const el = this.dashElement ?? (customHasDash ? this.customSpell!.primary : null);
     if (!el) return;
@@ -2566,46 +3141,48 @@ export class Xianxia3DEngine {
     const meta = ELEMENT_META[el];
     const dmg = Math.round((48 + this.level * 12) * this.globalDamageMult);
 
-    // Draw luminous zero-GC 3D elemental beam connecting dash start -> dash end & paint spirit field!
-    const midX = (this.dashStartX + this.heroX) * 0.5;
-    const midZ = (this.dashStartZ + this.heroZ) * 0.5;
+    // Route A: Project a 10.5u forward calligraphy sword-intent wave from anchored Sanctuary Hero!
+    const endX = Math.max(ARENA_BOUNDS.minX + 1, Math.min(ARENA_BOUNDS.maxX - 1, this.heroX + this.dashDirX * 10.5));
+    const endZ = Math.max(ARENA_BOUNDS.minZ + 1, Math.min(ARENA_BOUNDS.maxZ - 1, this.heroZ + this.dashDirZ * 10.5));
+    const midX = (this.heroX + endX) * 0.5;
+    const midZ = (this.heroZ + endZ) * 0.5;
     const linePts = [
-      new THREE.Vector3(this.dashStartX, 1.2, this.dashStartZ),
-      new THREE.Vector3(midX, 1.65, midZ + (Math.random() - 0.5) * 1.4),
       new THREE.Vector3(this.heroX, 1.2, this.heroZ),
+      new THREE.Vector3(midX, 1.65, midZ + (Math.random() - 0.5) * 1.4),
+      new THREE.Vector3(endX, 1.2, endZ),
     ];
-    this.beamPool.spawnPolyline(linePts, meta.colorHex, 0.56, 0.42, true);
-    this.elementalField.paintCircle(el, midX, midZ, 3.0, 0.85);
-    this.elementalField.paintCircle(el, this.heroX, this.heroZ, 3.4, 0.95);
-    this.spawnShockwave(this.heroX, this.heroZ, 4.5, meta.colorHex);
+    this.beamPool.spawnPolyline(linePts, meta.colorHex, 0.58, 0.42, true);
+    this.elementalField.paintCircle(el, midX, midZ, 3.2, 0.85);
+    this.elementalField.paintCircle(el, endX, endZ, 3.6, 0.95);
+    this.spawnShockwave(endX, endZ, 4.8, meta.colorHex);
     this.glowBursts.emitDirectionalSparks(
-      this.heroX,
+      midX,
       1.1,
-      this.heroZ,
+      midZ,
       this.dashDirX,
       this.dashDirZ,
       meta.colorHex,
       16
     );
     this.slashArcs.spawnSlash(
-      this.heroX,
+      endX,
       1.15,
-      this.heroZ,
+      endZ,
       -Math.atan2(this.dashDirZ, this.dashDirX),
-      4.2,
+      4.6,
       meta.colorHex,
       0.26
     );
 
-    const minX = Math.min(this.dashStartX, this.heroX) - 2.6;
-    const maxX = Math.max(this.dashStartX, this.heroX) + 2.6;
-    const minZ = Math.min(this.dashStartZ, this.heroZ) - 2.6;
-    const maxZ = Math.max(this.dashStartZ, this.heroZ) + 2.6;
+    const minX = Math.min(this.heroX, endX) - 2.8;
+    const maxX = Math.max(this.heroX, endX) + 2.8;
+    const minZ = Math.min(this.heroZ, endZ) - 2.8;
+    const maxZ = Math.max(this.heroZ, endZ) + 2.8;
     this.minionGrid.queryRect(minX, maxX, minZ, maxZ, (i) => {
       const m = this.minions[i];
       if (!m.alive || m.dying) return;
-      if (distPointToSegment(m.x, m.z, this.dashStartX, this.dashStartZ, this.heroX, this.heroZ) <= 2.4) {
-        this.damageMinion(i, dmg, el, 6.0, 3.2, ['on_kill_explode']);
+      if (distPointToSegment(m.x, m.z, this.heroX, this.heroZ, endX, endZ) <= 2.8) {
+        this.damageMinion(i, dmg, el, 6.5, 3.2, ['on_kill_explode']);
       }
     });
 
@@ -2623,7 +3200,7 @@ export class Xianxia3DEngine {
     const slotTrajectories: Record<string, TrajectoryBehavior> = {};
     const slotTriggers: Record<string, SpellTrigger[]> = {};
     const unlockedSlots: string[] = [];
-    const branches: Record<string, SkillBranchId | undefined> = {};
+    const branches: Record<string, AnySkillBranchId | undefined> = {};
     const ascendStacks: Record<string, number> = {};
     for (const slot of this.spellSlots) {
       slotLevels[slot.slotKey] = slot.level;
@@ -2666,6 +3243,14 @@ export class Xianxia3DEngine {
       !this.pendingBranchQueue.includes(k)
     ) {
       this.pendingBranchQueue.push(k);
+    } else if (
+      k === 'custom' &&
+      slot.level >= 3 &&
+      !slot.branch &&
+      (slot.spec.customBranches || getDaoRecipeBranches(slot.spec.recipeId)) &&
+      !this.pendingBranchQueue.includes('custom')
+    ) {
+      this.pendingBranchQueue.push('custom');
     }
   }
 
@@ -2803,8 +3388,11 @@ export class Xianxia3DEngine {
         }
       },
       healSanctuaryAndHero: (amount) => {
-        this.gateHp = Math.min(this.gateMaxHp, this.gateHp + amount);
-        this.heroHp = Math.min(this.heroMaxHp, this.heroHp + amount);
+        // GF-19-11: Percentage-based healing (e.g., 35 => 35% max HP) so recovery stays meaningful through Ch.30!
+        const gateHeal = amount <= 100 ? Math.max(amount, Math.round(this.gateMaxHp * (amount / 100))) : amount;
+        const heroHeal = amount <= 100 ? Math.max(amount, Math.round(this.heroMaxHp * (amount / 100))) : amount;
+        this.gateHp = Math.min(this.gateMaxHp, this.gateHp + gateHeal);
+        this.heroHp = Math.min(this.heroMaxHp, this.heroHp + heroHeal);
       },
       grantFreeForge: (delta) => {
         this.freeForgesLeft += delta;
@@ -2914,6 +3502,40 @@ export class Xianxia3DEngine {
     this.pushHud();
   }
 
+  /**
+   * Applies an entire level-up batch ("看广告全都要") cleanly once without double-applying Chest Jackpot bonus cards.
+   */
+  public applyAllUpgrades(choices: UpgradeSpec[]): void {
+    const extraRolls = this.pendingChestJackpotExtraRolls;
+    this.pendingChestJackpotBonusCards = [];
+    this.pendingChestJackpotExtraRolls = 0;
+
+    for (let i = 0; i < choices.length; i++) {
+      this.applyUpgrade(choices[i], i > 0);
+    }
+    if (extraRolls > 0) {
+      const bonusWave = rollUpgrades(
+        this.getUpgradeBuildState(),
+        extraRolls,
+        choices.map((c) => c.id),
+        { forceHighRarity: true, fusionWeightMult: this.forkFusionWeightMult }
+      );
+      let swept = 0;
+      for (const extraCard of bonusWave) {
+        if (!extraCard.isCursed) {
+          this.applyUpgrade(extraCard, true);
+          swept += 1;
+        }
+      }
+      if (swept > 0) {
+        const label = `🌈 五气朝元 · 额外连收 ${swept} 项天胡神通!`;
+        this.addPop(this.heroX, 4.2, this.heroZ, label, '#fde047', 1.32, 'boss_counter');
+        this.events.onToast(label);
+      }
+    }
+    this.pushHud();
+  }
+
   public reviveWithTribulationClear(): void {
     this.ended = false;
     this.paused = false;
@@ -2931,10 +3553,16 @@ export class Xianxia3DEngine {
     this.triggerShake(0.45, 1.0);
     this.hitStopTimer = 0.045;
 
+    // GF-19-05: Scale tribulation clear damage to maxHp so Ch.20-30 & Tower F100 waves always clear cleanly!
     for (let i = 0; i < MAX_MINIONS; i++) {
       const m = this.minions[i];
       if (m.alive && !m.dying) {
-        this.damageMinion(i, 9999, 'thunder', 14, 6.2, []);
+        if (m.isElite) {
+          m.x = Math.min(ARENA_BOUNDS.maxX - 2, m.x + 12);
+          this.damageMinion(i, Math.max(9999, Math.ceil(m.maxHp * 0.45)), 'thunder', 16, 6.2, [], true);
+        } else {
+          this.damageMinion(i, Math.max(9999, Math.ceil(m.maxHp * 2.5)), 'thunder', 14, 6.2, [], true);
+        }
       }
     }
     if (this.boss && this.boss.alive) {
@@ -3000,7 +3628,10 @@ export class Xianxia3DEngine {
     } else if (oathId === 'lone_blade') {
       this.towerSealed = true;
       this.towerCharges = 0;
-      for (const tw of this.towers) this.scene.remove(tw.visual.root);
+      for (const tw of this.towers) {
+        this.scene.remove(tw.visual.root);
+        disposeVfxObject(tw.visual.root);
+      }
       this.towers = [];
       this.clearTowerLinks();
       // Matches upgrades.ts spec: +45% cast speed (1 / 1.45 ≈ 0.69) and +4 orbiting swords
@@ -3085,13 +3716,13 @@ export class Xianxia3DEngine {
       const mat = sw.material;
       if (mat instanceof THREE.MeshStandardMaterial) {
         if (lit) {
-          mat.color.setHex(0xff6b2c);
+          mat.color.setHex(0xff9a62);
           mat.emissive.setHex(0xff3d00);
-          mat.emissiveIntensity = 1.45;
+          mat.emissiveIntensity = 1.55;
         } else {
-          mat.color.setHex(0xffe67a);
-          mat.emissive.setHex(0xf59e0b);
-          mat.emissiveIntensity = 1.0;
+          mat.color.setHex(0xffffff);
+          mat.emissive.setHex(0xffcc55);
+          mat.emissiveIntensity = 1.05;
         }
       }
     }
@@ -3345,7 +3976,7 @@ export class Xianxia3DEngine {
         icon: '🔥',
         name: '护体炎剑',
         tier: this.orbitFireMastery ? 2 : 1,
-        desc: this.orbitFireMastery ? '炎剑常驻灼烧' : `炎剑燃刃 ${Math.ceil(this.orbitFireTimer)}s`,
+        desc: this.orbitFireMastery ? '炎剑常驻灼烧' : `炎剑燃刃 ${Math.ceil(this.orbitFireTimer)}秒`,
       });
     }
     if (this.domainEchoMastery || this.inDomainBuff) {
@@ -3363,7 +3994,7 @@ export class Xianxia3DEngine {
         icon: '⏳',
         name: '因果回溯',
         tier: 2,
-        desc: `因果返还 -${this.causalCdRefundSec.toFixed(2)}s 冷却`,
+        desc: `因果返还 -${this.causalCdRefundSec.toFixed(2)}秒 调息`,
       });
     }
     if (this.maxCorpseDepth > 3) {
@@ -3521,12 +4152,22 @@ export class Xianxia3DEngine {
       spawnVortex: (opts) => this.spawnVortexEffect(opts),
       spawnMeteorDrop: (opts) => this.spawnMeteorEffect(opts),
       castLightningChain: (opts) => this.execLightningChain(opts),
-      deployTower: (kind, x, z) => this.deployTowerAt(kind, x, z),
+      deployTower: (kind, x, z, customMeta) => this.deployTowerAt(kind, x, z, customMeta),
       spawnShockwave: (x, z, r, hex) => this.spawnShockwave(x, z, r, hex),
       spawnCastSlash: (x, z, angle, colorHex, scale = 3.0) => {
         this.slashArcs.spawnSlash(x, 1.05, z, -angle, scale, colorHex, 0.22);
         this.castSeals.spawnSeal(x, z, scale * 1.15, colorHex, 0.36);
         this.glowBursts.emitDirectionalSparks(x, 1.0, z, Math.cos(angle), Math.sin(angle), colorHex, 6, 0.55);
+      },
+      spawnDaoRankSignature: (x, z, radius, primaryHex, secondaryHex, rank) => {
+        // L2: Secondary-element Daoist cast seal at hero's feet (0 extra DC)
+        this.castSeals.spawnSeal(x, z, radius, secondaryHex, 0.44);
+        // L4: Hongmeng / Genesis twin-ring grand aura + golden starburst
+        if (rank === '鸿蒙仙法' || rank === '创世大道') {
+          this.castSeals.spawnSeal(x, z, radius * 1.28, primaryHex, 0.52);
+          this.spawnShockwave(x, z, radius * 1.15, rank === '创世大道' ? 0xfde047 : secondaryHex);
+          this.glowBursts.emitRisingQi(x, z, radius * 0.72, rank === '创世大道' ? 0xfde047 : secondaryHex, 10);
+        }
       },
       spawnGrandSword: (opts) => this.spawnGrandSwordEffect(opts),
       spawnSkySwordRain: (opts) => this.spawnSkySwordRainEffect(opts),
@@ -3572,20 +4213,36 @@ export class Xianxia3DEngine {
       const ang = tgt ? Math.atan2(tgt.z - this.heroZ, tgt.x - this.heroX) : 0;
       this.spawnChakramWheelEffect(this.heroX + 1.0, this.heroZ, ang, chakramDmg, slot.spec.primary, slot.spec.triggers);
     }
-    const ctx = this.buildCombatContext(slot);
-    if (slot.spec.isCustom && !isEcho) {
-      this.addPop(
-        this.heroX,
-        3.2,
-        this.heroZ,
-        `✨ ${slot.spec.name}!`,
-        ELEMENT_META[slot.spec.primary].cssColor,
-        1.18,
-        'synergy'
-      );
-      platform.vibrate('medium');
+    const slotSourceKey: DamageSourceKey =
+      slot.slotKey === 'sword' ||
+      slot.slotKey === 'ice' ||
+      slot.slotKey === 'lightning' ||
+      slot.slotKey === 'vortex' ||
+      slot.slotKey === 'custom'
+        ? slot.slotKey
+        : 'custom';
+    const prevCastSource = this.activeCastSourceKey;
+    this.activeCastSourceKey = slotSourceKey;
+    try {
+      const ctx = this.buildCombatContext(slot);
+      if (slot.spec.isCustom && !isEcho) {
+        this.addPop(
+          this.heroX,
+          3.2,
+          this.heroZ,
+          `✨ ${slot.spec.name}!`,
+          ELEMENT_META[slot.spec.primary].cssColor,
+          1.18,
+          'synergy'
+        );
+        platform.vibrate('medium');
+      }
+      this.withDamageSource(slotSourceKey, () => {
+        executeSpellSpec(slot.spec, slot.level, ctx);
+      });
+    } finally {
+      this.activeCastSourceKey = prevCastSource;
     }
-    executeSpellSpec(slot.spec, slot.level, ctx);
 
     if (!isEcho) {
       slot.maxCooldown = computeScaledCooldown(
@@ -3662,9 +4319,9 @@ export class Xianxia3DEngine {
         this.appliedMetaBonuses.pinnedEchoChance > 0 &&
         Math.random() < this.appliedMetaBonuses.pinnedEchoChance;
       if (slot.slotKey === 'custom' && (slot.level >= 3 || pinnedEcho)) {
-        const meta = ELEMENT_META[slot.spec.primary];
+        const meta = ELEMENT_META[slot.spec.secondary ?? slot.spec.primary];
         const bonusCount = slot.level >= 5 ? 8 : 5;
-        const target = ctx.getBossPosition() ?? this.findDensestCluster();
+        const target = this.boss && this.boss.alive ? { x: this.boss.x, z: this.boss.z } : this.findDensestCluster();
         const baseAng = Math.atan2(target.z - this.heroZ, target.x - this.heroX);
         const burstDmg = Math.round(
           (34 + slot.level * 12) * this.getEffectiveDamageMult() * this.appliedMetaBonuses.pinnedDamageMult
@@ -3678,13 +4335,16 @@ export class Xianxia3DEngine {
             vx: Math.cos(ang) * 32,
             vz: Math.sin(ang) * 32,
             damage: burstDmg,
-            element: slot.spec.primary,
+            element: slot.spec.secondary ?? slot.spec.primary,
+            secondaryElement: slot.spec.primary,
             pierce: 4,
             scale: 1.15,
             colorHex: meta.colorHex,
             trajectory: 'homing',
+            modifiers: slot.spec.modifiers,
             triggers: slot.spec.triggers,
             isChild: true,
+            sourceKey: 'custom',
           });
         }
         this.spawnShockwave(target.x, target.z, 4.8, meta.colorHex);
@@ -3695,67 +4355,214 @@ export class Xianxia3DEngine {
   // ==================== INPUTS & RESIZE ====================
 
   private resize = (): void => {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const vp = platform.getViewportMetrics();
+    const w = Math.max(1, Math.floor(vp.width));
+    const h = Math.max(1, Math.floor(vp.height));
     this.viewW = w;
     this.viewH = h;
-    const rawDpr = window.devicePixelRatio || 1;
+    const rawDpr = vp.pixelRatio || 1;
     const maxDpr = this.qualityPreset === 'eco' ? 1.0 : this.qualityPreset === 'medium' ? 1.35 : 2.0;
     this.dpr = Math.min(rawDpr, maxDpr);
 
     this.renderer.setPixelRatio(this.dpr);
     this.renderer.setSize(w, h, false);
-    this.composer.setPixelRatio(this.dpr);
-    this.composer.setSize(w, h);
-    // Keep UnrealBloomPass at half resolution to slash GPU fragment cost while preserving silky glow
-    const halfW = Math.max(1, Math.floor(w * 0.5));
-    const halfH = Math.max(1, Math.floor(h * 0.5));
-    this.bloomPass.setSize(Math.max(1, Math.floor(w * this.dpr * 0.5)), Math.max(1, Math.floor(h * this.dpr * 0.5)));
-    this.bloomPass.resolution.set(halfW, halfH);
+    if (this.composer && this.bloomPass) {
+      this.composer.setPixelRatio(this.dpr);
+      this.composer.setSize(w, h);
+      // Keep UnrealBloomPass at half resolution to slash GPU fragment cost while preserving silky glow
+      const halfW = Math.max(1, Math.floor(w * 0.5));
+      const halfH = Math.max(1, Math.floor(h * 0.5));
+      this.bloomPass.setSize(Math.max(1, Math.floor(w * this.dpr * 0.5)), Math.max(1, Math.floor(h * this.dpr * 0.5)));
+      this.bloomPass.resolution.set(halfW, halfH);
+    }
     this.glowBursts.setPixelRatio(this.dpr);
 
     this.camera.aspect = w / Math.max(1, h);
-    const isPortrait = this.camera.aspect < 1.0;
-    this.camera.fov = isPortrait ? 44 : 35;
-    const zoomFactor = isPortrait
-      ? Math.min(2.18, 1.48 / Math.max(0.56, this.camera.aspect))
-      : this.camera.aspect < 1.55
-        ? 1.55 / Math.max(0.9, this.camera.aspect)
-        : 1;
-    this.baseCamPos.set(isPortrait ? -3.5 : -6.2, 41.5 * zoomFactor, 34.5 * zoomFactor);
-    this.camLookAt.set(isPortrait ? 1.0 : -0.6, 0.2, 0.4);
+    const isPortrait = this.forcePortraitCamera || this.camera.aspect < 1.0;
+    this.isPortraitCamera = isPortrait;
+    // VFX-02: Hide tall central pagoda roof/rearHall and swap in coherent low lotus pier capitals + ground threshold Bagua in 9:16 portrait
+    if (this.diorama?.portraitOccluderGroup) {
+      this.diorama.portraitOccluderGroup.visible = !isPortrait;
+    }
+    if (this.diorama?.portraitLowGateGroup) {
+      this.diorama.portraitLowGateGroup.visible = isPortrait;
+    }
+
+    if (isPortrait) {
+      // 9:16 longitudinal rotated camera: behind Sanctuary Gate (-X) looking downrange (+X) toward demon surge
+      const narrowBoost = Math.max(1.0, 0.48 / Math.max(0.4, this.camera.aspect));
+      this.camera.fov = 46;
+      this.baseCamPos.set(-39.5 * narrowBoost, 42.0 * narrowBoost, 3.2);
+      this.camLookAt.set(-1.0, 0.2, 0.0);
+    } else {
+      this.camera.fov = 35;
+      const zoomFactor = this.camera.aspect < 1.55 ? 1.55 / Math.max(0.9, this.camera.aspect) : 1;
+      this.baseCamPos.set(-6.2, 41.5 * zoomFactor, 34.5 * zoomFactor);
+      this.camLookAt.set(-0.6, 0.2, 0.4);
+    }
     this.camera.updateProjectionMatrix();
 
-    this.hudCanvas.width = Math.floor(w * this.dpr);
-    this.hudCanvas.height = Math.floor(h * this.dpr);
-    this.hudCanvas.style.width = `${w}px`;
-    this.hudCanvas.style.height = `${h}px`;
+    // VFX-03: Re-orient HD-2D billboards (Hero, active Boss, all Spirit Towers) and DynamicBeamPool perpendiculars to active camera!
+    if (this.heroVisual?.spriteMesh) {
+      orientHd2dSpriteForCamera(this.heroVisual.spriteMesh, isPortrait);
+    }
+    if (this.heroVisual?.dharmaAvatarMesh) {
+      orientHd2dSpriteForCamera(this.heroVisual.dharmaAvatarMesh, isPortrait);
+      this.heroVisual.dharmaAvatarMesh.position.set(isPortrait ? -1.05 : -0.42, 0.35, isPortrait ? 0 : -0.78);
+    }
+    if (this.boss?.visual?.spriteMesh) {
+      orientHd2dSpriteForCamera(this.boss.visual.spriteMesh, isPortrait);
+    }
+    this.beastVisual?.setPortraitOrientation(isPortrait);
+    for (let i = 0; i < this.towers.length; i++) {
+      const sp = this.towers[i].visual.spriteMesh;
+      if (sp) orientHd2dSpriteForCamera(sp, isPortrait);
+    }
+    this.beamPool.setViewDir(
+      this.baseCamPos.x - this.camLookAt.x,
+      this.baseCamPos.y - this.camLookAt.y,
+      this.baseCamPos.z - this.camLookAt.z
+    );
+
+    // Cap offscreen HUD canvas to 1.0x logical resolution in miniGameNative mode to eliminate 105MB/s upload spikes
+    const hudDpr = this.miniGameNative ? 1.0 : this.dpr;
+    const nextHudW = Math.max(1, Math.floor(w * hudDpr));
+    const nextHudH = Math.max(1, Math.floor(h * hudDpr));
+    const hudDimChanged = this.hudCanvas.width !== nextHudW || this.hudCanvas.height !== nextHudH;
+    if (hudDimChanged) {
+      this.hudCanvas.width = nextHudW;
+      this.hudCanvas.height = nextHudH;
+    }
+    if (this.hudCanvas.style) {
+      this.hudCanvas.style.width = `${w}px`;
+      this.hudCanvas.style.height = `${h}px`;
+    }
+    if (this.hudOverlayTex && this.hudOverlayMat) {
+      if (hudDimChanged) {
+        // Recreate backing CanvasTexture on resize so Three.js WebGL2 allocates matching immutable storage cleanly
+        this.hudOverlayTex.dispose();
+        this.hudOverlayTex = new THREE.CanvasTexture(this.hudCanvas);
+        this.hudOverlayTex.colorSpace = THREE.SRGBColorSpace;
+        this.hudOverlayTex.minFilter = THREE.LinearFilter;
+        this.hudOverlayTex.magFilter = THREE.LinearFilter;
+        this.hudOverlayTex.generateMipmaps = false;
+        this.hudOverlayMat.map = this.hudOverlayTex;
+        this.hudOverlayMat.needsUpdate = true;
+      } else {
+        this.hudOverlayTex.needsUpdate = true;
+      }
+    }
   };
 
   private bindInputs(): void {
-    window.addEventListener('resize', this.resize);
-    window.addEventListener('keydown', this.onKeyDown);
-    window.addEventListener('keyup', this.onKeyUp);
-    this.hudCanvas.addEventListener('pointerdown', this.onPointerDown);
-    window.addEventListener('pointermove', this.onPointerMove);
-    window.addEventListener('pointerup', this.onPointerUp);
-    window.addEventListener('pointercancel', this.onPointerUp);
+    const g = globalThis as unknown as {
+      wx?: any;
+      tt?: any;
+      addEventListener?: Window['addEventListener'];
+    };
+    const nativeSdk = platform.kind === 'douyin' ? g.tt : platform.kind === 'wechat' ? g.wx : null;
+
+    if (nativeSdk && typeof nativeSdk.onTouchStart === 'function') {
+      const handleStart = (e: { changedTouches?: Array<{ identifier?: number; clientX?: number; clientY?: number; pageX?: number; pageY?: number }> }) => {
+        const t = e?.changedTouches?.[0];
+        if (!t) return;
+        this.handleUnifiedPointerDown(t.clientX ?? t.pageX ?? 0, t.clientY ?? t.pageY ?? 0, t.identifier ?? 0);
+      };
+      const handleMove = (e: { changedTouches?: Array<{ identifier?: number; clientX?: number; clientY?: number; pageX?: number; pageY?: number }> }) => {
+        const list = e?.changedTouches;
+        if (!list) return;
+        for (let i = 0; i < list.length; i++) {
+          const t = list[i];
+          this.handleUnifiedPointerMove(t.clientX ?? t.pageX ?? 0, t.clientY ?? t.pageY ?? 0, t.identifier ?? 0);
+        }
+      };
+      const handleEnd = (e: { changedTouches?: Array<{ identifier?: number; clientX?: number; clientY?: number; pageX?: number; pageY?: number }> }) => {
+        const list = e?.changedTouches;
+        if (!list) return;
+        for (let i = 0; i < list.length; i++) {
+          const t = list[i];
+          this.handleUnifiedPointerUp(t.clientX ?? t.pageX ?? 0, t.clientY ?? t.pageY ?? 0, t.identifier ?? 0);
+        }
+      };
+      const handleCancel = (e: { changedTouches?: Array<{ identifier?: number; clientX?: number; clientY?: number; pageX?: number; pageY?: number }> }) => {
+        const list = e?.changedTouches;
+        if (!list) return;
+        for (let i = 0; i < list.length; i++) {
+          const t = list[i];
+          this.handleUnifiedPointerCancel(t.identifier ?? 0);
+        }
+      };
+      nativeSdk.onTouchStart(handleStart);
+      nativeSdk.onTouchMove?.(handleMove);
+      nativeSdk.onTouchEnd?.(handleEnd);
+      nativeSdk.onTouchCancel?.(handleCancel);
+      this.unsubNativeTouch = () => {
+        nativeSdk.offTouchStart?.(handleStart);
+        nativeSdk.offTouchMove?.(handleMove);
+        nativeSdk.offTouchEnd?.(handleEnd);
+        nativeSdk.offTouchCancel?.(handleCancel);
+      };
+      this.unsubWindowResize = platform.onWindowResize(this.resize);
+      return;
+    }
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      this.unsubWindowResize = platform.onWindowResize(this.resize);
+      window.addEventListener('keydown', this.onKeyDown);
+      window.addEventListener('keyup', this.onKeyUp);
+      window.addEventListener('blur', this.onWindowBlur);
+      if (this.miniGameNative) {
+        window.addEventListener('pointerdown', this.onPointerDown);
+      } else if (typeof this.hudCanvas.addEventListener === 'function') {
+        this.hudCanvas.addEventListener('pointerdown', this.onPointerDown);
+      }
+      window.addEventListener('pointermove', this.onPointerMove);
+      window.addEventListener('pointerup', this.onPointerUp);
+      window.addEventListener('pointercancel', this.onPointerCancel);
+    }
   }
 
+  private onWindowBlur = (): void => {
+    this.clearHeldInputs();
+    this.onPointerIntercept?.('cancel', 0, 0, -1);
+  };
+
   public destroy(): void {
+    this.renderingSuspended = true;
     cancelAnimationFrame(this.rafId);
+    this.rafId = 0;
     platform.setKeepScreenOn(false);
+    if (typeof this.glCanvasRef?.removeEventListener === 'function') {
+      if (this.onContextLostHandler) {
+        this.glCanvasRef.removeEventListener('webglcontextlost', this.onContextLostHandler);
+      }
+      if (this.onContextRestoredHandler) {
+        this.glCanvasRef.removeEventListener('webglcontextrestored', this.onContextRestoredHandler);
+      }
+    }
+    this.onContextLostHandler = null;
+    this.onContextRestoredHandler = null;
+    this.unsubNativeTouch?.();
+    this.unsubNativeTouch = null;
+    this.unsubWindowResize?.();
+    this.unsubWindowResize = null;
     this.unsubMemoryWarning?.();
     this.unsubMemoryWarning = null;
     this.unsubFeelTelemetry?.();
     this.unsubFeelTelemetry = null;
-    window.removeEventListener('resize', this.resize);
-    window.removeEventListener('keydown', this.onKeyDown);
-    window.removeEventListener('keyup', this.onKeyUp);
-    this.hudCanvas.removeEventListener('pointerdown', this.onPointerDown);
-    window.removeEventListener('pointermove', this.onPointerMove);
-    window.removeEventListener('pointerup', this.onPointerUp);
-    window.removeEventListener('pointercancel', this.onPointerUp);
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('keydown', this.onKeyDown);
+      window.removeEventListener('keyup', this.onKeyUp);
+      window.removeEventListener('blur', this.onWindowBlur);
+      if (this.miniGameNative) {
+        window.removeEventListener('pointerdown', this.onPointerDown);
+      } else if (typeof this.hudCanvas.removeEventListener === 'function') {
+        this.hudCanvas.removeEventListener('pointerdown', this.onPointerDown);
+      }
+      window.removeEventListener('pointermove', this.onPointerMove);
+      window.removeEventListener('pointerup', this.onPointerUp);
+      window.removeEventListener('pointercancel', this.onPointerCancel);
+    }
     this.clearDynamicMeshes();
     this.glowBursts.dispose();
     this.slashArcs.dispose();
@@ -3771,13 +4578,42 @@ export class Xianxia3DEngine {
     this.fieldGroundMesh.geometry.dispose();
     this.fieldGroundMat.dispose();
     this.minionIceMat.dispose();
-    this.composer.dispose();
+    // PERF-03: Release all 6 core InstancedMesh VBOs + remaining scene static diorama / hero meshes
+    this.minionSpriteMesh.dispose();
+    this.minionShadowMesh.dispose();
+    this.minionIceMesh.dispose();
+    this.debrisMesh.dispose();
+    this.xpMesh.dispose();
+    this.projMesh.dispose();
+    disposeVfxObject(this.scene);
+    setSceneTextureRenderer(null);
+    if (this.hudOverlayTex) {
+      this.hudOverlayTex.dispose();
+      this.hudOverlayTex = null;
+    }
+    if (this.hudOverlayMat) {
+      this.hudOverlayMat.dispose();
+      this.hudOverlayMat = null;
+    }
+    if (this.hudOverlayMesh) {
+      this.hudOverlayMesh.geometry.dispose();
+      this.hudOverlayMesh = null;
+    }
+    if (this.envRT) {
+      this.envRT.dispose();
+      this.envRT = null;
+    }
+    this.gradePass?.dispose();
+    this.gradePass = null;
+    this.composer?.dispose();
     this.renderer.dispose();
   }
 
   private onKeyDown = (e: KeyboardEvent): void => {
+    if (e.repeat || this.renderingSuspended) return;
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (this.paused || this.ended || this.onTitleScreen) return;
     sfx.unlock();
     const k = e.key.toLowerCase();
     this.keys.add(k);
@@ -3801,45 +4637,147 @@ export class Xianxia3DEngine {
     this.keys.delete(e.key.toLowerCase());
   };
 
-  private onPointerDown = (e: PointerEvent): void => {
+  private handleUnifiedPointerDown(x: number, y: number, id: number): void {
+    if (this.renderingSuspended) return;
     sfx.unlock();
-    if (this.paused || this.ended) return;
-    const touchRatio = this.viewW < this.viewH ? 0.92 : 0.85;
-    if (e.clientX <= this.viewW * touchRatio) {
-      this.joystick.active = true;
-      this.joystick.pointerId = e.pointerId;
-      this.joystick.originX = e.clientX;
-      this.joystick.originY = e.clientY;
-      this.joystick.currX = e.clientX;
-      this.joystick.currY = e.clientY;
-      this.joystick.dx = 0;
-      this.joystick.dz = 0;
+    if (this.onPointerIntercept?.('down', x, y, id)) return;
+    if (this.paused || this.ended || this.onTitleScreen) return;
+    // Route A Single-Hand Battlefield Interaction:
+    // Priority 1: Tap Field Events -> Qi Tether instant/surge capture!
+    // Priority 2: Tap Boss / Minion / Ground -> Lock 3D Golden Focus Reticle!
+    if (!this.screenToBattlefield(x, y, this.rayHitScratch)) return;
+    const wx = this.rayHitScratch.x;
+    const wz = this.rayHitScratch.z;
+
+    // 1. Field Events (Qi Nodes, Spirit Springs, Chests, Golden Bounty Imp, etc.)
+    for (let i = this.fieldEvents.length - 1; i >= 0; i--) {
+      const fe = this.fieldEvents[i];
+      const hitRadius = Math.max(3.3, fe.radius + 2.0);
+      if (Math.hypot(wx - fe.x, wz - fe.z) <= hitRadius) {
+        const spec = getEncounterSpec(fe.encounterId);
+        if (!fe.engaged) {
+          fe.engaged = true;
+          feelTelemetry.recordEncounter(fe.encounterId, 'engage');
+        }
+        const midX = (this.heroX + fe.x) * 0.5;
+        const midZ = (this.heroZ + fe.z) * 0.5;
+        this.beamPool.spawnPolyline(
+          [
+            new THREE.Vector3(this.heroX, 1.55, this.heroZ),
+            new THREE.Vector3(midX, 2.2, midZ),
+            new THREE.Vector3(fe.x, 1.0, fe.z),
+          ],
+          spec.colorHex,
+          0.42,
+          0.36,
+          true
+        );
+        this.spawnShockwave(fe.x, fe.z, 3.6, spec.colorHex);
+        this.glowBursts.emitRisingQi(fe.x, fe.z, 2.2, spec.colorHex, 10);
+        platform.vibrate('light');
+
+        if (fe.kind === 'chest' || fe.encounterId === 'golden_bounty_imp') {
+          this.scene.remove(fe.mesh);
+          disposeVfxObject(fe.mesh);
+          this.fieldEvents.splice(i, 1);
+          this.resolveEncounterCompletion(fe);
+        } else {
+          fe.progress = Math.min(1, fe.progress + 0.55);
+          sfx.playXpPickup();
+          if (fe.progress >= 1) {
+            this.scene.remove(fe.mesh);
+            disposeVfxObject(fe.mesh);
+            this.fieldEvents.splice(i, 1);
+            this.resolveEncounterCompletion(fe);
+          } else {
+            this.addPop(fe.x, 2.8, fe.z, '✨ 灵识引渡!', '#fde047', 1.08, 'synergy');
+          }
+        }
+        return;
+      }
     }
+
+    // 2. Lock onto Boss if tapped nearby
+    if (this.boss && this.boss.alive && Math.hypot(wx - this.boss.x, wz - this.boss.z) <= 4.4) {
+      this.focusMode = 'boss';
+      this.focusMinionIdx = -1;
+      this.focusX = this.boss.x;
+      this.focusZ = this.boss.z;
+      this.focusTimer = 7.0;
+      this.spawnShockwave(this.focusX, this.focusZ, 3.2, 0xfde047);
+      sfx.playXpPickup();
+      platform.vibrate('light');
+      this.addPop(this.focusX, 3.4, this.focusZ, '🎯 锁定大妖集火!', '#fde047', 1.12, 'synergy');
+      return;
+    }
+
+    // 3. Lock onto nearest tapped minion within 3.6u
+    let bestIdx = -1;
+    let bestDist = 3.6;
+    this.minionGrid.queryRadius(wx, wz, 3.6, (idx) => {
+      const m = this.minions[idx];
+      if (!m.alive || m.dying) return;
+      const d = Math.hypot(m.x - wx, m.z - wz);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = idx;
+      }
+    });
+    if (bestIdx >= 0) {
+      const m = this.minions[bestIdx];
+      this.focusMode = 'minion';
+      this.focusMinionIdx = bestIdx;
+      this.focusX = m.x;
+      this.focusZ = m.z;
+      this.focusTimer = 5.5;
+      this.spawnShockwave(this.focusX, this.focusZ, 2.4, 0xfde047);
+      platform.vibrate('light');
+      return;
+    }
+
+    // 4. Otherwise lock manual ground focus point inside battlefield
+    const clampedX = Math.max(ARENA_BOUNDS.minX + 2.5, Math.min(ARENA_BOUNDS.maxX - 1.5, wx));
+    const clampedZ = Math.max(ARENA_BOUNDS.minZ + 1.0, Math.min(ARENA_BOUNDS.maxZ - 1.0, wz));
+    this.focusMode = 'point';
+    this.focusMinionIdx = -1;
+    this.focusX = clampedX;
+    this.focusZ = clampedZ;
+    this.focusTimer = 5.0;
+    this.spawnShockwave(clampedX, clampedZ, 2.4, 0x7ef9ff);
+  }
+
+  private handleUnifiedPointerMove(x: number, y: number, id: number): void {
+    if (this.onPointerIntercept?.('move', x, y, id)) return;
+    if (this.towerDragging) {
+      this.updateTowerDrag(x, y);
+    }
+  }
+
+  private handleUnifiedPointerUp(x: number, y: number, id: number): void {
+    this.onPointerIntercept?.('up', x, y, id);
+  }
+
+  private handleUnifiedPointerCancel(id: number): void {
+    this.onPointerIntercept?.('cancel', 0, 0, id);
+    if (this.towerDragging) {
+      this.cancelTowerDrag();
+    }
+  }
+
+  private onPointerDown = (e: PointerEvent): void => {
+    this.handleUnifiedPointerDown(e.clientX, e.clientY, e.pointerId);
   };
 
   private onPointerMove = (e: PointerEvent): void => {
-    if (!this.joystick.active || e.pointerId !== this.joystick.pointerId) return;
-    this.joystick.currX = e.clientX;
-    this.joystick.currY = e.clientY;
-    const dx = e.clientX - this.joystick.originX;
-    const dy = e.clientY - this.joystick.originY;
-    const maxR = 54;
-    const dist = Math.hypot(dx, dy);
-    if (dist > 4) {
-      const clamped = Math.min(dist, maxR) / maxR;
-      this.joystick.dx = (dx / dist) * clamped;
-      this.joystick.dz = (dy / dist) * clamped;
-    } else {
-      this.joystick.dx = 0;
-      this.joystick.dz = 0;
-    }
+    this.handleUnifiedPointerMove(e.clientX, e.clientY, e.pointerId);
   };
 
   private onPointerUp = (e: PointerEvent): void => {
-    if (!this.joystick.active || e.pointerId !== this.joystick.pointerId) return;
-    this.joystick.active = false;
-    this.joystick.dx = 0;
-    this.joystick.dz = 0;
+    this.handleUnifiedPointerUp(e.clientX, e.clientY, e.pointerId);
+  };
+
+  private onPointerCancel = (e: PointerEvent): void => {
+    this.handleUnifiedPointerCancel(e.pointerId);
   };
 
   // ==================== SPAWNING ====================
@@ -3851,25 +4789,46 @@ export class Xianxia3DEngine {
     this.icdTracker.clearEntity(slotIdx);
 
     const stage = getStageSpec(this.currentStageId);
-    const effectiveStageIdx = this.runMode === 'stage' ? stage.index : Math.max(1, stage.index);
-    const arch = pickWeightedArchetype(this.wave, effectiveStageIdx);
+    // GF-19-03: Decouple dungeon modes (weekly_trial / boss_trial / tower / mine) from last-played mainline chapter!
+    const effectiveStageIdx =
+      this.runMode === 'stage'
+        ? stage.index
+        : this.runMode === 'weekly_trial'
+          ? 7
+          : this.runMode === 'boss_trial'
+            ? 2
+            : Math.max(1, stage.index);
+    const arch = pickWeightedArchetype(this.wave, effectiveStageIdx, this.runMode === 'stage' ? stage : undefined);
+    const qProfile = computeQualityDensityProfile(this.qualityPreset, this.wave);
     let hpMult = stage.enemyHpMult;
     let speedMult = stage.enemySpeedMult;
+    let gateDmgMult = stage.gateDamageMult;
+    let effectiveChapter = stage.chapter;
     if (this.runMode === 'mine') {
-      hpMult = 0.55;
+      const highestCleared = Math.max(1, sectMeta.getHighestClearedChapter());
+      hpMult = computeMineDynamicHpMult(highestCleared);
       speedMult = 1.15;
+      gateDmgMult = 1.0;
+      effectiveChapter = highestCleared;
     } else if (this.runMode === 'tower') {
       const tSpec = getTowerFloorSpec(Math.max(1, this.towerFloor));
       hpMult = tSpec.enemyHpMult;
       speedMult = tSpec.enemySpeedMult;
+      effectiveChapter = Math.min(30, Math.max(1, Math.ceil(this.towerFloor / 3.3)));
+      gateDmgMult = computeChapterGateDamageMult(effectiveChapter);
     } else if (this.runMode === 'boss_trial') {
       hpMult = 0.85;
       speedMult = 0.95;
+      gateDmgMult = 1.0;
+      effectiveChapter = 3;
     } else if (this.runMode === 'weekly_trial' && this.weeklySpec) {
-      hpMult = this.weeklySpec.combinedEnemyHpMult;
+      hpMult = this.weeklySpec.combinedEnemyHpMult * 1.45;
       speedMult = this.weeklySpec.combinedEnemySpeedMult;
+      effectiveChapter = 8;
+      gateDmgMult = computeChapterGateDamageMult(8) * 0.6;
     }
-    const waveScale = (1 + (this.wave - 1) * 0.34) * hpMult;
+    const waveScale = computeWaveMinionHpScale(this.wave) * hpMult * qProfile.compensationMult;
+    const eliteMult = elite ? computeEliteHpMultiplier(effectiveChapter) : 1;
 
     slot.alive = true;
     slot.archetypeId = arch.id;
@@ -3882,8 +4841,16 @@ export class Xianxia3DEngine {
     slot.vx = 0;
     slot.vy = 0;
     slot.vz = 0;
-    slot.maxHp = Math.round(arch.baseHp * waveScale * (elite ? 8.2 : 1));
+    slot.maxHp = Math.max(1, Math.round(arch.baseHp * waveScale * eliteMult));
     slot.hp = slot.maxHp;
+    // Ch.11+ Elites carry a 30% elemental membrane (counter / reaction shreds at 2.2x!)
+    if (elite && effectiveChapter >= 11) {
+      slot.eliteMaxShield = Math.round(slot.maxHp * 0.3);
+      slot.eliteShield = slot.eliteMaxShield;
+    } else {
+      slot.eliteMaxShield = 0;
+      slot.eliteShield = 0;
+    }
     slot.speed =
       arch.speed *
       (0.9 + Math.random() * 0.25) *
@@ -3891,8 +4858,8 @@ export class Xianxia3DEngine {
       speedMult *
       (elite ? 0.85 : 1);
     slot.scale = arch.scale * (elite ? 2.05 : 0.92 + Math.random() * 0.16);
-    slot.xpValue = elite ? arch.xpValue * 6 : arch.xpValue;
-    slot.gateDamage = elite ? arch.gateDamage * 3 : arch.gateDamage;
+    slot.xpValue = Math.max(1, Math.round((elite ? arch.xpValue * 6 : arch.xpValue) * qProfile.compensationMult));
+    slot.gateDamage = Math.max(1, Math.round(arch.gateDamage * gateDmgMult * (elite ? 3 : 1)));
     slot.element = arch.element;
     slot.hitFlash = 0;
     slot.freezeTimer = 0;
@@ -3922,6 +4889,9 @@ export class Xianxia3DEngine {
     if (this.boss && this.boss.alive) return;
     const spec = BOSS_CATALOG[bossId] ?? BOSS_CATALOG.flame_lord;
     const visual = createBossVisual(spec.element, spec.id);
+    if (visual.spriteMesh) {
+      orientHd2dSpriteForCamera(visual.spriteMesh, this.isPortraitCamera);
+    }
     visual.root.position.set(24.5, 0, 0);
     this.scene.add(visual.root);
 
@@ -3934,11 +4904,20 @@ export class Xianxia3DEngine {
     visual.shieldMesh.onBeforeRender = () => {};
 
     const stage = getStageSpec(this.currentStageId);
-    const weakness = getWeaknessElement(spec.element);
-    const baseMult =
+    // Zhu Yin starts in Day Phase (weak to Water) and shifts to Night Phase (weak to Thunder); Thunder also always counters Void!
+    const weakness = spec.trait === 'day_night_shift' ? 'water' : getWeaknessElement(spec.element);
+    // GF-19-03 & GF-19-10: Decouple trial modes from mainline chapter, and tune Ch.10/30 dual-boss wave (0.62x vanguard + 0.85x final = 1.47x instead of 3.04x!)
+    let baseMult =
       this.runMode === 'tower'
-        ? getTowerFloorSpec(Math.max(1, this.towerFloor)).enemyHpMult * 0.9
-        : (1 + Math.max(0, this.wave - 3) * 0.26) * stage.enemyHpMult;
+        ? getTowerFloorSpec(Math.max(1, this.towerFloor)).enemyHpMult * 0.95
+        : this.runMode === 'weekly_trial'
+          ? computeBossWaveMultiplier(3) * (this.weeklySpec?.combinedEnemyHpMult ?? 1.25) * 1.45
+          : this.runMode === 'boss_trial'
+            ? 2.5
+            : computeBossWaveMultiplier(this.wave) * stage.enemyHpMult;
+    if (this.runMode === 'stage' && !this.endlessMode && this.wave >= stage.totalWaves && stage.dualBossWave5) {
+      baseMult *= bossId !== stage.finalBossId ? 0.62 : 0.85;
+    }
     const maxHp = Math.round(spec.baseHp * baseMult);
     const maxShield = Math.round(spec.baseShield * baseMult);
 
@@ -3961,6 +4940,7 @@ export class Xianxia3DEngine {
       hitFlash: 0,
       stunTimer: 0,
       burnAntiHealTimer: 0,
+      frostChillTimer: 0,
       attackTimer: 1.35,
       recentHpDmg: 0,
       recentShieldDmg: 0,
@@ -3981,7 +4961,7 @@ export class Xianxia3DEngine {
       wave: this.wave,
       boss_id: spec.id,
     });
-    this.events.onBossAppear(spec.name, spec.element, weakness, spec.traitHint);
+    this.events.onBossAppear(spec.name, spec.element, weakness, spec.traitHint, spec.id);
   }
 
   // ==================== ADVANCED 3D SPELL EFFECT BUILDERS ====================
@@ -3993,10 +4973,12 @@ export class Xianxia3DEngine {
     vz: number;
     damage: number;
     element: ElementType;
+    secondaryElement?: ElementType;
     pierce: number;
     scale: number;
     colorHex: number;
     trajectory?: TrajectoryBehavior;
+    modifiers?: SpellModifier[];
     triggers?: SpellTrigger[];
     isChild?: boolean;
     isMega?: boolean;
@@ -4008,6 +4990,7 @@ export class Xianxia3DEngine {
     hoverHeight?: number;
     targetIdx?: number;
     isRingBurst?: boolean;
+    sourceKey?: DamageSourceKey;
   }): void {
     const slot = this.projectiles.find((p) => !p.alive);
     if (!slot) return;
@@ -4055,6 +5038,9 @@ export class Xianxia3DEngine {
     slot.isRingBurst = Boolean(opts.isRingBurst);
     slot.prismSplitDone = false;
     slot.portalWarped = false;
+    slot.secondaryElement = opts.secondaryElement;
+    slot.modifiers = opts.modifiers ? [...opts.modifiers] : undefined;
+    slot.sourceKey = opts.sourceKey ?? this.activeCastSourceKey ?? undefined;
 
     const allowRibbon = !slot.isChild || this.vfxBudget.getState().allowChildRibbons;
     if (allowRibbon) {
@@ -4077,20 +5063,52 @@ export class Xianxia3DEngine {
     radius: number;
     damage: number;
     element: ElementType;
+    secondaryElement?: ElementType;
     primaryHex: number;
     secondaryHex: number;
+    modifiers?: SpellModifier[];
     triggers?: SpellTrigger[];
     level?: number;
     phaseOffset?: number;
     frostDuration?: number;
-    branch?: SkillBranchId;
+    branch?: AnySkillBranchId;
   }): void {
-    const { group, segments } = buildIceDragonMesh(opts.primaryHex, opts.secondaryHex);
-    group.position.set(opts.x, 0, opts.z);
+    // UPGRADED 5-DC Sculpted Continuous 38×14 Scaled Ice Dragon V2 (-64% DC vs old 14-DC bead dragon!)
+    const vfxTier = this.vfxBudget.getState().tier;
+    const pScale = this.vfxBudget.getState().particleScale;
+    const maxDragons = vfxTier >= 3 ? 1 : vfxTier >= 2 ? 2 : 3;
+    let activeDragons = 0;
+    let oldestDragonIdx = -1;
+    for (let i = 0; i < this.areaEffects.length; i++) {
+      if (this.areaEffects[i].kind === 'ice_dragon') {
+        activeDragons++;
+        if (oldestDragonIdx === -1) oldestDragonIdx = i;
+      }
+    }
+    if (activeDragons >= maxDragons && oldestDragonIdx >= 0) {
+      const old = this.areaEffects[oldestDragonIdx];
+      this.scene.remove(old.mesh);
+      disposeVfxObject(old.mesh);
+      if (old.dragonRibbon) {
+        this.scene.remove(old.dragonRibbon.mesh);
+        old.dragonRibbon.dispose();
+      }
+      this.areaEffects.splice(oldestDragonIdx, 1);
+    }
+
+    const group = buildIceDragonV2Mesh({
+      mode: 'leap_dive',
+      phaseOffset: opts.phaseOffset ?? 0,
+      startX: opts.x,
+      startZ: opts.z,
+      primaryHex: opts.primaryHex,
+      accentHex: opts.secondaryHex,
+    });
+    // Keep group root at world origin (0,0,0) because ContinuousIceDragonBody writes world-space vertices!
     this.scene.add(group);
-    const dragonRibbon = new DragonRibbonTrail(opts.x, 1.15, opts.z, opts.primaryHex);
-    this.scene.add(dragonRibbon.mesh);
-    this.glowBursts.emitFrostMist(opts.x, 1.2, opts.z, opts.primaryHex, 8);
+    const dragonRibbon = vfxTier >= 2 ? undefined : new DragonRibbonTrail(opts.x, 1.5, opts.z, opts.primaryHex);
+    if (dragonRibbon) this.scene.add(dragonRibbon.mesh);
+    this.glowBursts.emitFrostMist(opts.x, 1.4, opts.z, opts.primaryHex, Math.max(2, Math.round(8 * pScale)));
 
     this.areaEffects.push({
       kind: 'ice_dragon',
@@ -4112,8 +5130,13 @@ export class Xianxia3DEngine {
       branch: opts.branch,
       phaseOffset: opts.phaseOffset ?? 0,
       frostDuration: opts.frostDuration ?? 4.5,
+      primaryHex: opts.primaryHex,
+      secondaryHex: opts.secondaryHex,
+      secondaryElement: opts.secondaryElement,
+      modifiers: opts.modifiers ? [...opts.modifiers] : undefined,
+      sourceKey: this.activeCastSourceKey ?? undefined,
+      splitCd: 0,
       mesh: group,
-      segments,
       dragonRibbon,
       triggers: opts.triggers ?? [],
     });
@@ -4127,9 +5150,13 @@ export class Xianxia3DEngine {
     damage: number;
     duration: number;
     element: ElementType;
+    secondaryElement?: ElementType;
     primaryHex: number;
+    secondaryHex?: number;
+    modifiers?: SpellModifier[];
     triggers?: SpellTrigger[];
     level?: number;
+    branch?: AnySkillBranchId;
   }): void {
     // Keep at most 1 active Sword Domain at a time (cleanly refreshing position & duration without additive stacking)
     for (let i = this.areaEffects.length - 1; i >= 0; i--) {
@@ -4173,6 +5200,13 @@ export class Xianxia3DEngine {
       tickTimer: 0,
       vfxTimer: 0,
       level: opts.level ?? 1,
+      branch: opts.branch,
+      primaryHex: opts.primaryHex,
+      secondaryHex: opts.secondaryHex,
+      secondaryElement: opts.secondaryElement,
+      modifiers: opts.modifiers ? [...opts.modifiers] : undefined,
+      sourceKey: this.activeCastSourceKey ?? undefined,
+      splitCd: 0,
       mesh: group,
       triggers: opts.triggers ?? [],
     });
@@ -4185,7 +5219,11 @@ export class Xianxia3DEngine {
     radius: number;
     damage: number;
     element: ElementType;
+    secondaryElement?: ElementType;
     colorHex: number;
+    secondaryHex?: number;
+    trajectory?: TrajectoryBehavior;
+    modifiers?: SpellModifier[];
     triggers?: SpellTrigger[];
   }): void {
     const group = buildFrostWaveMesh(opts.radius, opts.colorHex);
@@ -4202,8 +5240,16 @@ export class Xianxia3DEngine {
       radius: opts.radius,
       damage: opts.damage,
       element: opts.element,
+      secondaryElement: opts.secondaryElement,
+      primaryHex: opts.colorHex,
+      secondaryHex: opts.secondaryHex,
+      trajectory: opts.trajectory,
+      modifiers: opts.modifiers ? [...opts.modifiers] : undefined,
+      sourceKey: this.activeCastSourceKey ?? undefined,
+      splitCd: 0,
+      returnDone: false,
       life: 0,
-      maxLife: 1.9,
+      maxLife: opts.trajectory === 'boomerang' ? 2.65 : 1.9,
       tickTimer: 0,
       vfxTimer: 0,
       mesh: group,
@@ -4221,38 +5267,55 @@ export class Xianxia3DEngine {
     damage: number;
     duration: number;
     element: ElementType;
+    secondaryElement?: ElementType;
     primaryHex: number;
     secondaryHex: number;
+    modifiers?: SpellModifier[];
     triggers?: SpellTrigger[];
     level?: number;
-    branch?: SkillBranchId;
+    branch?: AnySkillBranchId;
   }): void {
+    const vfxTier = this.vfxBudget.getState().tier;
+    const pScale = this.vfxBudget.getState().particleScale;
+    const maxVortex = vfxTier >= 3 ? 1 : 2;
+    let activeVortex = 0;
+    let oldestVortexIdx = -1;
+    for (let i = 0; i < this.areaEffects.length; i++) {
+      const k = this.areaEffects[i].kind;
+      if (k === 'vortex' || k === 'black_hole') {
+        activeVortex++;
+        if (oldestVortexIdx === -1) oldestVortexIdx = i;
+      }
+    }
+    if (activeVortex >= maxVortex && oldestVortexIdx >= 0) {
+      const old = this.areaEffects[oldestVortexIdx];
+      this.scene.remove(old.mesh);
+      disposeVfxObject(old.mesh);
+      this.areaEffects.splice(oldestVortexIdx, 1);
+    }
+
     let group: THREE.Group;
     let vfxVariant: ActiveAreaEffect['vfxVariant'];
-    if (opts.kind === 'black_hole') {
-      group = buildBlackHoleV2Mesh(opts.radius, opts.primaryHex, opts.secondaryHex);
-      vfxVariant = 'black_hole_v2';
-    } else if (opts.element === 'void') {
+    // VFX-06: Route black_hole -> Han-Bronze Armillary Void Sphere, and all custom/elemental vortices -> multi-element Bronze Lotus Furnace!
+    if (opts.kind === 'black_hole' || opts.element === 'void') {
       group = buildArmillaryVoidMesh(opts.radius);
       vfxVariant = 'armillary_void';
     } else if (opts.element === 'fire' && this.activeFusions.has('fusion_sword_fire')) {
       group = buildFusionSwordFireMesh(opts.radius);
       vfxVariant = 'fusion_sword_fire';
-    } else if (opts.branch === 'vortex_furnace' || (opts.level ?? 1) >= 3) {
-      group = buildAncientFurnaceMesh(opts.radius, (opts.level ?? 1) >= 5, opts.primaryHex, opts.secondaryHex);
-      vfxVariant = 'ancient_furnace';
     } else {
-      group = buildFlameVortexMesh(opts.radius, opts.primaryHex, opts.secondaryHex);
+      group = buildAncientFurnaceMesh(opts.radius, (opts.level ?? 1) >= 4, opts.primaryHex, opts.secondaryHex);
+      vfxVariant = 'ancient_furnace';
     }
 
     group.position.set(opts.x, 0, opts.z);
     this.scene.add(group);
 
     if (opts.kind === 'black_hole' || opts.element === 'void') {
-      this.glowBursts.emitInwardSpiral(opts.x, 1.85, opts.z, opts.radius * 1.45, opts.primaryHex, 20);
+      this.glowBursts.emitInwardSpiral(opts.x, 1.85, opts.z, opts.radius * 1.45, opts.primaryHex, Math.max(4, Math.round(20 * pScale)));
       this.elementalField.paintElement('void', opts.x, opts.z, opts.radius * 0.92, 0.95);
     } else {
-      this.glowBursts.emitRisingQi(opts.x, opts.z, opts.radius * 0.75, opts.primaryHex, 18);
+      this.glowBursts.emitRisingQi(opts.x, opts.z, opts.radius * 0.75, opts.primaryHex, Math.max(4, Math.round(18 * pScale)));
       if (opts.element === 'fire' || opts.element === 'wood' || opts.element === 'water') {
         this.elementalField.paintElement(opts.element, opts.x, opts.z, opts.radius * 0.9, 1.0);
       }
@@ -4274,6 +5337,12 @@ export class Xianxia3DEngine {
       vfxTimer: 0,
       level: opts.level ?? 1,
       branch: opts.branch,
+      primaryHex: opts.primaryHex,
+      secondaryHex: opts.secondaryHex,
+      secondaryElement: opts.secondaryElement,
+      modifiers: opts.modifiers ? [...opts.modifiers] : undefined,
+      sourceKey: this.activeCastSourceKey ?? undefined,
+      splitCd: 0,
       mesh: group,
       triggers: opts.triggers ?? [],
     });
@@ -4286,8 +5355,10 @@ export class Xianxia3DEngine {
     radius: number;
     damage: number;
     element: ElementType;
+    secondaryElement?: ElementType;
     primaryHex: number;
     secondaryHex: number;
+    modifiers?: SpellModifier[];
     triggers?: SpellTrigger[];
   }): void {
     if (opts.element === 'water') {
@@ -4304,6 +5375,11 @@ export class Xianxia3DEngine {
         radius: opts.radius,
         damage: opts.damage,
         element: 'water',
+        secondaryElement: opts.secondaryElement,
+        primaryHex: opts.primaryHex,
+        secondaryHex: opts.secondaryHex,
+        modifiers: opts.modifiers ? [...opts.modifiers] : undefined,
+        sourceKey: this.activeCastSourceKey ?? undefined,
         life: 0,
         maxLife: Math.max(0.45, opts.delay),
         tickTimer: 0,
@@ -4315,9 +5391,11 @@ export class Xianxia3DEngine {
       return;
     }
 
-    const isPantian = opts.element === 'earth';
+    // VFX-08: Route earth/void/metal/wood seal slams to tinted Shang-Zhou Pantian Bronze Seal
+    const isPantian =
+      opts.element === 'earth' || opts.element === 'void' || opts.element === 'metal' || opts.element === 'wood';
     const meteorGroup = isPantian
-      ? buildPantianSealMesh(opts.radius)
+      ? buildPantianSealMesh(opts.radius, opts.primaryHex, opts.secondaryHex)
       : buildMeteorSlamV2Mesh(opts.radius, opts.primaryHex, opts.secondaryHex);
     meteorGroup.position.set(opts.x, 0, opts.z);
     this.scene.add(meteorGroup);
@@ -4332,6 +5410,11 @@ export class Xianxia3DEngine {
       radius: opts.radius,
       damage: opts.damage,
       element: opts.element,
+      secondaryElement: opts.secondaryElement,
+      primaryHex: opts.primaryHex,
+      secondaryHex: opts.secondaryHex,
+      modifiers: opts.modifiers ? [...opts.modifiers] : undefined,
+      sourceKey: this.activeCastSourceKey ?? undefined,
       life: 0,
       maxLife: isPantian ? Math.max(1.35, opts.delay + 0.85) : opts.delay,
       tickTimer: 0,
@@ -4343,6 +5426,22 @@ export class Xianxia3DEngine {
   }
 
   private spawnImpactDecal(x: number, z: number, radius: number, colorHex: number): void {
+    if (this.vfxBudget.getState().tier >= 2) return;
+    let activeDecals = 0;
+    let oldestDecalIdx = -1;
+    for (let i = 0; i < this.areaEffects.length; i++) {
+      if (!this.areaEffects[i].disposed && this.areaEffects[i].kind === 'impact_decal') {
+        activeDecals++;
+        if (oldestDecalIdx === -1) oldestDecalIdx = i;
+      }
+    }
+    if (activeDecals >= 4 && oldestDecalIdx >= 0) {
+      const old = this.areaEffects[oldestDecalIdx];
+      old.disposed = true;
+      old.life = old.maxLife + 1;
+      this.scene.remove(old.mesh);
+      disposeVfxObject(old.mesh);
+    }
     const decal = buildImpactDecalMesh(radius, colorHex);
     decal.position.set(x, 0, z);
     this.scene.add(decal);
@@ -4372,7 +5471,9 @@ export class Xianxia3DEngine {
     speed: number;
     damage: number;
     element: ElementType;
+    secondaryElement?: ElementType;
     primaryHex: number;
+    modifiers?: SpellModifier[];
     triggers?: SpellTrigger[];
   }): void {
     const group = buildGrandSwordMesh(opts.primaryHex);
@@ -4400,6 +5501,10 @@ export class Xianxia3DEngine {
       radius: 2.65,
       damage: opts.damage,
       element: opts.element,
+      secondaryElement: opts.secondaryElement,
+      modifiers: opts.modifiers ? [...opts.modifiers] : undefined,
+      sourceKey: this.activeCastSourceKey ?? undefined,
+      splitCd: 0,
       life: 0,
       maxLife: 1.75,
       tickTimer: 0,
@@ -4420,16 +5525,39 @@ export class Xianxia3DEngine {
     count: number;
     damage: number;
     element: ElementType;
+    secondaryElement?: ElementType;
     primaryHex: number;
     secondaryHex: number;
+    trajectory?: TrajectoryBehavior;
+    modifiers?: SpellModifier[];
     triggers?: SpellTrigger[];
   }): void {
+    const vfxTier = this.vfxBudget.getState().tier;
+    const pScale = this.vfxBudget.getState().particleScale;
+    // Cap active Sky Sword Rain instances to 2 (L3: 1) so rapid ultimates stay within DrawCall budget
+    const maxRains = vfxTier >= 3 ? 1 : 2;
+    let activeRains = 0;
+    let oldestRainIdx = -1;
+    for (let i = 0; i < this.areaEffects.length; i++) {
+      if (this.areaEffects[i].kind === 'sky_sword_rain') {
+        activeRains++;
+        if (oldestRainIdx === -1) oldestRainIdx = i;
+      }
+    }
+    if (activeRains >= maxRains && oldestRainIdx >= 0) {
+      const old = this.areaEffects[oldestRainIdx];
+      this.scene.remove(old.mesh);
+      disposeVfxObject(old.mesh);
+      this.areaEffects.splice(oldestRainIdx, 1);
+    }
+
     const tx = Math.max(-14, Math.min(22, opts.x));
     const tz = Math.max(-10, Math.min(10, opts.z));
-    const group = buildSkySwordRainMesh(opts.radius, opts.count, opts.primaryHex, opts.secondaryHex);
+    const swordCount = vfxTier >= 3 ? Math.max(10, Math.round(opts.count * 0.65)) : opts.count;
+    const group = buildSkySwordRainMesh(opts.radius, swordCount, opts.primaryHex, opts.secondaryHex);
     group.position.set(tx, 0, tz);
     this.scene.add(group);
-    this.glowBursts.emitRisingQi(tx, tz, opts.radius * 0.85, opts.primaryHex, 12);
+    this.glowBursts.emitRisingQi(tx, tz, opts.radius * 0.85, opts.primaryHex, Math.max(3, Math.round(12 * pScale)));
 
     this.areaEffects.push({
       kind: 'sky_sword_rain',
@@ -4440,10 +5568,15 @@ export class Xianxia3DEngine {
       radius: opts.radius,
       damage: opts.damage,
       element: opts.element,
+      secondaryElement: opts.secondaryElement,
       life: 0,
       maxLife: 1.4,
       tickTimer: 0,
       primaryHex: opts.primaryHex,
+      secondaryHex: opts.secondaryHex,
+      trajectory: opts.trajectory,
+      modifiers: opts.modifiers ? [...opts.modifiers] : undefined,
+      sourceKey: this.activeCastSourceKey ?? undefined,
       mesh: group,
       triggers: opts.triggers ?? [],
     });
@@ -4458,30 +5591,31 @@ export class Xianxia3DEngine {
     damage: number,
     triggers: SpellTrigger[]
   ): void {
+    const vfxTier = this.vfxBudget.getState().tier;
+    const pScale = this.vfxBudget.getState().particleScale;
     const gx = Math.max(-14, Math.min(24, x));
     const gz = Math.max(-11, Math.min(11, z));
-    let group: THREE.Group;
-    let vfxVariant: ActiveAreaEffect['vfxVariant'];
-    let maxLife = 1.05;
-    if (this.activeFusions.has('fusion_ice_thunder')) {
-      group = buildFusionIceThunderMesh(Math.max(4.4, radius));
-      vfxVariant = 'fusion_ice_thunder';
-      maxLife = 1.65;
-    } else if (radius >= 3.4) {
-      group = buildAbsoluteZeroDomeMesh(radius);
-      vfxVariant = 'absolute_zero';
-      maxLife = 1.35;
-    } else {
-      group = buildGlacialEruptionMesh(radius, primaryHex);
+    let activeEruptions = 0;
+    let oldestEruptIdx = -1;
+    for (let i = 0; i < this.areaEffects.length; i++) {
+      if (!this.areaEffects[i].disposed && this.areaEffects[i].kind === 'glacial_eruption') {
+        activeEruptions++;
+        if (oldestEruptIdx === -1) oldestEruptIdx = i;
+      }
     }
-    group.position.set(gx, 0, gz);
-    this.scene.add(group);
+    if (activeEruptions >= 2 && oldestEruptIdx >= 0) {
+      const old = this.areaEffects[oldestEruptIdx];
+      old.disposed = true;
+      old.life = old.maxLife + 1;
+      this.scene.remove(old.mesh);
+      disposeVfxObject(old.mesh);
+    }
 
     sfx.playIceShatter(true);
     this.elementalField.paintCircle('water', gx, gz, radius * 0.95, 1.0);
     this.spawnShockwave(gx, gz, radius * 1.15, 0x7ef9ff);
-    this.glowBursts.emitFrostMist(gx, 1.3, gz, 0x7ef9ff, 12);
-    this.glowBursts.emitBurst(gx, 1.1, gz, 0xa5f3fc, 14, {
+    this.glowBursts.emitFrostMist(gx, 1.3, gz, 0x7ef9ff, Math.max(3, Math.round(12 * pScale)));
+    this.glowBursts.emitBurst(gx, 1.1, gz, 0xa5f3fc, Math.max(3, Math.round(14 * pScale)), {
       speedMin: 4,
       speedMax: 13,
       upMin: 4,
@@ -4500,6 +5634,26 @@ export class Xianxia3DEngine {
     if (this.boss && this.boss.alive && Math.hypot(this.boss.x - gx, this.boss.z - gz) <= radius + 2.4) {
       this.damageBoss(damage * 1.4, 'water');
     }
+
+    // At VfxBudget L3, preserve full gameplay damage + shockwave/particles while skipping heavy 3D dome mesh
+    if (vfxTier >= 3) return;
+
+    let group: THREE.Group;
+    let vfxVariant: ActiveAreaEffect['vfxVariant'];
+    let maxLife = 1.05;
+    if (this.activeFusions.has('fusion_ice_thunder')) {
+      group = buildFusionIceThunderMesh(Math.max(4.4, radius));
+      vfxVariant = 'fusion_ice_thunder';
+      maxLife = 1.65;
+    } else if (radius >= 3.4) {
+      group = buildAbsoluteZeroDomeMesh(radius);
+      vfxVariant = 'absolute_zero';
+      maxLife = 1.35;
+    } else {
+      group = buildGlacialEruptionMesh(radius, primaryHex);
+    }
+    group.position.set(gx, 0, gz);
+    this.scene.add(group);
 
     this.areaEffects.push({
       kind: 'glacial_eruption',
@@ -4554,11 +5708,12 @@ export class Xianxia3DEngine {
     element: ElementType,
     triggers: SpellTrigger[]
   ): void {
+    const maxWheels = this.vfxBudget.getState().tier >= 3 ? 1 : 2;
     let activeWheels = 0;
     for (let i = 0; i < this.areaEffects.length; i++) {
       if (this.areaEffects[i].kind === 'chakram_wheel') activeWheels++;
     }
-    if (activeWheels >= 2) return;
+    if (activeWheels >= maxWheels) return;
     const group = buildChakramWheelMesh(0x38bdf8, 0xfde047, 1.15);
     group.position.set(x, 1.15, z);
     this.scene.add(group);
@@ -4681,24 +5836,66 @@ export class Xianxia3DEngine {
       }
     }
 
-    if (snap.activeId === 'five_elements_sheng') {
+    const surgeDmg = Math.round((88 + this.level * 18) * this.getEffectiveDamageMult());
+    if (snap.activeId === 'sword_fire_cycle') {
+      // 焚天剑火周天圆满：环状 8 道烈焰剑波 + 铺涂火域
+      this.elementalField.paintCircle('fire', x, z, 6.2, 1.0);
+      for (let k = 0; k < 8; k++) {
+        const ang = (k / 8) * Math.PI * 2;
+        this.spawnProjectile({
+          x,
+          z,
+          vx: Math.cos(ang) * 28,
+          vz: Math.sin(ang) * 28,
+          damage: Math.round(surgeDmg * 0.88),
+          element: 'fire',
+          pierce: 3,
+          scale: 1.25,
+          colorHex: 0xff6b26,
+          trajectory: 'homing',
+          isChild: true,
+        });
+      }
+    } else if (snap.activeId === 'five_elements_sheng') {
       this.gateHp = Math.min(this.gateMaxHp, this.gateHp + Math.max(2, Math.round(this.gateMaxHp * 0.04)));
+      this.spawnBloomSeed(x, z);
     } else if (snap.activeId === 'void_earth_collapse') {
+      // 归墟镇岳周天圆满：聚拢小怪 + 星渊破甲震爆真伤 + 削大妖护盾
+      this.elementalField.paintElement('void', x, z, 6.8, 1.0);
       this.minionGrid.queryRadius(x, z, 8.5, (j) => {
         const m = this.minions[j];
         if (!m.alive || m.dying) return;
         const dx = x - m.x;
         const dz = z - m.z;
         const d = Math.hypot(dx, dz);
-        if (d > 0.4 && d <= 8.5) {
-          m.x += (dx / d) * 2.4;
-          m.z += (dz / d) * 2.4;
-          m.fragileTimer = Math.max(m.fragileTimer, 4.0);
+        if (d <= 8.5) {
+          if (d > 0.4) {
+            m.x += (dx / d) * 2.4;
+            m.z += (dz / d) * 2.4;
+          }
+          m.fragileTimer = Math.max(m.fragileTimer, 5.0);
+          this.damageMinion(j, surgeDmg, 'void', 2.0, 2.2, [], false);
         }
       });
+      if (this.boss && this.boss.alive && Math.hypot(this.boss.x - x, this.boss.z - z) <= 11.0) {
+        this.damageBoss(Math.round(surgeDmg * 1.45), 'void', 0, STRONG_GAUGE_UNITS * 1.5, true);
+      }
     } else if (snap.activeId === 'ice_thunder_cycle') {
+      // 冰雷极导周天圆满：清零灵塔冷却 + 11m 全场寒雷震荡伤害、冻结与易伤
       for (const tw of this.towers) {
         tw.fireTimer = 0;
+      }
+      this.minionGrid.queryRadius(x, z, 11.0, (j) => {
+        const m = this.minions[j];
+        if (!m.alive || m.dying) return;
+        if (Math.hypot(m.x - x, m.z - z) <= 11.0) {
+          m.freezeTimer = Math.max(m.freezeTimer, 2.2);
+          m.fragileTimer = Math.max(m.fragileTimer, 7.2);
+          this.damageMinion(j, Math.round(surgeDmg * 0.92), 'thunder', 3.5, 2.0, [], false);
+        }
+      });
+      if (this.boss && this.boss.alive && Math.hypot(this.boss.x - x, this.boss.z - z) <= 12.5) {
+        this.damageBoss(Math.round(surgeDmg * 1.3), 'thunder', 0, STRONG_GAUGE_UNITS * 1.4, true);
       }
     }
   }
@@ -4732,7 +5929,7 @@ export class Xianxia3DEngine {
         const m = this.minions[j];
         if (m.alive && !m.dying && m.burnTimer > 0) {
           m.burnTimer = Math.min(8, m.burnTimer + 1.5);
-          m.hp -= bonus;
+          this.damageMinion(j, bonus, 'fire', 1.2, 0.8, [], false);
         }
       });
     } else if (cycleId === 'fire_forges_earth') {
@@ -4744,8 +5941,15 @@ export class Xianxia3DEngine {
         }
       });
     } else if (cycleId === 'earth_tempers_metal') {
+      const metalWaveDmg = Math.max(24, Math.round(baseDmg * 0.45));
+      this.minionGrid.queryRadius(cx, cz, 5.5, (j) => {
+        const m = this.minions[j];
+        if (m.alive && !m.dying && Math.hypot(m.x - cx, m.z - cz) <= 5.5) {
+          this.damageMinion(j, metalWaveDmg, 'metal', 3.4, 1.6, [], false);
+        }
+      });
       if (this.boss && this.boss.alive && Math.hypot(this.boss.x - cx, this.boss.z - cz) <= 7.5) {
-        this.damageBoss(Math.max(24, Math.round(baseDmg * 0.45)), 'metal', 0, STRONG_GAUGE_UNITS);
+        this.damageBoss(metalWaveDmg, 'metal', 0, STRONG_GAUGE_UNITS);
       }
     } else if (cycleId === 'metal_condenses_water') {
       this.ultimateCharge = Math.min(100, this.ultimateCharge + 6);
@@ -4769,24 +5973,48 @@ export class Xianxia3DEngine {
     maxTargets: number;
     damage: number;
     element: ElementType;
+    secondaryElement?: ElementType;
     colorHex: number;
     range: number;
+    modifiers?: SpellModifier[];
     triggers?: SpellTrigger[];
     level?: number;
     branchCount?: number;
-    branch?: SkillBranchId;
+    branch?: AnySkillBranchId;
+    sourceKey?: DamageSourceKey;
   }): number {
-    const visited = new Set<number>();
+    const chainSource = opts.sourceKey ?? this.activeCastSourceKey ?? undefined;
+    return this.withDamageSource(chainSource, () => {
+    // PERF-08: Zero-GC stamp table & pooled Vector3 arrays (0 Set / Vector3 allocations per lightning cast!)
+    this.chainVisitToken = (this.chainVisitToken + 1) >>> 0;
+    if (this.chainVisitToken === 0) {
+      this.chainVisitedStamp.fill(0);
+      this.chainVisitToken = 1;
+    }
+    const visitTok = this.chainVisitToken;
+    const visitStamp = this.chainVisitedStamp;
     let currX = opts.originX;
     let currZ = opts.originZ;
-    const points: THREE.Vector3[] = [new THREE.Vector3(currX, 1.6, currZ)];
-    const hitIndices: number[] = [];
+    let ptCount = 0;
+    const pushChainPt = (px: number, py: number, pz: number) => {
+      let v = this.chainPointsPool[ptCount];
+      if (!v) {
+        v = new THREE.Vector3();
+        this.chainPointsPool[ptCount] = v;
+      }
+      v.set(px, py, pz);
+      this.chainPointsView[ptCount] = v;
+      ptCount++;
+    };
+    pushChainPt(currX, 1.6, currZ);
+    const hitIndices = this.chainHitIndices;
+    hitIndices.length = 0;
 
     for (let step = 0; step < opts.maxTargets; step++) {
       let bestIdx = -1;
       let bestDist = step === 0 ? opts.range : 12.5;
       this.minionGrid.queryRadius(currX, currZ, bestDist, (i) => {
-        if (visited.has(i)) return;
+        if (visitStamp[i] === visitTok) return;
         const m = this.minions[i];
         if (!m.alive || m.dying) return;
         const d = Math.hypot(m.x - currX, m.z - currZ);
@@ -4796,28 +6024,28 @@ export class Xianxia3DEngine {
         }
       });
       if (bestIdx === -1) break;
-      visited.add(bestIdx);
+      visitStamp[bestIdx] = visitTok;
       hitIndices.push(bestIdx);
       const m = this.minions[bestIdx];
-      points.push(
-        new THREE.Vector3(
-          (currX + m.x) / 2 + (Math.random() - 0.5) * 1.1,
-          1.6 + Math.random() * 0.9,
-          (currZ + m.z) / 2 + (Math.random() - 0.5) * 1.1
-        ),
-        new THREE.Vector3(m.x, 0.9, m.z)
+      pushChainPt(
+        (currX + m.x) / 2 + (Math.random() - 0.5) * 1.1,
+        1.6 + Math.random() * 0.9,
+        (currZ + m.z) / 2 + (Math.random() - 0.5) * 1.1
       );
+      pushChainPt(m.x, 0.9, m.z);
       currX = m.x;
       currZ = m.z;
     }
 
     if (this.boss && this.boss.alive && Math.hypot(this.boss.x - currX, this.boss.z - currZ) < 18) {
-      points.push(new THREE.Vector3(this.boss.x, 2.6, this.boss.z));
-      this.damageBoss(opts.damage * 1.45, opts.element);
+      pushChainPt(this.boss.x, 2.6, this.boss.z);
+      const shieldIgnore = opts.branch === 'dao_zixiao_pillar_a' ? 0.5 : 0;
+      this.damageBoss(opts.damage * 1.45, opts.element, shieldIgnore, STRONG_GAUGE_UNITS, false, opts.modifiers, opts.triggers);
     }
 
-    if (points.length >= 2) {
-      this.beamPool.spawnPolyline(points, opts.colorHex, 0.58, 0.32, true);
+    this.chainPointsView.length = ptCount;
+    if (ptCount >= 2) {
+      this.beamPool.spawnPolyline(this.chainPointsView, opts.colorHex, 0.58, 0.32, true);
 
       // Side branch lightning forks off main chain nodes + crisp hit thunder rings
       const branchesWanted = opts.branchCount ?? 2;
@@ -4828,7 +6056,8 @@ export class Xianxia3DEngine {
       let hitOnIce = false;
       let sparksEmitted = 0;
 
-      for (const idx of hitIndices) {
+      for (let hi = 0; hi < hitIndices.length; hi++) {
+        const idx = hitIndices[hi];
         const m = this.minions[idx];
         this.elementalField.paintCircle('thunder', m.x, m.z, 2.2, 0.85);
         if (!hitOnIce && this.elementalField.isOnIce(m.x, m.z)) {
@@ -4846,21 +6075,19 @@ export class Xianxia3DEngine {
         // Forked branch lightning arcs to secondary nearby demons (zero-GC pooled!)
         if (branchesSpawned < branchesWanted) {
           this.minionGrid.queryRadius(m.x, m.z, 6.8, (j) => {
-            if (visited.has(j)) return;
+            if (visitStamp[j] === visitTok) return;
             const other = this.minions[j];
             if (other.alive && !other.dying && Math.hypot(other.x - m.x, other.z - m.z) <= 6.8) {
-              visited.add(j);
+              visitStamp[j] = visitTok;
               branchesSpawned++;
-              const branchPts = [
-                new THREE.Vector3(m.x, 1.0, m.z),
-                new THREE.Vector3(
-                  (m.x + other.x) * 0.5 + (Math.random() - 0.5) * 0.9,
-                  1.5,
-                  (m.z + other.z) * 0.5 + (Math.random() - 0.5) * 0.9
-                ),
-                new THREE.Vector3(other.x, 0.85, other.z),
-              ];
-              this.beamPool.spawnPolyline(branchPts, opts.colorHex, 0.36, 0.26, false);
+              this.chainBranchPts[0].set(m.x, 1.0, m.z);
+              this.chainBranchPts[1].set(
+                (m.x + other.x) * 0.5 + (Math.random() - 0.5) * 0.9,
+                1.5,
+                (m.z + other.z) * 0.5 + (Math.random() - 0.5) * 0.9
+              );
+              this.chainBranchPts[2].set(other.x, 0.85, other.z);
+              this.beamPool.spawnPolyline(this.chainBranchPts, opts.colorHex, 0.36, 0.26, false);
               this.damageMinion(j, Math.round(opts.damage * 0.72), opts.element, 2.2, 1.6, []);
               return true;
             }
@@ -4877,13 +6104,81 @@ export class Xianxia3DEngine {
           });
           sparksEmitted++;
         }
-        this.damageMinion(idx, opts.damage, opts.element, 2.8, 1.9, opts.triggers ?? []);
+        this.damageMinion(
+          idx,
+          opts.damage,
+          opts.element,
+          2.8,
+          1.9,
+          opts.triggers ?? [],
+          true,
+          0,
+          true,
+          'zero_icd',
+          0,
+          STRONG_GAUGE_UNITS,
+          opts.modifiers
+        );
       }
 
-      // Branch A 「九霄天雷柱」 -> Lv.5 Capstone 「太虚紫霄劫」(4 pillars + 50% Boss shield-reduction ignore!)
-      if (opts.branch === 'thunder_pillar') {
-        const isCapstone = (opts.level ?? 1) >= 5;
-        const maxPillars = isCapstone ? 4 : 3;
+      // Universal on_hit_split & vortex modifier for Chain Nova (capped to 1 burst per cast!)
+      if (hitIndices.length > 0) {
+        const anchor = this.minions[hitIndices[0]];
+        if (opts.triggers?.includes('on_hit_split')) {
+          this.emitAreaSplitShards(
+            anchor.x,
+            anchor.z,
+            opts.damage,
+            opts.secondaryElement ?? opts.element,
+            chainSource
+          );
+        }
+        if (opts.modifiers?.includes('vortex')) {
+          this.applyVortexMicroPull(anchor.x, anchor.z, 3.8, 1.8);
+        }
+      }
+
+      // 「太极分光镜」雷链折射：雷链掠过分光镜时分裂为冰/火/雷三道追踪灵束（每镜每次最多触发 1 轮防雪崩）
+      for (let tIdx = 0; tIdx < this.towers.length; tIdx++) {
+        const tw = this.towers[tIdx];
+        if (tw.kind !== 'prism_mirror') continue;
+        let nearMirror = false;
+        for (let pI = 0; pI < ptCount; pI++) {
+          if (Math.hypot(this.chainPointsView[pI].x - tw.x, this.chainPointsView[pI].z - tw.z) <= 4.2) {
+            nearMirror = true;
+            break;
+          }
+        }
+        if (!nearMirror) continue;
+        const prismElements: readonly { el: ElementType; hex: number; off: number }[] = [
+          { el: 'water', hex: 0x38bdf8, off: -0.34 },
+          { el: 'fire', hex: 0xff6b26, off: 0 },
+          { el: 'thunder', hex: 0xc084fc, off: 0.34 },
+        ];
+        const baseAng = Math.atan2(currZ - tw.z, currX - tw.x);
+        for (const pe of prismElements) {
+          const boltAng = baseAng + pe.off;
+          this.spawnProjectile({
+            x: tw.x,
+            z: tw.z,
+            vx: Math.cos(boltAng) * 30,
+            vz: Math.sin(boltAng) * 30,
+            damage: Math.max(18, Math.round(opts.damage * 0.52)),
+            element: pe.el,
+            pierce: 2,
+            scale: 1.0,
+            colorHex: pe.hex,
+            trajectory: 'homing',
+            isChild: true,
+          });
+        }
+        this.spawnShockwave(tw.x, tw.z, 3.0, 0x22d3ee);
+      }
+
+      // Branch A 「九霄天雷柱」 / 「太虚灭魔劫柱」 -> Lv.5 Capstone 「太虚紫霄劫」
+      if (opts.branch === 'thunder_pillar' || opts.branch === 'dao_zixiao_pillar_a') {
+        const isCapstone = (opts.level ?? 1) >= 5 || opts.branch === 'dao_zixiao_pillar_a';
+        const maxPillars = (opts.level ?? 1) >= 5 ? 4 : 3;
         const pillarTargets: { x: number; z: number }[] = [];
         if (this.boss && this.boss.alive) {
           pillarTargets.push({ x: this.boss.x, z: this.boss.z });
@@ -4911,11 +6206,16 @@ export class Xianxia3DEngine {
         }
       }
 
-      // SYNERGY #2: Lightning hitting Ice River (or Lv5 / Branch B thunder_grid) triggers wide connected BFS conduction!
-      if (hitOnIce || opts.branch === 'thunder_grid' || ((opts.level ?? 1) >= 5 && hitIndices.length > 0)) {
+      // SYNERGY #2: Lightning hitting Ice River (or Lv5 / Branch B thunder_grid / dao_zixiao_pillar_b) triggers wide connected BFS conduction!
+      if (
+        hitOnIce ||
+        opts.branch === 'thunder_grid' ||
+        opts.branch === 'dao_zixiao_pillar_b' ||
+        ((opts.level ?? 1) >= 5 && hitIndices.length > 0)
+      ) {
         const cx = hitOnIce ? iceConductX : hitIndices.length > 0 ? this.minions[hitIndices[0]].x : opts.originX;
         const cz = hitOnIce ? iceConductZ : hitIndices.length > 0 ? this.minions[hitIndices[0]].z : opts.originZ;
-        const searchR = opts.branch === 'thunder_grid' ? 8.8 : 5.2;
+        const searchR = opts.branch === 'thunder_grid' || opts.branch === 'dao_zixiao_pillar_b' ? 8.8 : 5.2;
         const fieldRx = this.elementalField.tryTriggerFieldReaction(cx, cz, 'thunder', searchR);
         if (fieldRx) {
           this.enqueueDeferredCausal(fieldRx, Math.round(opts.damage * 1.15), 'thunder');
@@ -4925,6 +6225,7 @@ export class Xianxia3DEngine {
       sfx.playThunder();
     }
     return hitIndices.length;
+    });
   }
 
   /** Trigger: on_crit_lightning -> strikes target from the heavens using zero-GC DynamicBeamPool! */
@@ -4955,23 +6256,31 @@ export class Xianxia3DEngine {
     }
   }
 
-  /** Trigger: on_expire_nova -> releases 12 radial piercing elemental blades! */
-  private fireExpireNova(x: number, z: number, damage: number, element: ElementType): void {
+  /** Trigger: on_expire_nova -> releases 12 radial piercing elemental blades (dual-element aware)! */
+  private fireExpireNova(
+    x: number,
+    z: number,
+    damage: number,
+    element: ElementType,
+    sourceKey?: DamageSourceKey,
+    count = 12
+  ): void {
     const meta = ELEMENT_META[element];
-    for (let i = 0; i < 12; i++) {
-      const ang = (i / 12) * Math.PI * 2;
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2;
       this.spawnProjectile({
         x,
         z,
         vx: Math.cos(ang) * 28,
         vz: Math.sin(ang) * 28,
-        damage: Math.round(damage * 0.9),
+        damage: Math.round(damage * 0.85),
         element,
         pierce: 3,
         scale: 1.05,
         colorHex: meta.colorHex,
-        trajectory: 'straight',
+        trajectory: 'homing',
         isChild: true,
+        sourceKey,
       });
     }
     this.spawnShockwave(x, z, 5.2, meta.colorHex);
@@ -5053,6 +6362,8 @@ export class Xianxia3DEngine {
         } else if (ev.ruleId === 'superconduct_shatter' || ev.ruleId === 'ice_shatter' || ev.ruleId === 'thunder_overload') {
           dantianRxMult = this.dantianCircuit.getIceThunderBonusMult();
         }
+        const metaAtkBase = this.appliedMetaBonuses.damageMult;
+        const inRunGlobalMult = Math.max(1, this.getEffectiveDamageMult() / Math.max(0.1, metaAtkBase));
         const rxDmg = Math.round(
           computeTrackReactionDamage({
             track,
@@ -5061,6 +6372,8 @@ export class Xianxia3DEngine {
             realmLevel: this.level,
             causalCombo: this.causalCombo,
             sectReactionMult: this.reactionDamageMult,
+            metaAtkBase,
+            inRunGlobalMult,
           }) * dantianRxMult
         );
         const splashDmg = Math.round(rxDmg * spec.aoeDamageRatio);
@@ -5112,7 +6425,8 @@ export class Xianxia3DEngine {
           const dx = other.x - ev.x;
           const dz = other.z - ev.z;
           if (dx * dx + dz * dz <= radSq) {
-            if (spec.applyStatus === 'fragile') other.fragileTimer = Math.max(other.fragileTimer, 5.2);
+            const fragileDur = this.dantianCircuit.getActiveId() === 'ice_thunder_cycle' ? 7.2 : 5.2;
+            if (spec.applyStatus === 'fragile') other.fragileTimer = Math.max(other.fragileTimer, fragileDur);
             else if (spec.applyStatus === 'conductive') other.conductiveTimer = Math.max(other.conductiveTimer, 4.5);
             const doInstakill = !other.isElite && instakillChance > 0 && Math.random() < instakillChance;
             const appliedDmg = doInstakill ? Math.max(splashDmg, other.hp + 999) : splashDmg;
@@ -5230,17 +6544,21 @@ export class Xianxia3DEngine {
                 : ev.element;
           const nextRx = this.elementalField.tryTriggerFieldReaction(ev.x, ev.z, hopEl, coalescedRadius * 0.9);
           if (nextRx) {
-            this.causalScheduler.enqueueChildHop(ev, {
-              phase: nextRx.reactionId === 'wood_water_bloom' ? 1 : 2,
-              ruleBit: reactionIdToRuleBit(nextRx.reactionId),
-              ruleId: nextRx.reactionId,
-              element: hopEl,
-              x: nextRx.cx,
-              z: nextRx.cz,
-              baseDamage: Math.round(rxDmg * this.dantianCircuit.getMultiHopDecayFactor()),
-              radius: nextRx.affectedRadius,
-              extraParam: nextRx.affectedCells,
-            });
+            this.causalScheduler.enqueueChildHop(
+              ev,
+              {
+                phase: nextRx.reactionId === 'wood_water_bloom' ? 1 : 2,
+                ruleBit: reactionIdToRuleBit(nextRx.reactionId),
+                ruleId: nextRx.reactionId,
+                element: hopEl,
+                x: nextRx.cx,
+                z: nextRx.cz,
+                baseDamage: rxDmg,
+                radius: nextRx.affectedRadius,
+                extraParam: nextRx.affectedCells,
+              },
+              this.dantianCircuit.getMultiHopDecayFactor()
+            );
           }
         }
 
@@ -5413,6 +6731,8 @@ export class Xianxia3DEngine {
       if (dx * dx + dz * dz > checkRadSq) continue;
       g.alive = false;
 
+      const bloomMetaAtk = this.appliedMetaBonuses.damageMult;
+      const bloomInRunMult = Math.max(1, this.getEffectiveDamageMult() / Math.max(0.1, bloomMetaAtk));
       if (triggerEl === 'thunder') {
         // 仙侠版超绽放：3 枚强追踪紫霄灵雷爆弹！
         const boltDmg = Math.round(
@@ -5423,6 +6743,8 @@ export class Xianxia3DEngine {
             realmLevel: this.level,
             causalCombo: this.causalCombo,
             sectReactionMult: this.reactionDamageMult,
+            metaAtkBase: bloomMetaAtk,
+            inRunGlobalMult: bloomInRunMult,
           })
         );
         for (let b = 0; b < SEED_BLOOM_CONFIG.hyperbloomBoltCount; b++) {
@@ -5456,6 +6778,8 @@ export class Xianxia3DEngine {
             realmLevel: this.level,
             causalCombo: this.causalCombo,
             sectReactionMult: this.reactionDamageMult,
+            metaAtkBase: bloomMetaAtk,
+            inRunGlobalMult: bloomInRunMult,
           })
         );
         const r = SEED_BLOOM_CONFIG.burgeonRadius;
@@ -5517,21 +6841,45 @@ export class Xianxia3DEngine {
     allowTowerAssist = true,
     icdGroup: IcdGroup = 'zero_icd',
     icdSlot = 0,
-    gaugeUnits = STRONG_GAUGE_UNITS
+    gaugeUnits = STRONG_GAUGE_UNITS,
+    modifiers?: SpellModifier[]
   ): void {
     const m = this.minions[idx];
     if (!m.alive || m.dying) return;
 
-    // Fragile status (+35% or +70% with Fusion) + Dual-Resonance & 本命法宝 Crit Chance / Crit Damage!
+    const hasShatter = Boolean(modifiers?.includes('shatter'));
+    // Fragile status (+35% or +70% with Fusion) + Shatter (+30% vs frozen/fragile) + Dual-Resonance & Crit!
     const fragileMult = this.activeFusions.has('fusion_ice_thunder') ? 1.7 : 1.35;
     let dmg = m.fragileTimer > 0 ? Math.round(baseDamage * fragileMult) : baseDamage;
-    const totalCritChance = this.dualResonanceBonuses.critBonus + this.appliedMetaBonuses.critChanceBonus;
+    if (hasShatter && (m.freezeTimer > 0 || m.fragileTimer > 0)) {
+      dmg = Math.round(dmg * 1.3);
+    }
+    const totalCritChance =
+      this.dualResonanceBonuses.critBonus +
+      this.appliedMetaBonuses.critChanceBonus +
+      (hasShatter ? 0.18 : 0);
+    let didCrit = false;
     if (totalCritChance > 0 && Math.random() < totalCritChance) {
+      didCrit = true;
       const critMult =
         1.5 +
         this.appliedMetaBonuses.critDamageBonus +
         (m.freezeTimer > 0 ? this.dualResonanceBonuses.frozenCritDmgBonus : 0);
       dmg = Math.round(dmg * critMult);
+      // Rune 「因果暴百」: Crits deal % max HP true damage (strictly capped by player attack chassis on elites!)
+      if (this.appliedMetaBonuses.critPercentHp > 0) {
+        const atkCap = Math.round(6 * 45 * this.appliedMetaBonuses.damageMult);
+        const pctTrue = Math.min(atkCap, Math.round(m.maxHp * this.appliedMetaBonuses.critPercentHp));
+        dmg += Math.max(1, pctTrue);
+      }
+      if (hasShatter) {
+        this.slashArcs.spawnCrossSlash(m.x, m.y + 0.9, m.z, 2.5, 0xfde047);
+      }
+    }
+    // Real-crit lightning trigger (independent of ground field reactions, 0.24s global ICD!)
+    if (didCrit && triggers.includes('on_crit_lightning') && this.elapsed - this.lastCritLightningAt >= 0.24) {
+      this.lastCritLightningAt = this.elapsed;
+      this.strikeSkyLightning(m.x, m.z, Math.round(dmg * 0.72));
     }
     let reactionTriggered = false;
     let popPrefix = '';
@@ -5589,6 +6937,8 @@ export class Xianxia3DEngine {
         const spec = REACTION_BY_ID.get(fieldRx.reactionId);
         if (spec) {
           reactionTriggered = true;
+          const mMetaAtk = this.appliedMetaBonuses.damageMult;
+          const mInRunMult = Math.max(1, this.getEffectiveDamageMult() / Math.max(0.1, mMetaAtk));
           dmg = computeTrackReactionDamage({
             track: spec.track ?? 'amplifying',
             rawHitDamage: dmg,
@@ -5596,12 +6946,25 @@ export class Xianxia3DEngine {
             realmLevel: this.level,
             causalCombo: this.causalCombo,
             sectReactionMult: this.reactionDamageMult,
+            metaAtkBase: mMetaAtk,
+            inRunGlobalMult: mInRunMult,
           });
+          // Rune 「因果回流」: Triggering an elemental reaction refunds spell cooldowns (0.4s global ICD!)
+          if (this.appliedMetaBonuses.runeReactionCdrSec > 0 && this.elapsed - this.lastRuneReactionCdrAt >= 0.4) {
+            this.lastRuneReactionCdrAt = this.elapsed;
+            const refund = this.appliedMetaBonuses.runeReactionCdrSec;
+            for (const sl of this.spellSlots) {
+              if (sl.unlocked && sl.cooldownLeft > 0.25) {
+                sl.cooldownLeft = Math.max(0.25, sl.cooldownLeft - refund);
+              }
+            }
+          }
           popPrefix = `${spec.icon}${spec.name}! `;
           popColor = spec.cssColor;
           knockX = Math.max(knockX, spec.knockback);
           launchY = Math.max(launchY, spec.launchY);
-          if (spec.applyStatus === 'fragile') m.fragileTimer = Math.max(m.fragileTimer, 5.2);
+          const fragileDurDirect = this.dantianCircuit.getActiveId() === 'ice_thunder_cycle' ? 7.2 : 5.2;
+          if (spec.applyStatus === 'fragile') m.fragileTimer = Math.max(m.fragileTimer, fragileDurDirect);
           else if (spec.applyStatus === 'conductive') m.conductiveTimer = Math.max(m.conductiveTimer, 4.5);
 
           this.enqueueDeferredCausal(fieldRx, baseDamage, element);
@@ -5629,6 +6992,43 @@ export class Xianxia3DEngine {
     else if (element === 'wood') m.poisonTimer = Math.max(m.poisonTimer, 3.2);
     else if (element === 'earth') m.squash = 0.22;
 
+    // 3-Tier Elemental Counter & Resistance Matrix (§4.2): decoupled from campaign stage in dungeon/trial modes!
+    const effectiveStageIdx =
+      this.runMode === 'tower'
+        ? Math.min(29, Math.max(0, Math.floor((Math.max(1, this.towerFloor) - 1) / 3.3)))
+        : this.runMode === 'weekly_trial'
+          ? 12
+          : this.runMode === 'boss_trial'
+            ? 14
+            : getStageSpec(this.currentStageId).index;
+    const elemRes = getTieredElementMultiplier(
+      element,
+      m.element,
+      m.isElite ? 'elite' : 'minion',
+      effectiveStageIdx,
+      reactionTriggered,
+      m.fragileTimer > 0,
+      this.appliedMetaBonuses.runeCounterAmp
+    );
+    if (elemRes.mult !== 1.0) {
+      dmg = Math.max(1, Math.round(dmg * elemRes.mult));
+    }
+
+    // Ch.11+ Elite Elemental Membrane (§4.2): counter or reaction shreds at 2.2x (+ Rune 破罡真意)!
+    if (m.isElite && m.eliteShield > 0) {
+      const isCounterOrRx = reactionTriggered || elemRes.relation === 'primary_counter' || elemRes.relation === 'secondary_counter';
+      const shredMult = (isCounterOrRx ? 2.2 : 1.0) * (1 + this.appliedMetaBonuses.runeBossShieldShred);
+      const shieldAbsorb = Math.round(dmg * shredMult);
+      m.eliteShield = Math.max(0, m.eliteShield - shieldAbsorb);
+      if (m.eliteShield <= 0) {
+        m.fragileTimer = Math.max(m.fragileTimer, 4.5);
+        this.spawnShockwave(m.x, m.z, 3.6, 0x7ef9ff);
+        this.addPop(m.x, m.y + 2.2, m.z, '💥 击破精英护膜！', '#7ef9ff', 1.18, 'boss_counter');
+      } else {
+        dmg = Math.max(1, Math.round(dmg * (isCounterOrRx ? 0.45 : 0.2)));
+      }
+    }
+
     // Shan Hai Jing Tactical Minion 「旋龟岩甲」: intact rock shell resists -45% raw dmg; reaction shatters shell -> +25% dmg!
     if (m.behaviorTag === 'rock_shell') {
       if (!m.shellBroken) {
@@ -5647,6 +7047,13 @@ export class Xianxia3DEngine {
     }
 
     m.hp -= dmg;
+    if (reactionTriggered) {
+      const reactShare = Math.round(dmg * 0.48);
+      this.recordRunDamage(reactShare, element, true);
+      this.recordRunDamage(Math.max(1, dmg - reactShare), element, false);
+    } else {
+      this.recordRunDamage(dmg, element, false);
+    }
     m.hitFlash = 0.06;
     m.vx = Math.min(16, m.vx + knockX);
     m.vy = Math.max(m.vy, launchY);
@@ -5728,11 +7135,15 @@ export class Xianxia3DEngine {
           0.2
         );
       }
-      if (Math.random() < 0.36) this.spawnXpGem(m.x, m.z, m.xpValue);
+      const waveXpDropP = computeWaveXpDropChance(this.waveXpDropped, getWaveXpBudget(this.wave));
+      if (Math.random() < waveXpDropP) {
+        this.waveXpDropped += m.xpValue;
+        this.spawnXpGem(m.x, m.z, m.xpValue);
+      }
       sfx.playSliceHit(reactionTriggered);
       this.bus.emit('enemy:killed', { x: m.x, z: m.z, element, totalKills: this.kills });
 
-      // Trigger: on_kill_explode (Domino Corpse Explosion up to maxCorpseDepth!)
+      // Trigger: on_kill_explode (Domino Corpse Explosion up to maxCorpseDepth, preserving DPS source!)
       if (triggers.includes('on_kill_explode') && corpseDepth < this.maxCorpseDepth && this.corpseBombs.length < 30) {
         this.corpseBombs.push({
           x: m.x,
@@ -5741,6 +7152,7 @@ export class Xianxia3DEngine {
           damage: Math.round(baseDamage * 0.95),
           element,
           depth: corpseDepth + 1,
+          sourceKey: this.activeDamageSourceOverride ?? undefined,
         });
       }
 
@@ -5777,13 +7189,56 @@ export class Xianxia3DEngine {
     element: ElementType,
     shieldIgnoreRatio = 0,
     gaugeUnits = STRONG_GAUGE_UNITS,
-    isReaction = false
+    isReaction = false,
+    modifiers?: SpellModifier[],
+    triggers?: SpellTrigger[]
   ): void {
     const b = this.boss;
     if (!b || !b.alive) return;
 
-    const isCounter = doesCounter(element, b.spec.element);
+    const hasShatter = Boolean(modifiers?.includes('shatter'));
+    // Full 7x7 Counter + Anti-Deadlock Mechanism Checks (§4.1):
+    // - Thunder always counters Void (Zhu Yin), Day Zhu Yin also weak to Water, Night weak to Thunder
+    // - Earth/Wood counter Thunder (Nine-Tailed Fox), plus Superconduct & Perfect Dash break mirage!
+    // - Thunder+Fire Overload counts as counter armor-break on Iron Golem & Tao Tie!
+    const isMirageMechanismCounter =
+      b.spec.trait === 'nine_tail_mirage' &&
+      (this.perfectDashBuffLeft > 0 || (isReaction && (element === 'thunder' || element === 'water')));
+    const isHeavyOverloadCounter =
+      (b.spec.trait === 'iron_armor' || b.spec.trait === 'devour_vortex') &&
+      isReaction &&
+      (element === 'thunder' || element === 'fire');
+    const isCounter =
+      doesCounter(element, b.spec.element) ||
+      element === b.weakness ||
+      isMirageMechanismCounter ||
+      isHeavyOverloadCounter;
     let finalDmg = baseDamage;
+
+    // GF-19-06: Water/Frost hits chill the Boss for 4s so 「玄冰蚀骨」(frostPercentHp) ticks reliably!
+    if (element === 'water') {
+      b.frostChillTimer = Math.max(b.frostChillTimer, 4.0);
+    }
+
+    // GF-19-07: Wire full 7x7 tiered Boss counter/resistance matrix (primary +45%, secondary +28%, Ch.6+ resisted 0.72x bypassed by reactions/stun)
+    const bossTierStage = getStageSpec(this.currentStageId);
+    const bossTierChapter =
+      this.runMode === 'tower'
+        ? Math.min(30, Math.max(1, Math.ceil(this.towerFloor / 3.3)))
+        : this.runMode === 'weekly_trial'
+          ? 8
+          : this.runMode === 'boss_trial'
+            ? 3
+            : bossTierStage.chapter;
+    const bossElemTier = getTieredElementMultiplier(
+      element,
+      b.spec.element,
+      'boss',
+      bossTierChapter,
+      isReaction,
+      b.stunTimer > 0,
+      this.appliedMetaBonuses.runeCounterAmp
+    );
 
     // Tactical Trait: Fire applies Anti-Heal to Wood Boss!
     if (element === 'fire' && b.spec.trait === 'regen_roots') {
@@ -5804,10 +7259,15 @@ export class Xianxia3DEngine {
     }
 
     if (b.shield > 0) {
-      // Dual-Weight Boss Shield (DOC-05 §6.4): 70% Gauge/Reaction mechanism shred + 30% raw dmg (+ Beast Aura!)
+      // Dual-Weight Boss Shield (DOC-05 §6.4): 70% Gauge/Reaction mechanism shred + 30% raw dmg (+ Shatter 1.35x!)
       const sbMult =
         this.shieldBreakMult *
-        (1 + this.dualResonanceBonuses.armorPenBonus + this.appliedMetaBonuses.beastShieldBreakBonus);
+        (hasShatter ? 1.35 : 1.0) *
+        (isHeavyOverloadCounter ? 2.0 : 1.0) *
+        (1 +
+          this.dualResonanceBonuses.armorPenBonus +
+          this.appliedMetaBonuses.beastShieldBreakBonus +
+          this.appliedMetaBonuses.runeBossShieldShred);
       let shieldDmg = computeBossShieldDamage(
         baseDamage,
         gaugeUnits,
@@ -5903,8 +7363,8 @@ export class Xianxia3DEngine {
           );
         }
       }
-    } else if (b.stunTimer > 0 || isCounter) {
-      finalDmg = Math.round(finalDmg * (b.stunTimer > 0 ? 1.85 : 1.45));
+    } else if (b.stunTimer > 0) {
+      finalDmg = Math.round(finalDmg * 1.85);
       this.glowBursts.emitDirectionalSparks(b.x - 1.0, 2.8, b.z, 1, (Math.random() - 0.5) * 0.9, 0xffd166, 7);
       if (Math.random() < 0.35) {
         this.slashArcs.spawnSlash(b.x - 0.6, 2.8, b.z, Math.random() * Math.PI * 2, 3.8, 0xffd166, 0.2);
@@ -5912,20 +7372,57 @@ export class Xianxia3DEngine {
       if (Math.random() < 0.45) {
         this.addPop(b.x + (Math.random() - 0.5) * 2, 5.4, b.z, `${finalDmg}!`, '#ffd166', 1.15);
       }
+    } else if (isCounter || bossElemTier.mult !== 1.0) {
+      // Unify primary/secondary counter (+45%/+28% + runeCounterAmp), dynamic weakness, and Ch.6+ Boss resistance (0.72x, bypassed by reactions)
+      const effectiveTierMult =
+        isCounter && bossElemTier.mult < 1.3
+          ? 1.45 + this.appliedMetaBonuses.runeCounterAmp
+          : bossElemTier.mult;
+      finalDmg = Math.round(finalDmg * effectiveTierMult);
+      if (effectiveTierMult > 1.05) {
+        this.glowBursts.emitDirectionalSparks(b.x - 1.0, 2.8, b.z, 1, (Math.random() - 0.5) * 0.9, 0xffd166, 7);
+        if (Math.random() < 0.35) {
+          this.slashArcs.spawnSlash(b.x - 0.6, 2.8, b.z, Math.random() * Math.PI * 2, 3.8, 0xffd166, 0.2);
+        }
+        if (Math.random() < 0.45) {
+          this.addPop(b.x + (Math.random() - 0.5) * 2, 5.4, b.z, `${finalDmg}!`, '#ffd166', 1.15);
+        }
+      }
     }
 
-    // Apply 本命法宝「太极玉佩」 + Dual-Elemental Resonance Crit Chance / Crit Damage against Bosses!
-    const bossCritChance = this.dualResonanceBonuses.critBonus + this.appliedMetaBonuses.critChanceBonus;
+    // Apply 本命法宝「太极玉佩」 + Shatter + Dual-Elemental Resonance Crit Chance / Crit Damage against Bosses!
+    const bossCritChance =
+      this.dualResonanceBonuses.critBonus +
+      this.appliedMetaBonuses.critChanceBonus +
+      (hasShatter ? 0.18 : 0);
     let isBossCrit = false;
     if (bossCritChance > 0 && Math.random() < bossCritChance) {
       isBossCrit = true;
       const critMult = 1.5 + this.appliedMetaBonuses.critDamageBonus;
       finalDmg = Math.round(finalDmg * critMult);
+      // Rune 「因果暴百」: % max HP true damage strictly capped at 6x attack chassis so Lv.1 can never cheese F100!
+      if (this.appliedMetaBonuses.critPercentHp > 0) {
+        const bossAtkCap = Math.round(6 * 45 * this.appliedMetaBonuses.damageMult);
+        const pctTrue = Math.min(bossAtkCap, Math.round(b.maxHp * this.appliedMetaBonuses.critPercentHp));
+        finalDmg += Math.max(1, pctTrue);
+      }
+      if (hasShatter) {
+        this.slashArcs.spawnCrossSlash(b.x, 2.2, b.z, 3.6, 0xfde047);
+      }
+    }
+    if (
+      triggers?.includes('on_crit_lightning') &&
+      (isBossCrit || Math.random() < 0.22) &&
+      this.elapsed - this.lastCritLightningAt >= 0.3
+    ) {
+      this.lastCritLightningAt = this.elapsed;
+      this.strikeSkyLightning(b.x, b.z, Math.round(baseDamage * 0.65), hasShatter ? 0.25 : 0);
     }
 
     // Per-hit burst cap (<=4% maxHp in regular fights; uncapped raw DPS tracking in 妖王试炼!)
     if (this.runMode === 'boss_trial') {
       this.bossTrialDamage += finalDmg;
+      this.recordRunDamage(finalDmg, element, isReaction);
       b.hitFlash = 0.06;
       b.hp = Math.max(b.maxHp * 0.5, b.hp - finalDmg);
       feelTelemetry.recordBossDamageSource(isCounter || isReaction, finalDmg);
@@ -5936,15 +7433,27 @@ export class Xianxia3DEngine {
       return;
     }
 
-    finalDmg = Math.min(finalDmg, Math.round(b.maxHp * 0.04));
-    if (b.recentHpDmg > b.maxHp * 0.085) {
-      finalDmg = Math.max(6, Math.round(finalDmg * 0.14));
+    // Adaptive Boss Tenacity Cap (§6.2): tight 14-22s fight on-curve, smooth 7-12s revenge, uncapped stomp at R >= 2.2!
+    const stageForCap = getStageSpec(this.currentStageId);
+    const recPowerForCap =
+      this.runMode === 'tower'
+        ? computeChapterRecPower(getTowerFloorSpec(Math.max(1, this.towerFloor)).enemyHpMult)
+        : this.runMode === 'weekly_trial'
+          ? computeChapterRecPower((this.weeklySpec?.combinedEnemyHpMult ?? 1.25) * 1.45)
+          : stageForCap.recCombatPower;
+    const bossCap = computeAdaptiveBossCap(this.appliedMetaBonuses.combatPower, recPowerForCap);
+    if (bossCap.singleHitCapRatio < 1.0) {
+      finalDmg = Math.min(finalDmg, Math.max(12, Math.round(b.maxHp * bossCap.singleHitCapRatio)));
+    }
+    if (bossCap.dpsWindowCapRatio < 1.0 && b.recentHpDmg > b.maxHp * bossCap.dpsWindowCapRatio) {
+      finalDmg = Math.max(6, Math.round(finalDmg * bossCap.overflowScale));
     }
     if (isBossCrit && Math.random() < 0.4) {
       this.addPop(b.x + (Math.random() - 0.5) * 2.2, 5.7, b.z, `⚡会心 ${finalDmg}!`, '#fde047', 1.18);
     }
     b.recentHpDmg += finalDmg;
     b.hp -= finalDmg;
+    this.recordRunDamage(finalDmg, element, isReaction);
     b.hitFlash = 0.07;
     feelTelemetry.recordBossDamageSource(isCounter || isReaction, finalDmg);
     this.lastBossCtx = {
@@ -6002,6 +7511,7 @@ export class Xianxia3DEngine {
     if (b.hp <= 0) {
       b.alive = false;
       this.scene.remove(b.visual.root);
+      disposeVfxObject(b.visual.root);
       if (b.fresnelShieldMat) b.fresnelShieldMat.dispose();
       this.kills += 25;
       this.bossKillsThisRun += 1;
@@ -6037,6 +7547,7 @@ export class Xianxia3DEngine {
         this.spawnXpGem(b.x + (Math.random() - 0.5) * 6, b.z + (Math.random() - 0.5) * 6, 5);
       }
       this.addPop(b.x, 6.0, b.z, `🏆 斩杀 ${b.spec.name}！灵气大爆！`, '#ffe066', 1.45, 'boss_counter');
+      this.tryDropDaoScrollClue(b.weakness, `斩杀${b.spec.name}`);
       if (!this.towerSealed) {
         this.towerCharges += 1;
       }
@@ -6057,6 +7568,26 @@ export class Xianxia3DEngine {
         this.checkTowerFloorCompletion();
       } else if (this.runMode === 'weekly_trial') {
         this.completeDungeonVictory();
+      } else if (
+        !this.endlessMode &&
+        defeatedWave >= stage.totalWaves &&
+        stage.dualBossWave5 &&
+        this.wave5VanguardBossSpawned &&
+        b.spec.id !== stage.finalBossId
+      ) {
+        // Dual-Boss Wave 5 (Ch.10 & Ch.30): vanguard fell -> summon true Final Boss immediately!
+        const finalSpec = BOSS_CATALOG[stage.finalBossId];
+        this.addPop(
+          this.heroX,
+          4.2,
+          this.heroZ,
+          `👑 双王压境！终关大妖【${finalSpec?.name ?? '秘境霸主'}】降临！`,
+          '#facc15',
+          1.4,
+          'boss_counter'
+        );
+        this.events.onToast(`👑 双王压境！已斩先锋大妖，终关霸主【${finalSpec?.name ?? '大妖'}】现身！`);
+        this.spawnBoss(stage.finalBossId);
       } else if (!this.endlessMode && defeatedWave >= stage.totalWaves) {
         const gateRatio = this.gateHp / Math.max(1, this.gateMaxHp);
         const stars = gateRatio >= 0.8 ? 3 : gateRatio >= 0.45 ? 2 : 1;
@@ -6072,10 +7603,19 @@ export class Xianxia3DEngine {
           stage.firstClearStones,
           stoneMult
         );
+        // GF-19-04: Deduct consolation stones already paid on pre-revive defeat so Defeat->Double->Revive->Win can never double-farm!
+        const netEarnedStones = Math.max(0, vRes.earnedStones - this.defeatStonesAlreadyPaid);
+        const overpaidDelta = vRes.earnedStones - netEarnedStones;
+        if (overpaidDelta > 0) {
+          sectMeta.spendStones(Math.min(sectMeta.getProfile().spiritStones, overpaidDelta));
+        }
         const blueprintsEarned = vRes.isFirstClear
           ? stage.firstClearBlueprints ?? 3
           : Math.max(2, Math.floor(2 + stage.index * 0.6));
         artifactStore.grantBlueprints(blueprintsEarned);
+        if (this.customSpell && this.runDamageBySource.custom > 0) {
+          spellCodex.recordBattleStats(this.customSpell.id, this.runDamageBySource.custom, this.kills);
+        }
         compendium.flush();
         platform.setKeepScreenOn(false);
         // Single-source stage_end BI emission inside feelTelemetry.finishRun (prevents duplicate stage_end!)
@@ -6100,7 +7640,7 @@ export class Xianxia3DEngine {
           realmName: this.getRealmName(),
           bossKills: this.bossKillsThisRun,
           maxCausalCombo: this.maxCausalComboThisRun,
-          earnedStones: vRes.earnedStones,
+          earnedStones: netEarnedStones,
           firstClearBonus: vRes.firstClearBonus,
           nextStageId: STAGE_CATALOG[stage.index + 1]?.id ?? null,
           nextStageTeaser: getNextStageTeaser(stage.id),
@@ -6111,6 +7651,8 @@ export class Xianxia3DEngine {
         this.events.onToast(`🏆 成功斩杀 ${b.spec.name}！迎来第 ${this.wave + 1} 波狂暴妖潮！`);
         this.wave += 1;
         this.waveTimer = 0;
+        // GF-19-13: Reset wave XP budget counter on Mid-Boss / Endless wave advance so Wave 4 doesn't starve!
+        this.waveXpDropped = 0;
         this.waveEliteSpawned = 0;
         this.waveQiNodeSpawned = 0;
         analytics.track('wave_reach', {
@@ -6258,7 +7800,12 @@ export class Xianxia3DEngine {
       this.events.onVictory?.({
         stageId: 'dungeon_boss_trial',
         stageName: `👹 妖王试炼 · ${res.rankTier}`,
-        stars: res.rankTier === '天尊榜' || res.rankTier === '天阶' ? 3 : res.rankTier === '地阶' ? 2 : 1,
+        stars:
+          res.rankTier === '凡阶' || res.rankTier === '玄阶'
+            ? 1
+            : res.rankTier === '地阶'
+              ? 2
+              : 3,
         kills: this.kills,
         wave: this.wave,
         realmName: this.getRealmName(),
@@ -6276,7 +7823,13 @@ export class Xianxia3DEngine {
       });
     } else if (this.runMode === 'weekly_trial') {
       const elapsedSec = Math.max(1, this.elapsed - this.runStartElapsed);
+      // GF-19-04: Avoid double-paying stones if defeat consolation was already granted prior to revive!
       const res = dungeonStore.recordWeeklyTrialCompletion(elapsedSec, this.maxCausalComboThisRun, true);
+      const netWeeklyStones = Math.max(0, res.stonesGained - this.defeatStonesAlreadyPaid);
+      const weeklyOverpaid = res.stonesGained - netWeeklyStones;
+      if (weeklyOverpaid > 0) {
+        sectMeta.spendStones(Math.min(sectMeta.getProfile().spiritStones, weeklyOverpaid));
+      }
       feelTelemetry.finishRun('win', {
         wave: this.wave,
         avgFps: this.perfStats.fps,
@@ -6295,7 +7848,7 @@ export class Xianxia3DEngine {
         realmName: this.getRealmName(),
         bossKills: this.bossKillsThisRun,
         maxCausalCombo: this.maxCausalComboThisRun,
-        earnedStones: res.stonesGained,
+        earnedStones: netWeeklyStones,
         firstClearBonus: 0,
         nextStageId: null,
         nextStageTeaser: null,
@@ -6358,7 +7911,7 @@ export class Xianxia3DEngine {
         this.events.onToast('⛩️ 筑基突破红利：额外获赠 +1 灵塔部署！');
       } else if (this.level === 6) {
         this.freeForgesLeft += 1;
-        this.events.onToast('☯️ 金丹突破红利：额外获赠 +1 次免费 AI 悟道！');
+        this.events.onToast('☯️ 金丹突破红利：额外获赠 +1 次免费万法参悟！');
       } else if (this.level === 8) {
         this.realmCdMult *= 0.9;
         for (const slot of this.spellSlots) {
@@ -6380,6 +7933,11 @@ export class Xianxia3DEngine {
   }
 
   private openLevelUpWithJackpot(realmLabel: string, isChest: boolean): void {
+    // Queue cleanly if another modal (e.g., Wave 2 Stage Fork or Branch Evolution) is already open
+    if (this.paused && !this.ended) {
+      this.pendingModalQueue.push(() => this.openLevelUpWithJackpot(realmLabel, isChest));
+      return;
+    }
     this.paused = true;
     const buildState = this.getUpgradeBuildState();
     const jackpot = rollUpgradeJackpot(this.level, this.wave, isChest);
@@ -6409,10 +7967,52 @@ export class Xianxia3DEngine {
   // ==================== HELPERS ====================
 
   private findNearestEnemy(x: number, z: number, maxRange: number): { x: number; z: number } | null {
-    if (this.boss && this.boss.alive && Math.hypot(this.boss.x - x, this.boss.z - z) < maxRange) {
-      return { x: this.boss.x, z: this.boss.z };
+    // Route A: When Hero queries primary aim target, prioritize player's active Focus Reticle lock!
+    if (this.focusTimer > 0 && Math.abs(x - this.heroX) < 3.5 && Math.abs(z - this.heroZ) < 3.5) {
+      if (this.focusMode === 'boss' && this.boss && this.boss.alive) {
+        if (Math.hypot(this.boss.x - x, this.boss.z - z) < maxRange * 1.35) {
+          this.nearestEnemyScratch.x = this.boss.x;
+          this.nearestEnemyScratch.z = this.boss.z;
+          return this.nearestEnemyScratch;
+        }
+      } else if (this.focusMode === 'minion' && this.focusMinionIdx >= 0) {
+        const fm = this.minions[this.focusMinionIdx];
+        if (fm && fm.alive && !fm.dying && Math.hypot(fm.x - x, fm.z - z) < maxRange * 1.25) {
+          this.nearestEnemyScratch.x = fm.x;
+          this.nearestEnemyScratch.z = fm.z;
+          return this.nearestEnemyScratch;
+        }
+      } else if (this.focusMode === 'point') {
+        // Snap to nearest enemy near the tapped ground focus point (or aim straight at point!)
+        let bestX = this.focusX;
+        let bestZ = this.focusZ;
+        let bestD = 5.2;
+        this.minionGrid.queryRadius(this.focusX, this.focusZ, 5.2, (i) => {
+          const m = this.minions[i];
+          if (!m.alive || m.dying) return;
+          const d = Math.hypot(m.x - this.focusX, m.z - this.focusZ);
+          if (d < bestD) {
+            bestD = d;
+            bestX = m.x;
+            bestZ = m.z;
+          }
+        });
+        if (Math.hypot(bestX - x, bestZ - z) < maxRange * 1.35) {
+          this.nearestEnemyScratch.x = bestX;
+          this.nearestEnemyScratch.z = bestZ;
+          return this.nearestEnemyScratch;
+        }
+      }
     }
-    let best: { x: number; z: number } | null = null;
+
+    if (this.boss && this.boss.alive && Math.hypot(this.boss.x - x, this.boss.z - z) < maxRange) {
+      this.nearestEnemyScratch.x = this.boss.x;
+      this.nearestEnemyScratch.z = this.boss.z;
+      return this.nearestEnemyScratch;
+    }
+    let found = false;
+    let bestX = 0;
+    let bestZ = 0;
     let bestD = maxRange;
     this.minionGrid.queryRadius(x, z, maxRange, (i) => {
       const m = this.minions[i];
@@ -6420,10 +8020,15 @@ export class Xianxia3DEngine {
       const d = Math.hypot(m.x - x, m.z - z);
       if (d < bestD) {
         bestD = d;
-        best = { x: m.x, z: m.z };
+        bestX = m.x;
+        bestZ = m.z;
+        found = true;
       }
     });
-    return best;
+    if (!found) return null;
+    this.nearestEnemyScratch.x = bestX;
+    this.nearestEnemyScratch.z = bestZ;
+    return this.nearestEnemyScratch;
   }
 
   private rebuildMinionGrid(): void {
@@ -6611,23 +8216,36 @@ export class Xianxia3DEngine {
   // ==================== MAIN SIMULATION LOOP ====================
 
   private loop = (ts: number): void => {
+    if (this.renderingSuspended) return;
     const rawDt = Math.min(0.05, Math.max(0.001, (ts - this.lastTs) / 1000));
     this.lastTs = ts;
     const frameStart = performance.now();
 
-    // Fire queued irreversible Lv.3 Branch Evolution modals cleanly one after another!
-    if (!this.paused && !this.ended && this.pendingBranchQueue.length > 0) {
+    // Fire queued irreversible Lv.3 Branch Evolution / level-up modals cleanly one after another!
+    if (!this.onTitleScreen && !this.paused && !this.ended && this.pendingBranchQueue.length > 0) {
       const slotKey = this.pendingBranchQueue.shift()!;
       const slot = this.spellSlots.find((s) => s.slotKey === slotKey);
       if (slot && !slot.branch) {
-        this.paused = true;
-        this.events.onBranchEvolution?.(slotKey, SKILL_BRANCHES[slotKey]);
+        const branches =
+          slotKey === 'custom'
+            ? (slot.spec.customBranches ?? getDaoRecipeBranches(slot.spec.recipeId))
+            : SKILL_BRANCHES[slotKey];
+        if (branches && branches.length >= 2) {
+          this.paused = true;
+          this.events.onBranchEvolution?.(slotKey, branches, slotKey === 'custom' ? slot.spec.name : undefined);
+        }
       }
+    } else if (!this.onTitleScreen && !this.paused && !this.ended && this.pendingModalQueue.length > 0) {
+      const nextModal = this.pendingModalQueue.shift()!;
+      nextModal();
     }
 
     if (this.onTitleScreen) {
       this.elapsed += rawDt;
       this.diorama.baguaDisc.rotation.z += rawDt * 0.45;
+      if (this.diorama.portraitGroundBagua) {
+        this.diorama.portraitGroundBagua.rotation.z += rawDt * 0.45;
+      }
       this.diorama.floatingCrystals.forEach((c, idx) => {
         c.rotation.y += rawDt * 1.1;
         c.position.y = 1.8 + Math.sin(this.elapsed * 2.2 + idx) * 0.22;
@@ -6642,6 +8260,9 @@ export class Xianxia3DEngine {
         sw.rotation.y = -ang + Math.PI / 2;
       }
     } else if (!this.paused && !this.ended) {
+      if (this.diorama.portraitGroundBagua && this.isPortraitCamera) {
+        this.diorama.portraitGroundBagua.rotation.z += rawDt * 0.45;
+      }
       if (this.hitStopTimer > 0) {
         this.hitStopTimer -= rawDt;
       } else {
@@ -6655,15 +8276,65 @@ export class Xianxia3DEngine {
       this.frameMsRingFilled >= 10 && !this.onTitleScreen && !this.paused ? this.perfStats.p99FrameMs : 0;
     const budget = this.vfxBudget.sample(sampledP99, rawDt, this.qualityPreset);
 
-    this.syncInstancedVisuals();
+    // Live Dynamic Atmosphere Director (smooth torch flicker, volumetric god-rays, Boss storm & Ultimate radiance!)
+    const bossAlive = Boolean(this.boss && this.boss.alive);
+    const bossP2 = Boolean(this.boss && this.boss.alive && this.boss.phase === 2);
+    const ultOn = this.ultimateActiveLeft > 0;
+    const hpRatio = this.gateHp / Math.max(1, this.gateMaxHp);
+    const lowHpRatio = !this.onTitleScreen && hpRatio < 0.32 ? Math.min(1, (0.32 - hpRatio) / 0.28) : 0;
+    this.diorama.updateAtmosphere({
+      elapsed: this.elapsed,
+      dt: rawDt,
+      bossActive: !this.onTitleScreen && bossAlive,
+      bossPhase2: !this.onTitleScreen && bossP2,
+      ultimateActive: !this.onTitleScreen && ultOn,
+      gateFlash: this.gateFlash,
+      lowHpRatio,
+    });
+
+    if (this.gradePass) {
+      const targetVig = this.onTitleScreen ? 0.07 : bossP2 ? 0.16 : bossAlive ? 0.12 : 0.08;
+      const curVig = this.gradePass.uniforms.uVignetteStrength.value as number;
+      this.gradePass.uniforms.uVignetteStrength.value = curVig + (targetVig - curVig) * Math.min(1, rawDt * 3);
+      const auraColor = this.gradePass.uniforms.uTintAura.value as THREE.Color;
+      if (ultOn) {
+        auraColor.setHex(0xfde047);
+        this.gradePass.uniforms.uTintAuraStrength.value = 0.22 + Math.sin(this.elapsed * 6.0) * 0.05;
+      } else if (lowHpRatio > 0.05) {
+        auraColor.setHex(0xdc2626);
+        this.gradePass.uniforms.uTintAuraStrength.value = lowHpRatio * (0.18 + Math.sin(this.elapsed * 7.0) * 0.08);
+      } else if (bossP2) {
+        auraColor.setHex(0xb91c1c);
+        this.gradePass.uniforms.uTintAuraStrength.value = 0.14 + Math.sin(this.elapsed * 4.2) * 0.04;
+      } else {
+        this.gradePass.uniforms.uTintAuraStrength.value *= Math.exp(-rawDt * 5);
+      }
+    }
+
+    // PERF-02: Skip redundant 1,880-slot VBO uploads while paused or in hit-stop!
+    if (this.onTitleScreen || (!this.paused && this.hitStopTimer <= 0)) {
+      this.syncInstancedVisuals();
+    }
     this.updateCamera(rawDt);
     this.renderer.info.reset();
-    if (this.qualityPreset === 'eco' || !budget.allowBloom || budget.forceEcoRenderer) {
+    if (!this.composer || this.miniGameNative || this.qualityPreset === 'eco' || !budget.allowBloom || budget.forceEcoRenderer) {
       this.renderer.render(this.scene, this.camera);
     } else {
       this.composer.render();
     }
-    this.renderHudOverlay();
+    this.renderHudOverlay(rawDt);
+    if (this.miniGameNative && this.hudOrthoScene && this.hudOrthoCam) {
+      const prevAutoClear = this.renderer.autoClear;
+      this.renderer.autoClear = false;
+      this.renderer.clearDepth();
+      if (this.hudOverlayHadContent) {
+        this.renderer.render(this.hudOrthoScene, this.hudOrthoCam);
+      }
+      this.onAfterRender?.(this.renderer);
+      this.renderer.autoClear = prevAutoClear;
+    } else if (this.onAfterRender) {
+      this.onAfterRender(this.renderer);
+    }
 
     const frameWorkMs = performance.now() - frameStart;
     this.frameMsRing[this.frameMsRingIdx] = frameWorkMs;
@@ -6685,7 +8356,7 @@ export class Xianxia3DEngine {
       const triangles = this.renderer.info.render.triangles;
       const activeFieldCells = this.elementalField.getActiveCellCount();
       this.perfStats = { fps, frameMs, p99FrameMs, drawCalls, triangles, activeFieldCells };
-      (window as unknown as Record<string, unknown>).__XIANXIA_PERF__ = {
+      (globalThis as unknown as Record<string, unknown>).__XIANXIA_PERF__ = {
         ...this.perfStats,
         qualityPreset: this.qualityPreset,
         vfxBudgetTier: budget.tier,
@@ -6698,13 +8369,17 @@ export class Xianxia3DEngine {
       this.perfFrameMsAccum = 0;
     }
 
-    this.hudSyncTimer += rawDt;
-    if (this.hudSyncTimer >= 0.1) {
-      this.hudSyncTimer = 0;
-      this.pushHud();
+    if (!this.paused || this.onTitleScreen) {
+      this.hudSyncTimer += rawDt;
+      if (this.hudSyncTimer >= 0.1) {
+        this.hudSyncTimer = 0;
+        this.pushHud();
+      }
     }
 
-    this.rafId = requestAnimationFrame(this.loop);
+    if (!this.renderingSuspended) {
+      this.rafId = requestAnimationFrame(this.loop);
+    }
   };
 
   private updateSimulation(dt: number): void {
@@ -6761,9 +8436,6 @@ export class Xianxia3DEngine {
       c.position.y = 1.8 + Math.sin(this.elapsed * 2.4 + idx) * 0.25;
     });
     if (this.gateFlash > 0) this.gateFlash = Math.max(0, this.gateFlash - dt * 3);
-    const barMat = this.diorama.gateBarrier.material as THREE.MeshBasicMaterial;
-    barMat.color.setHex(this.gateFlash > 0.1 ? 0xff4d4d : 0x38e8d8);
-    barMat.opacity = 0.2 + this.gateFlash * 0.45 + Math.sin(this.elapsed * 3) * 0.04;
 
     // 2. Stage / Daily Dungeon Script, 6-Realm Terrain Mechanics, 8 Encounters & Mid-Run Fork
     if (this.runMode === 'mine') {
@@ -6851,6 +8523,7 @@ export class Xianxia3DEngine {
         const finishingWave = this.wave;
         this.wave += 1;
         this.waveTimer = 0;
+        this.waveXpDropped = 0;
         this.waveEliteSpawned = 0;
         this.waveQiNodeSpawned = 0;
         analytics.track('wave_reach', {
@@ -6871,7 +8544,13 @@ export class Xianxia3DEngine {
       }
       if (waveSpec.bossId && this.bossSpawnedForWave < this.wave && this.waveTimer >= 2.2) {
         this.bossSpawnedForWave = this.wave;
-        this.spawnBoss(waveSpec.bossId);
+        if (this.wave === 5 && stageSpec.dualBossWave5 && stageSpec.vanguardBossId) {
+          this.wave5VanguardBossSpawned = true;
+          this.events.onToast('👑 双王压境关卡！先破先锋妖王，再战终关霸主！');
+          this.spawnBoss(stageSpec.vanguardBossId);
+        } else {
+          this.spawnBoss(waveSpec.bossId);
+        }
       }
 
       // Spawn 👑 Elite Demon Generals (Wave 2 @ 12s; Wave 4 @ 10s & 32s; Endless @ 14s) -> drop 🎁 Treasure Chests!
@@ -6898,14 +8577,17 @@ export class Xianxia3DEngine {
 
       this.updateFieldEvents(dt);
 
-      const targetDens = Math.round(waveSpec.targetDensity * this.forkDensityMult);
+      const qProfile = computeQualityDensityProfile(this.qualityPreset, this.wave);
+      const targetDens = Math.min(qProfile.activeCap, Math.round(waveSpec.targetDensity * this.forkDensityMult));
       const activeCount = this.minions.reduce((acc, m) => acc + (m.alive ? 1 : 0), 0);
       const effectiveRate =
-        activeCount < targetDens * 0.55
-          ? waveSpec.spawnRate * this.forkDensityMult * 1.35
-          : activeCount < targetDens
-            ? waveSpec.spawnRate * this.forkDensityMult
-            : 1.5;
+        activeCount >= qProfile.activeCap
+          ? 0
+          : activeCount < targetDens * 0.55
+            ? waveSpec.spawnRate * this.forkDensityMult * qProfile.spawnRateMult * 1.35
+            : activeCount < targetDens
+              ? waveSpec.spawnRate * this.forkDensityMult * qProfile.spawnRateMult
+              : 1.5 * qProfile.spawnRateMult;
       this.spawnAccum += dt * effectiveRate;
       while (this.spawnAccum >= 1) {
         this.spawnAccum -= 1;
@@ -6916,90 +8598,87 @@ export class Xianxia3DEngine {
       if (this.burstTimer <= 0) {
         this.burstTimer = waveSpec.burstInterval ?? 9;
         const surgeZ = (Math.random() - 0.5) * 14;
-        const count = Math.round((waveSpec.burstSize ?? 36) * this.forkDensityMult);
+        const roomLeft = Math.max(0, qProfile.activeCap - activeCount);
+        const count = Math.min(roomLeft, Math.round((waveSpec.burstSize ?? 36) * this.forkDensityMult * qProfile.spawnRateMult));
         for (let i = 0; i < count; i++) {
           this.spawnMinion(
             ARENA_BOUNDS.spawnX + Math.random() * 6,
             Math.max(-11.8, Math.min(11.8, surgeZ + (Math.random() - 0.5) * 9))
           );
         }
-        this.addPop(22, 3.5, surgeZ, '👹 妖潮冲锋!', '#fb7185', 1.15);
-      }
-    }
-
-    // 3. Movable Hero Control + 0-GC AutoPilot Solver (yields immediately to manual keyboard/joystick input!)
-    let inX = this.joystick.dx;
-    let inZ = this.joystick.dz;
-    if (this.keys.has('a') || this.keys.has('arrowleft')) inX -= 1;
-    if (this.keys.has('d') || this.keys.has('arrowright')) inX += 1;
-    if (this.keys.has('w') || this.keys.has('arrowup')) inZ -= 1;
-    if (this.keys.has('s') || this.keys.has('arrowdown')) inZ += 1;
-    if (this.autoPilotEnabled) {
-      const autoRes = autoPilot.solve(
-        {
-          heroX: this.heroX,
-          heroZ: this.heroZ,
-          manualDx: inX,
-          manualDz: inZ,
-          dt,
-          dashCooldown: this.dashCooldown,
-          bounds: ARENA_BOUNDS,
-          telegraphs: this.telegraphs,
-          fieldEvents: this.fieldEvents,
-          enemies: this.minions,
-          boss: this.boss,
-        },
-        this.autoMoveScratch
-      );
-      if (autoRes.active) {
-        inX = autoRes.dx;
-        inZ = autoRes.dz;
-        if (autoRes.shouldDash && this.dashCooldown <= 0 && this.dashTimer <= 0) {
-          this.heroFacingX = Math.abs(inX) > 0.15 ? Math.sign(inX) : this.heroFacingX;
-          this.triggerDash();
+        if (count > 0) {
+          this.addPop(22, 3.5, surgeZ, '👹 妖潮冲锋!', '#fb7185', 1.15);
         }
       }
     }
-    const inLen = Math.hypot(inX, inZ);
-    if (inLen > 1) {
-      inX /= inLen;
-      inZ /= inLen;
-    }
 
+    // 3. Route A Stationary Sanctuary Guardian + Sword-Intent Parry Wave + 3D Focus Reticle + Dharma Avatar
     if (this.dashCooldown > 0) this.dashCooldown = Math.max(0, this.dashCooldown - dt);
     if (this.heroInvuln > 0) this.heroInvuln = Math.max(0, this.heroInvuln - dt);
 
-    const moveSpeed = 14.5 * this.appliedMetaBonuses.moveSpeedMult;
+    // Lock Sword Immortal permanently atop the Sanctuary Bagua Terrace (zero drift / slide-walking)
+    this.heroX = this.routeAHeroX;
+    this.heroZ = this.routeAHeroZ;
+
+    // Keep unified Sanctuary HP mirrored across gateHp & heroHp for downstream telemetry/UI compatibility
+    this.heroMaxHp = this.gateMaxHp;
+    this.heroHp = this.gateHp;
+
     if (this.dashTimer > 0) {
       this.dashTimer -= dt;
-      this.heroVx = this.dashDirX * 36;
-      this.heroVz = this.dashDirZ * 36;
       this.dashGhostAccum += dt;
-      if (this.dashGhostAccum >= 0.032) {
+      if (this.dashGhostAccum >= 0.08) {
         this.dashGhostAccum = 0;
         this.spawnDashGhost();
       }
-      // Mid-dash pass-through Boss red telegraph also triggers Perfect Dash Counter!
-      if (!this.perfectDashTriggeredThisDash) {
-        for (const tg of this.telegraphs) {
-          if (Math.hypot(tg.x - this.heroX, tg.z - this.heroZ) <= tg.radius + 2.0) {
-            this.activatePerfectDashCounter();
-            break;
-          }
-        }
+      if (!this.perfectDashTriggeredThisDash && this.checkPerfectDashCondition()) {
+        this.activatePerfectDashCounter();
       }
       if (this.dashTimer <= 0) {
         this.triggerDashCompletionEffects();
       }
-    } else {
-      const accel = 1 - Math.exp(-16 * dt);
-      this.heroVx += (inX * moveSpeed - this.heroVx) * accel;
-      this.heroVz += (inZ * moveSpeed - this.heroVz) * accel;
     }
 
-    this.heroX = Math.max(ARENA_BOUNDS.minX, Math.min(ARENA_BOUNDS.maxX, this.heroX + this.heroVx * dt));
-    this.heroZ = Math.max(ARENA_BOUNDS.minZ, Math.min(ARENA_BOUNDS.maxZ, this.heroZ + this.heroVz * dt));
-    if (Math.abs(this.heroVx) > 0.3) this.heroFacingX = Math.sign(this.heroVx);
+    // Update 3D Golden Focus Reticle tracking & pulse
+    if (this.focusTimer > 0) {
+      this.focusTimer = Math.max(0, this.focusTimer - dt);
+      if (this.focusMode === 'boss') {
+        if (this.boss && this.boss.alive) {
+          this.focusX = this.boss.x;
+          this.focusZ = this.boss.z;
+        } else {
+          this.focusTimer = 0;
+        }
+      } else if (this.focusMode === 'minion') {
+        const fm = this.focusMinionIdx >= 0 ? this.minions[this.focusMinionIdx] : null;
+        if (fm && fm.alive && !fm.dying) {
+          this.focusX = fm.x;
+          this.focusZ = fm.z;
+        } else {
+          this.focusTimer = 0;
+        }
+      }
+      if (this.focusTimer > 0) {
+        this.focusReticle.root.visible = true;
+        this.focusReticle.root.position.set(this.focusX, 0, this.focusZ);
+        this.focusReticle.outerRing.rotation.z += dt * 1.9;
+        const pulse = 0.94 + Math.sin(this.elapsed * 9.0) * 0.09;
+        this.focusReticle.outerRing.scale.setScalar(pulse);
+        this.focusReticle.innerRing.scale.setScalar(1.06 - Math.sin(this.elapsed * 9.0) * 0.08);
+      } else {
+        this.focusMode = 'none';
+        this.focusMinionIdx = -1;
+        this.focusReticle.root.visible = false;
+      }
+    } else if (this.focusReticle.root.visible) {
+      this.focusReticle.root.visible = false;
+    }
+
+    // Animate 3D Tower Drag Placement Ghost while active
+    if (this.towerGhost.root.visible) {
+      this.towerGhost.coreDisc.rotation.z += dt * 2.4;
+      this.towerGhost.beacon.rotation.y += dt * 1.6;
+    }
 
     // Check if Hero is standing inside a Bagua Sword Domain!
     this.inDomainBuff = this.areaEffects.some(
@@ -7016,11 +8695,28 @@ export class Xianxia3DEngine {
       }
     }
 
+    // Animate Golden Astral Dharma Avatar behind Hero during 6s Ultimate!
+    const dharma = this.heroVisual.dharmaAvatarMesh;
+    const dharmaMat = dharma.material as THREE.MeshBasicMaterial;
+    if (this.ultimateActiveLeft > 0) {
+      dharma.visible = true;
+      const fade = Math.min(1, this.ultimateActiveLeft / 0.65);
+      dharmaMat.opacity = (0.78 + Math.sin(this.elapsed * 7.5) * 0.14) * fade;
+      const sc = 0.96 + Math.sin(this.elapsed * 4.5) * 0.05;
+      dharma.scale.set(sc, sc, 1);
+      if (Math.random() < dt * 7) {
+        this.glowBursts.emitRisingQi(this.heroX, this.heroZ, 2.2, 0xfde047, 2);
+      }
+    } else if (dharma.visible) {
+      dharma.visible = false;
+      dharmaMat.opacity = 0;
+    }
+
     this.heroVisual.root.position.set(this.heroX, 0, this.heroZ);
-    this.heroVisual.bodyGroup.position.y = Math.sin(this.elapsed * 5.2) * 0.14;
-    this.heroVisual.bodyGroup.rotation.z = -this.heroVx * 0.022;
-    this.heroVisual.bodyGroup.rotation.x = this.heroVz * 0.02;
-    this.heroVisual.auraRing.rotation.z += dt * (this.inDomainBuff ? 5.0 : 2.2);
+    this.heroVisual.bodyGroup.position.y = Math.sin(this.elapsed * 4.2) * 0.12;
+    this.heroVisual.bodyGroup.rotation.z = this.dashTimer > 0 ? -0.14 * (this.dashTimer / 0.26) : 0;
+    this.heroVisual.bodyGroup.rotation.x = 0;
+    this.heroVisual.auraRing.rotation.z += dt * (this.ultimateActiveLeft > 0 || this.inDomainBuff ? 5.0 : 2.2);
 
     // 4. Orbital Bodyguard Swords + SYNERGY #2 (护体炎剑: ignite orbiting swords near Fire Vortex or Mastery!)
     const wasOrbitFire = this.orbitFireMastery || this.orbitFireTimer > 0;
@@ -7129,8 +8825,13 @@ export class Xianxia3DEngine {
       const tw = this.towers[t];
       const spec = TOWER_CATALOG[tw.kind];
       tw.lifeLeft -= dt;
-      tw.visual.topCrystal.rotation.y += dt * 3.2;
-      tw.visual.topCrystal.position.y = 2.65 + Math.sin(this.elapsed * 4 + t) * 0.22;
+      if (tw.kind === 'prism_mirror') {
+        tw.visual.topCrystal.rotation.z += dt * 3.2;
+        tw.visual.topCrystal.position.y = 3.85 + Math.sin(this.elapsed * 4 + t) * 0.16;
+      } else {
+        tw.visual.topCrystal.rotation.y += dt * 3.2;
+        tw.visual.topCrystal.position.y = 2.65 + Math.sin(this.elapsed * 4 + t) * 0.22;
+      }
       tw.visual.rangeRing.rotation.z += dt * 0.6;
 
       // Lv.4 Ice Imprint 「寒脉聚塔」(+30%) vs nearby 肥遗寒蛇 frost mist chill (-15% within 3.5u)!
@@ -7152,81 +8853,105 @@ export class Xianxia3DEngine {
       tw.fireTimer -= dt * towerSpeedMult;
       if (tw.fireTimer <= 0) {
         tw.fireTimer = spec.fireInterval;
-        const dmg = Math.round(
-          (spec.baseDamage + this.level * 6) * this.globalDamageMult * this.appliedMetaBonuses.towerDamageMult
-        );
-        if (tw.kind === 'thunder_pagoda') {
-          this.execLightningChain({
-            originX: tw.x,
-            originZ: tw.z,
-            maxTargets: 10,
-            damage: dmg,
-            element: 'thunder',
-            colorHex: spec.colorHex,
-            range: spec.range,
-          });
-        } else if (tw.kind === 'frost_altar') {
-          this.elementalField.paintCircle('water', tw.x, tw.z, spec.range * 0.65, 1.0);
-          this.spawnShockwave(tw.x, tw.z, spec.range * 0.72, spec.colorHex);
-          sfx.playIceShatter(false);
-          const frostR = spec.range * 0.72;
-          this.minionGrid.queryRadius(tw.x, tw.z, frostR, (i) => {
-            const m = this.minions[i];
-            if (m.alive && !m.dying && Math.hypot(m.x - tw.x, m.z - tw.z) <= frostR) {
-              this.damageMinion(i, dmg, 'water', 2.5, 1.4, []);
-            }
-          });
-          if (this.boss && this.boss.alive && Math.hypot(this.boss.x - tw.x, this.boss.z - tw.z) <= spec.range) {
-            this.damageBoss(dmg * 1.5, 'water');
-          }
-        } else if (tw.kind === 'prism_mirror') {
-          const target = this.findNearestEnemy(tw.x, tw.z, spec.range);
-          const baseAng = target ? Math.atan2(target.z - tw.z, target.x - tw.x) : 0;
-          const prismEls: readonly [ElementType, number, number][] = [
-            ['water', 0x38bdf8, -0.26],
-            ['fire', 0xf97316, 0],
-            ['thunder', 0xc084fc, 0.26],
-          ];
-          this.spawnShockwave(tw.x, tw.z, 3.6, 0x38e8d8);
-          for (const [pEl, pHex, off] of prismEls) {
-            const ang = baseAng + off;
-            this.spawnProjectile({
-              x: tw.x + Math.cos(ang) * 0.8,
-              z: tw.z + Math.sin(ang) * 0.8,
-              vx: Math.cos(ang) * 34,
-              vz: Math.sin(ang) * 34,
-              damage: Math.round(dmg * 0.88),
-              element: pEl,
-              pierce: 4,
-              scale: 1.04,
-              colorHex: pHex,
-              trajectory: 'homing',
-              isChild: true,
-            });
-          }
-        } else {
-          const target = this.findNearestEnemy(tw.x, tw.z, spec.range);
-          const baseAng = target ? Math.atan2(target.z - tw.z, target.x - tw.x) : 0;
-          for (let k = -2; k <= 2; k++) {
-            const ang = baseAng + k * 0.14;
-            this.spawnProjectile({
-              x: tw.x + 0.6,
-              z: tw.z,
-              vx: Math.cos(ang) * 32,
-              vz: Math.sin(ang) * 32,
+        const cm = tw.customMeta;
+        const twSource = tw.sourceKey ?? 'tower';
+        const twRange = spec.range * (cm?.rangeMult ?? 1.0);
+        const dmg = cm
+          ? Math.round(cm.damage * this.appliedMetaBonuses.towerDamageMult)
+          : Math.round((spec.baseDamage + this.level * 6) * this.globalDamageMult * this.appliedMetaBonuses.towerDamageMult);
+        const twEl = cm?.element ?? spec.element;
+        const twHex = ELEMENT_META[twEl].colorHex;
+        const twTriggers = cm?.triggers ?? [];
+        const twMods = cm?.modifiers;
+        this.withDamageSource(twSource, () => {
+          if (tw.kind === 'thunder_pagoda') {
+            this.execLightningChain({
+              originX: tw.x,
+              originZ: tw.z,
+              maxTargets: 10,
               damage: dmg,
-              element: 'metal',
-              pierce: 4,
-              scale: 1.05,
-              colorHex: spec.colorHex,
-              trajectory: 'homing',
+              element: twEl,
+              secondaryElement: cm?.secondaryElement,
+              colorHex: twHex,
+              range: twRange,
+              modifiers: twMods,
+              triggers: twTriggers,
+              sourceKey: twSource,
             });
+          } else if (tw.kind === 'frost_altar') {
+            this.elementalField.paintCircle(twEl, tw.x, tw.z, twRange * 0.65, 1.0);
+            this.spawnShockwave(tw.x, tw.z, twRange * 0.72, twHex);
+            sfx.playIceShatter(false);
+            const frostR = twRange * 0.72;
+            let splitSent = false;
+            this.minionGrid.queryRadius(tw.x, tw.z, frostR, (i) => {
+              const m = this.minions[i];
+              if (m.alive && !m.dying && Math.hypot(m.x - tw.x, m.z - tw.z) <= frostR) {
+                this.damageMinion(i, dmg, twEl, 2.5, 1.4, twTriggers, true, 0, true, 'zero_icd', 0, STRONG_GAUGE_UNITS, twMods);
+                if (!splitSent && twTriggers.includes('on_hit_split')) {
+                  splitSent = true;
+                  this.emitAreaSplitShards(m.x, m.z, dmg, cm?.secondaryElement ?? twEl, twSource);
+                }
+              }
+            });
+            if (this.boss && this.boss.alive && Math.hypot(this.boss.x - tw.x, this.boss.z - tw.z) <= twRange) {
+              this.damageBoss(dmg * 1.5, twEl, 0, STRONG_GAUGE_UNITS, false, twMods, twTriggers);
+            }
+          } else if (tw.kind === 'prism_mirror') {
+            const target = this.findNearestEnemy(tw.x, tw.z, twRange);
+            const baseAng = target ? Math.atan2(target.z - tw.z, target.x - tw.x) : 0;
+            const prismEls: readonly [ElementType, number, number][] = [
+              ['water', 0x38bdf8, -0.26],
+              ['fire', 0xf97316, 0],
+              ['thunder', 0xc084fc, 0.26],
+            ];
+            this.spawnShockwave(tw.x, tw.z, 3.6, 0x38e8d8);
+            for (const [pEl, pHex, off] of prismEls) {
+              const ang = baseAng + off;
+              this.spawnProjectile({
+                x: tw.x + Math.cos(ang) * 0.8,
+                z: tw.z + Math.sin(ang) * 0.8,
+                vx: Math.cos(ang) * 34,
+                vz: Math.sin(ang) * 34,
+                damage: Math.round(dmg * 0.88),
+                element: pEl,
+                pierce: 4,
+                scale: 1.04,
+                colorHex: pHex,
+                trajectory: 'homing',
+                isChild: true,
+                sourceKey: twSource,
+              });
+            }
+          } else {
+            const target = this.findNearestEnemy(tw.x, tw.z, twRange);
+            const baseAng = target ? Math.atan2(target.z - tw.z, target.x - tw.x) : 0;
+            for (let k = -2; k <= 2; k++) {
+              const ang = baseAng + k * 0.14;
+              this.spawnProjectile({
+                x: tw.x + 0.6,
+                z: tw.z,
+                vx: Math.cos(ang) * 32,
+                vz: Math.sin(ang) * 32,
+                damage: dmg,
+                element: twEl,
+                secondaryElement: cm?.secondaryElement,
+                pierce: 4,
+                scale: 1.05,
+                colorHex: twHex,
+                trajectory: 'homing',
+                modifiers: twMods,
+                triggers: twTriggers,
+                sourceKey: twSource,
+              });
+            }
           }
-        }
+        });
       }
 
       if (tw.lifeLeft <= 0) {
         this.scene.remove(tw.visual.root);
+        disposeVfxObject(tw.visual.root);
         this.towers.splice(t, 1);
         towersChanged = true;
       }
@@ -7521,6 +9246,8 @@ export class Xianxia3DEngine {
           p.damage = Math.round(p.damage * 1.45);
           p.pierceLeft += 2;
           p.scale *= 1.18;
+          // True dual fire-ice warp infusion: ignite blade as fire while carrying frost splash on hit!
+          p.element = 'fire';
           p.fireInfused = true;
           p.frostInfused = true;
           p.color.setHex(0xfde047);
@@ -7569,6 +9296,9 @@ export class Xianxia3DEngine {
           sizeMax: 1.3,
         });
         this.recordCausalTrigger('sword_fire', '剑过火海', '🔥⚔️', '#fb923c', p.x, p.z, true);
+        if (this.dantianCircuit.getActiveId() === 'sword_fire_cycle') {
+          this.addUltimateChargeInternal(3.5);
+        }
       } else if (enchantDecision === 'water' && !p.frostInfused && !p.fireInfused && p.element !== 'water') {
         p.frostInfused = true;
         p.element = 'water';
@@ -7644,20 +9374,33 @@ export class Xianxia3DEngine {
             wasFrozen || m.burnTimer > 0 || m.shockTimer > 0 || m.poisonTimer > 0 || m.fragileTimer > 0;
           const baseKnock = p.isMega ? 7.2 : isSeekChain ? 4.4 * MYRIAD_SWORD_CONFIG.knockbackScale : 4.4;
           const baseLaunch = p.isMega ? 2.8 : isSeekChain ? 1.15 : 1.6;
-          this.damageMinion(
-            i,
-            p.damage,
-            p.element,
-            baseKnock,
-            baseLaunch,
-            p.triggers,
-            true,
-            0,
-            true,
-            p.icdGroup,
-            p.isChild ? icdChildSlot : icdSwordSlot,
-            p.gaugeUnits
-          );
+          this.withDamageSource(p.sourceKey, () => {
+            this.damageMinion(
+              i,
+              p.damage,
+              p.element,
+              baseKnock,
+              baseLaunch,
+              p.triggers,
+              true,
+              0,
+              true,
+              p.icdGroup,
+              p.isChild ? icdChildSlot : icdSwordSlot,
+              p.gaugeUnits,
+              p.modifiers
+            );
+          });
+          if (!p.isChild && p.modifiers?.includes('vortex')) {
+            this.applyVortexMicroPull(m.x, m.z, 3.2, 1.35);
+          }
+
+          // Dual-element warp bonus from 「乾坤折跃门」: simultaneously chills + ignites target!
+          if (p.portalWarped && m.alive && !m.dying) {
+            m.freezeTimer = Math.max(m.freezeTimer, 1.4);
+            m.burnTimer = Math.max(m.burnTimer, 2.4);
+            this.elementalField.paintCircle('water', m.x, m.z, 1.8, 0.7);
+          }
 
           // Lv.4 Sword Imprint 「剑意回流」: hitting a status-afflicted enemy or re-seeking refunds 0.06s CD!
           if ((hadStatus || (isSeekChain && p.reseekCount > 0)) && swordSlotLv >= 4 && this.elapsed - this.lv4SwordCdRefundAt >= 0.08) {
@@ -7716,8 +9459,10 @@ export class Xianxia3DEngine {
             }
           }
 
-          // Trigger: on_hit_split -> spawn 3 mini seeking shards!
+          // Trigger: on_hit_split -> spawn 3 mini seeking shards (in secondary element for dual-element visual signature!)
           if (!p.isChild && p.triggers.includes('on_hit_split')) {
+            const splitEl = p.secondaryElement ?? p.element;
+            const splitHex = p.secondaryElement ? ELEMENT_META[p.secondaryElement].colorHex : p.color.getHex();
             for (let k = 0; k < 3; k++) {
               const ang = Math.atan2(p.vz, p.vx) + (k - 1) * 0.72;
               this.spawnProjectile({
@@ -7726,13 +9471,15 @@ export class Xianxia3DEngine {
                 vx: Math.cos(ang) * 26,
                 vz: Math.sin(ang) * 26,
                 damage: Math.round(p.damage * 0.55),
-                element: p.element,
+                element: splitEl,
                 pierce: 2,
                 scale: 0.68,
-                colorHex: p.color.getHex(),
+                colorHex: splitHex,
                 trajectory: 'homing',
+                modifiers: p.modifiers,
                 triggers: p.triggers.filter((t) => t !== 'on_hit_split'),
                 isChild: true,
+                sourceKey: p.sourceKey,
               });
             }
           }
@@ -7817,7 +9564,9 @@ export class Xianxia3DEngine {
       if (p.alive && this.boss && this.boss.alive && !projectileHasHit(p, BOSS_TARGET_IDX)) {
         if (Math.hypot(this.boss.x - p.x, this.boss.z - p.z) < 3.0) {
           projectileMarkHit(p, BOSS_TARGET_IDX);
-          this.damageBoss(p.damage, p.element, 0, p.gaugeUnits, false);
+          this.withDamageSource(p.sourceKey, () => {
+            this.damageBoss(p.damage, p.element, 0, p.gaugeUnits, false, p.modifiers, p.triggers);
+          });
 
           // Hidden Boss Counter 「明心破青丘」: Myriad Sword tracking chain pierces Nine-Tail Fox mirage!
           if (
@@ -7878,11 +9627,13 @@ export class Xianxia3DEngine {
         });
         sfx.playSliceHit(true);
         this.recordCausalTrigger('domino_corpse', `连环尸爆 ×${cb.depth}`, '💣⛓️', '#f43f5e', cb.x, cb.z, true);
-        this.minionGrid.queryRadius(cb.x, cb.z, 3.8, (mIdx) => {
-          const m = this.minions[mIdx];
-          if (m.alive && !m.dying && Math.hypot(m.x - cb.x, m.z - cb.z) <= 3.8) {
-            this.damageMinion(mIdx, cb.damage, cb.element, 6.5, 3.8, ['on_kill_explode'], true, cb.depth);
-          }
+        this.withDamageSource(cb.sourceKey, () => {
+          this.minionGrid.queryRadius(cb.x, cb.z, 3.8, (mIdx) => {
+            const m = this.minions[mIdx];
+            if (m.alive && !m.dying && Math.hypot(m.x - cb.x, m.z - cb.z) <= 3.8) {
+              this.damageMinion(mIdx, cb.damage, cb.element, 6.5, 3.8, ['on_kill_explode'], true, cb.depth);
+            }
+          });
         });
       }
     }
@@ -7890,9 +9641,11 @@ export class Xianxia3DEngine {
     // 8b. Settle Frame-Budgeted Aggregated Field Reactions (max 6/frame!)
     this.flushDeferredCausalQueue();
 
-    // 9. Update 3D Area Effects (Ice Dragon, Sword Domain, Black Hole Devour Fire, Meteors, Grand Sword, Sky Rain)
-    for (let i = this.areaEffects.length - 1; i >= 0; i--) {
+    // 9. Update 3D Area Effects (snapshot length + deferred in-place compaction prevents mid-loop splice corruption!)
+    const areaSnapLen = this.areaEffects.length;
+    for (let i = 0; i < areaSnapLen; i++) {
       const ae = this.areaEffects[i];
+      if (!ae || ae.disposed) continue;
       ae.life += dt;
 
       if (ae.kind === 'impact_decal') {
@@ -7900,82 +9653,156 @@ export class Xianxia3DEngine {
         updateImpactDecalMesh(ae.mesh as THREE.Group, prog);
       } else if (ae.kind === 'ice_dragon') {
         const phaseOffset = ae.phaseOffset ?? 0;
+        const prog = Math.min(1, ae.life / Math.max(0.2, ae.maxLife));
         ae.x += ae.vx * dt;
-        ae.z = (ae.baseZ ?? 0) + Math.sin(ae.life * 6.5 + phaseOffset) * 3.6;
-        ae.mesh.position.set(ae.x, 0, ae.z);
-        updateIceDragonMesh(ae.mesh as THREE.Group, ae.life);
-        if (ae.segments) {
-          ae.segments.forEach((seg, sIdx) => {
-            const phase = ae.life * 6.5 + phaseOffset - sIdx * 0.34;
-            seg.position.z = Math.sin(phase) * 1.08;
-            seg.position.y = 1.18 + Math.cos(ae.life * 7 + phaseOffset - sIdx * 0.34) * 0.22;
-            seg.rotation.y = -Math.cos(phase) * 0.32;
-          });
+        const sinPhase = ae.life * 6.2 + phaseOffset;
+        const prevZ = ae.z;
+        ae.z = (ae.baseZ ?? 0) + Math.sin(sinPhase) * 3.55;
+        const dragonVz = dt > 0.0001 ? (ae.z - prevZ) / dt : 0;
+
+        // True 3D leaping-and-diving vertical flight arc (Skyward Leap -> Plunge Dive -> Low River -> Ascent!)
+        let dragonY: number;
+        let dragonVy: number;
+        if (prog < 0.26) {
+          const f = prog / 0.26;
+          dragonY = 1.45 + Math.sin(f * Math.PI * 0.5) * 2.25;
+          dragonVy = Math.cos(f * Math.PI * 0.5) * 5.2;
+        } else if (prog < 0.52) {
+          const f = (prog - 0.26) / 0.26;
+          const ease = f * f * (3 - 2 * f);
+          dragonY = 3.7 - ease * 3.06;
+          dragonVy = -7.8 * (6 * f * (1 - f));
+        } else if (prog < 0.82) {
+          const f = (prog - 0.52) / 0.3;
+          dragonY = 0.68 + Math.sin(f * Math.PI * 1.4 + phaseOffset) * 0.52;
+          dragonVy = Math.cos(f * Math.PI * 1.4 + phaseOffset) * 2.2;
+        } else {
+          const f = (prog - 0.82) / 0.18;
+          dragonY = 0.78 + f * f * 3.35;
+          dragonVy = 9.5 * f;
         }
+        const bankRoll = -Math.cos(sinPhase) * 0.58;
+
+        const diveSplashNow = updateCombatIceDragonV2Mesh(
+          ae.mesh as THREE.Group,
+          ae.x,
+          dragonY,
+          ae.z,
+          ae.vx,
+          dragonVy,
+          dragonVz,
+          bankRoll,
+          ae.life,
+          ae.maxLife,
+          dt
+        );
         if (ae.dragonRibbon) {
-          ae.dragonRibbon.update(ae.x, 1.18, ae.z, dt);
+          ae.dragonRibbon.update(ae.x, dragonY, ae.z, dt);
         }
 
-        // Subtle crisp frost mist trail particles off the slithering dragon (avoiding additive whiteout)
+        const dragonHex = ae.primaryHex ?? ELEMENT_META[ae.element].colorHex;
+        const dragonSecHex = ae.secondaryHex ?? ELEMENT_META[ae.secondaryElement ?? ae.element].colorHex;
+        if (diveSplashNow) {
+          if (ae.element === 'fire') sfx.playFireIgnite();
+          else sfx.playDragonDiveSplash();
+          this.spawnShockwave(ae.x, ae.z, ae.radius * 1.25, dragonHex);
+          this.slashArcs.spawnCrossSlash(ae.x, 0.95, ae.z, ae.radius * 0.9, dragonSecHex);
+          this.flipbookExplosions.spawnExplosion(ae.x, 1.0, ae.z, ae.radius * 1.15, dragonHex, 0.38);
+          this.glowBursts.emitBurst(ae.x, 0.8, ae.z, dragonHex, 12, { speedMax: 12, upMax: 8 });
+          this.elementalField.paintElement(ae.element, ae.x, ae.z, ae.radius * 1.15, 1.0);
+          // GF-19-08: Deal real dive-splash AOE damage on every dragon plunge (especially 「九霄炎龙俯冲」!)
+          const splashRadius = ae.radius * 1.2;
+          const splashDmg = Math.round(ae.damage * (ae.branch === 'dao_flame_dragon_a' ? 1.15 : 0.65));
+          this.withDamageSource(ae.sourceKey, () => {
+            this.minionGrid.queryRadius(ae.x, ae.z, splashRadius, (mIdx) => {
+              const m = this.minions[mIdx];
+              if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) <= splashRadius) {
+                this.damageMinion(mIdx, splashDmg, ae.element, 5.8, 3.2, ae.triggers, true, 0, true, 'zero_icd', 0, STRONG_GAUGE_UNITS, ae.modifiers);
+              }
+            });
+            if (this.boss && this.boss.alive && Math.hypot(this.boss.x - ae.x, this.boss.z - ae.z) <= splashRadius + 2.2) {
+              this.damageBoss(splashDmg * 1.2, ae.element, 0, STRONG_GAUGE_UNITS, false, ae.modifiers, ae.triggers);
+            }
+          });
+        }
+
+        // Subtle crisp elemental mist trail particles off the soaring dragon (avoiding additive whiteout)
         ae.vfxTimer = (ae.vfxTimer ?? 0) - dt;
         if (ae.vfxTimer <= 0) {
           ae.vfxTimer = 0.11;
-          this.glowBursts.emitFrostMist(ae.x - 0.5, 1.2, ae.z, 0x38bdf8, 1);
+          this.glowBursts.emitFrostMist(ae.x - 0.5, Math.max(0.4, dragonY), ae.z, dragonHex, 1);
         }
 
-        // Paint continuous zero-GC Glacial Frost River directly into the 288-cell GPU Spirit Field!
+        // Paint continuous zero-GC Elemental River directly into the 288-cell GPU Spirit Field!
         ae.trailTimer = (ae.trailTimer ?? 0) - dt;
         if (ae.trailTimer <= 0 && ae.x < 28) {
-          const isMeteor = ae.branch === 'ice_meteor';
-          const isTwin = ae.branch === 'ice_twin';
-          ae.trailTimer = isMeteor ? 0.26 : 0.1;
-          const frostRadius = isMeteor ? 1.7 : isTwin ? 4.0 : (ae.level ?? 1) >= 2 ? 3.5 : 2.95;
-          this.elementalField.paintCircle('water', ae.x, ae.z, frostRadius, isMeteor ? 0.68 : 1.0);
+          const isMeteor = ae.branch === 'ice_meteor' || ae.branch === 'dao_double_ice_dragon_b';
+          const isTwin = ae.branch === 'ice_twin' || ae.branch === 'dao_double_ice_dragon_a' || ae.branch === 'dao_flame_dragon_a';
+          ae.trailTimer = isMeteor ? 0.24 : 0.1;
+          const frostRadius = isMeteor ? 2.0 : isTwin ? 4.1 : (ae.level ?? 1) >= 2 ? 3.5 : 2.95;
+          this.elementalField.paintElement(ae.element, ae.x, ae.z, frostRadius, isMeteor ? 0.72 : 1.0);
         }
 
-        // Branch B 「玄冰陨笋」: erupt glacial spires along flight path!
-        if (ae.branch === 'ice_meteor') {
+        // Branch B 「玄冰陨笋 / 龙吟破盾玄笋」: erupt glacial/elemental spires along flight path!
+        if (ae.branch === 'ice_meteor' || ae.branch === 'dao_double_ice_dragon_b') {
           ae.meteorTimer = (ae.meteorTimer ?? 0.35) - dt;
           if (ae.meteorTimer <= 0 && ae.x < 25) {
             ae.meteorTimer = 0.36;
-            this.spawnGlacialEruptionEffect(ae.x, ae.z, 2.8, 0xa5f3fc, Math.round(ae.damage * 0.9), ae.triggers);
+            this.withDamageSource(ae.sourceKey, () => {
+              this.spawnGlacialEruptionEffect(ae.x, ae.z, 2.8, dragonHex, Math.round(ae.damage * 0.9), ae.triggers);
+            });
           }
         }
 
+        ae.splitCd = Math.max(0, (ae.splitCd ?? 0) - dt);
         ae.tickTimer -= dt;
         if (ae.tickTimer <= 0) {
           ae.tickTimer = 0.08;
-          this.minionGrid.queryRadius(ae.x, ae.z, ae.radius, (mIdx) => {
-            const m = this.minions[mIdx];
-            if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) < ae.radius) {
-              // Lv.5 Branch B Capstone 「绝对零度」: execute non-elite minions below 18% HP!
-              const doAbsoluteZero =
-                ae.branch === 'ice_meteor' &&
-                (ae.level ?? 1) >= 5 &&
-                !m.isElite &&
-                m.hp <= m.maxHp * 0.18;
-              const hitDmg = doAbsoluteZero
-                ? m.hp + 999
-                : ae.branch === 'ice_meteor' && m.freezeTimer > 0
-                  ? Math.round(ae.damage * 2.2)
-                  : ae.damage;
-              this.damageMinion(mIdx, hitDmg, ae.element, 5.2, 2.4, ae.triggers);
+          this.withDamageSource(ae.sourceKey, () => {
+            this.minionGrid.queryRadius(ae.x, ae.z, ae.radius, (mIdx) => {
+              const m = this.minions[mIdx];
+              if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) < ae.radius) {
+                const doAbsoluteZero =
+                  (ae.branch === 'ice_meteor' || ae.branch === 'dao_double_ice_dragon_b') &&
+                  (ae.level ?? 1) >= 5 &&
+                  !m.isElite &&
+                  m.hp <= m.maxHp * 0.18;
+                const hitDmg = doAbsoluteZero
+                  ? m.hp + 999
+                  : (ae.branch === 'ice_meteor' || ae.branch === 'dao_double_ice_dragon_b') && m.freezeTimer > 0
+                    ? Math.round(ae.damage * 2.2)
+                    : ae.damage;
+                this.damageMinion(mIdx, hitDmg, ae.element, 5.2, 2.4, ae.triggers, true, 0, true, 'zero_icd', 0, STRONG_GAUGE_UNITS, ae.modifiers);
+                if (ae.triggers.includes('on_hit_split') && (ae.splitCd ?? 0) <= 0) {
+                  ae.splitCd = ae.branch === 'dao_flame_dragon_b' ? 0.22 : 0.36;
+                  this.emitAreaSplitShards(m.x, m.z, ae.damage, ae.secondaryElement ?? ae.element, ae.sourceKey);
+                }
+              }
+            });
+            if (this.boss && this.boss.alive && Math.hypot(this.boss.x - ae.x, this.boss.z - ae.z) < ae.radius + 2.4) {
+              const bossMult = ae.branch === 'dao_double_ice_dragon_b' ? 2.15 : 1.7;
+              this.damageBoss(ae.damage * bossMult, ae.element, 0, STRONG_GAUGE_UNITS, false, ae.modifiers, ae.triggers);
+              if (!ae.bossErupted) {
+                ae.bossErupted = true;
+                // VFX-07: Non-water dragons (e.g., 「南明焚世炎龙」) erupt elemental flame blast instead of a blue frost dome!
+                if (ae.element === 'water') {
+                  this.spawnGlacialEruptionEffect(
+                    this.boss.x,
+                    this.boss.z,
+                    ae.radius * 0.95,
+                    dragonHex,
+                    Math.round(ae.damage * 1.45),
+                    ae.triggers
+                  );
+                } else {
+                  this.spawnShockwave(this.boss.x, this.boss.z, ae.radius * 1.35, dragonHex);
+                  this.flipbookExplosions.spawnExplosion(this.boss.x, 2.2, this.boss.z, ae.radius * 1.45, dragonHex, 0.48);
+                  this.slashArcs.spawnCrossSlash(this.boss.x, 2.1, this.boss.z, ae.radius * 1.1, dragonSecHex);
+                  this.damageBoss(Math.round(ae.damage * 1.45), ae.element, 0, STRONG_GAUGE_UNITS, false, ae.modifiers, ae.triggers);
+                }
+              }
             }
           });
-          if (this.boss && this.boss.alive && Math.hypot(this.boss.x - ae.x, this.boss.z - ae.z) < ae.radius + 2.4) {
-            this.damageBoss(ae.damage * 1.7, ae.element);
-            if (!ae.bossErupted) {
-              ae.bossErupted = true;
-              this.spawnGlacialEruptionEffect(
-                this.boss.x,
-                this.boss.z,
-                ae.radius * 0.95,
-                0x38bdf8,
-                Math.round(ae.damage * 1.45),
-                ae.triggers
-              );
-            }
-          }
         }
       } else if (ae.kind === 'grand_sword') {
         ae.x += ae.vx * dt;
@@ -8000,65 +9827,113 @@ export class Xianxia3DEngine {
         }
 
         const hitSet = ae.hitSet ?? (ae.hitSet = new Set<number>());
-        this.minionGrid.queryRadius(ae.x, ae.z, ae.radius, (mIdx) => {
-          if (hitSet.has(mIdx)) return;
-          const m = this.minions[mIdx];
-          if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) <= ae.radius) {
-            hitSet.add(mIdx);
-            this.damageMinion(mIdx, ae.damage, ae.element, 8.8, 3.6, ae.triggers);
+        ae.splitCd = Math.max(0, (ae.splitCd ?? 0) - dt);
+        this.withDamageSource(ae.sourceKey, () => {
+          this.minionGrid.queryRadius(ae.x, ae.z, ae.radius, (mIdx) => {
+            if (hitSet.has(mIdx)) return;
+            const m = this.minions[mIdx];
+            if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) <= ae.radius) {
+              hitSet.add(mIdx);
+              this.damageMinion(mIdx, ae.damage, ae.element, 8.8, 3.6, ae.triggers, true, 0, true, 'zero_icd', 0, STRONG_GAUGE_UNITS, ae.modifiers);
+              if (ae.triggers.includes('on_hit_split') && (ae.splitCd ?? 0) <= 0) {
+                ae.splitCd = 0.28;
+                this.emitAreaSplitShards(m.x, m.z, ae.damage, ae.secondaryElement ?? ae.element, ae.sourceKey);
+              }
+            }
+          });
+          if (this.boss && this.boss.alive && !hitSet.has(-99) && Math.hypot(this.boss.x - ae.x, this.boss.z - ae.z) <= 3.8) {
+            hitSet.add(-99);
+            this.damageBoss(ae.damage * 1.45, ae.element, 0, STRONG_GAUGE_UNITS, false, ae.modifiers, ae.triggers);
+            this.slashArcs.spawnCrossSlash(this.boss.x, 2.0, this.boss.z, 4.4, ae.primaryHex ?? 0xfde047);
           }
         });
-        if (this.boss && this.boss.alive && !hitSet.has(-99) && Math.hypot(this.boss.x - ae.x, this.boss.z - ae.z) <= 3.8) {
-          hitSet.add(-99);
-          this.damageBoss(ae.damage * 1.45, ae.element);
-          this.slashArcs.spawnCrossSlash(this.boss.x, 2.0, this.boss.z, 4.4, ae.primaryHex ?? 0xfde047);
-        }
         if (ae.x > 34 || ae.x < -25 || Math.abs(ae.z) > 18) {
           ae.life = ae.maxLife;
         }
       } else if (ae.kind === 'sky_sword_rain') {
         const { newlyLanded, detonated } = updateSkySwordRainMesh(ae.mesh as THREE.Group, ae.life, dt);
         const hex = ae.primaryHex ?? 0xfde047;
-        for (const pt of newlyLanded) {
-          this.glowBursts.emitBurst(pt.x, 0.55, pt.z, hex, 5, { speedMin: 3, speedMax: 9, sizeMin: 0.55, sizeMax: 1.05 });
-          sfx.playSliceHit(false);
-          const pierceDmg = Math.round(ae.damage * 0.28);
-          this.minionGrid.queryRadius(pt.x, pt.z, 2.4, (mIdx) => {
-            const m = this.minions[mIdx];
-            if (m.alive && !m.dying && Math.hypot(m.x - pt.x, m.z - pt.z) <= 2.4) {
-              this.damageMinion(mIdx, pierceDmg, ae.element, 3.0, 1.4, [], false);
-            }
-          });
-        }
-        if (detonated) {
-          sfx.playHeavySlam();
-          this.triggerShake(0.32, 0.78);
-          this.flipbookExplosions.spawnExplosion(ae.x, 1.5, ae.z, ae.radius * 1.5, hex, 0.5);
-          this.spawnImpactDecal(ae.x, ae.z, ae.radius * 1.05, hex);
-          this.spawnShockwave(ae.x, ae.z, ae.radius * 1.3, hex);
-          this.slashArcs.spawnCrossSlash(ae.x, 1.35, ae.z, ae.radius * 1.0, 0xffe066);
-          this.glowBursts.emitBurst(ae.x, 1.0, ae.z, hex, 22, {
-            speedMin: 6,
-            speedMax: 17,
-            upMin: 4,
-            upMax: 11,
-            sizeMin: 0.8,
-            sizeMax: 1.55,
-          });
-          const detR = ae.radius * 1.08;
-          this.minionGrid.queryRadius(ae.x, ae.z, detR, (mIdx) => {
-            const m = this.minions[mIdx];
-            if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) <= detR) {
-              this.damageMinion(mIdx, ae.damage, ae.element, 7.5, 4.4, ae.triggers);
-            }
-          });
-          if (this.boss && this.boss.alive && Math.hypot(this.boss.x - ae.x, this.boss.z - ae.z) <= ae.radius + 2.6) {
-            this.damageBoss(ae.damage * 1.5, ae.element);
+        const secEl = ae.secondaryElement ?? ae.element;
+        this.withDamageSource(ae.sourceKey, () => {
+          for (const pt of newlyLanded) {
+            this.glowBursts.emitBurst(pt.x, 0.55, pt.z, hex, 5, { speedMin: 3, speedMax: 9, sizeMin: 0.55, sizeMax: 1.05 });
+            sfx.playSliceHit(false);
+            const pierceDmg = Math.round(ae.damage * 0.28);
+            this.minionGrid.queryRadius(pt.x, pt.z, 2.4, (mIdx) => {
+              const m = this.minions[mIdx];
+              if (m.alive && !m.dying && Math.hypot(m.x - pt.x, m.z - pt.z) <= 2.4) {
+                this.damageMinion(mIdx, pierceDmg, ae.element, 3.0, 1.4, [], false, 0, true, 'standard_3hit', 0, WEAK_GAUGE_UNITS, ae.modifiers);
+              }
+            });
           }
-          if (ae.triggers.includes('on_expire_nova')) {
-            this.fireExpireNova(ae.x, ae.z, ae.damage, ae.element);
+          if (detonated) {
+            sfx.playHeavySlam();
+            this.triggerShake(0.32, 0.78);
+            this.flipbookExplosions.spawnExplosion(ae.x, 1.5, ae.z, ae.radius * 1.5, hex, 0.5);
+            this.spawnImpactDecal(ae.x, ae.z, ae.radius * 1.05, hex);
+            this.spawnShockwave(ae.x, ae.z, ae.radius * 1.3, hex);
+            this.slashArcs.spawnCrossSlash(ae.x, 1.35, ae.z, ae.radius * 1.0, ae.secondaryHex ?? 0xffe066);
+            this.glowBursts.emitBurst(ae.x, 1.0, ae.z, hex, 22, {
+              speedMin: 6,
+              speedMax: 17,
+              upMin: 4,
+              upMax: 11,
+              sizeMin: 0.8,
+              sizeMax: 1.55,
+            });
+            if (ae.modifiers?.includes('vortex')) {
+              this.applyVortexMicroPull(ae.x, ae.z, ae.radius * 1.15, 2.4);
+            }
+            const detR = ae.radius * 1.08;
+            let splitSent = false;
+            this.minionGrid.queryRadius(ae.x, ae.z, detR, (mIdx) => {
+              const m = this.minions[mIdx];
+              if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) <= detR) {
+                this.damageMinion(mIdx, ae.damage, ae.element, 7.5, 4.4, ae.triggers, true, 0, true, 'zero_icd', 0, STRONG_GAUGE_UNITS, ae.modifiers);
+                if (!splitSent && ae.triggers.includes('on_hit_split')) {
+                  splitSent = true;
+                  this.emitAreaSplitShards(m.x, m.z, ae.damage, secEl, ae.sourceKey);
+                }
+              }
+            });
+            if (this.boss && this.boss.alive && Math.hypot(this.boss.x - ae.x, this.boss.z - ae.z) <= ae.radius + 2.6) {
+              this.damageBoss(ae.damage * 1.5, ae.element, 0, STRONG_GAUGE_UNITS, false, ae.modifiers, ae.triggers);
+            }
+            // Honor boomerang trajectory on Sky Sword Rain: planted blades erupt & boomerang back to hero!
+            if (ae.trajectory === 'boomerang') {
+              const retCount = 7;
+              const retHex = ELEMENT_META[secEl].colorHex;
+              for (let k = 0; k < retCount; k++) {
+                const offAng = (k / retCount) * Math.PI * 2;
+                const sx = ae.x + Math.cos(offAng) * ae.radius * 0.55;
+                const sz = ae.z + Math.sin(offAng) * ae.radius * 0.55;
+                const toHero = Math.atan2(this.heroZ - sz, this.heroX - sx);
+                this.spawnProjectile({
+                  x: sx,
+                  z: sz,
+                  vx: Math.cos(toHero) * 32,
+                  vz: Math.sin(toHero) * 32,
+                  damage: Math.round(ae.damage * 0.45),
+                  element: secEl,
+                  pierce: 5,
+                  scale: 1.02,
+                  colorHex: retHex,
+                  trajectory: 'boomerang',
+                  modifiers: ae.modifiers,
+                  triggers: ae.triggers.filter((t) => t !== 'on_hit_split'),
+                  isChild: true,
+                  sourceKey: ae.sourceKey,
+                });
+              }
+              if (secEl === 'fire') {
+                this.elementalField.paintCircle('fire', ae.x, ae.z, ae.radius * 0.72, 0.85);
+              }
+            }
+            if (ae.triggers.includes('on_expire_nova')) {
+              this.fireExpireNova(ae.x, ae.z, ae.damage, secEl, ae.sourceKey);
+            }
           }
-        }
+        });
       } else if (ae.kind === 'thunder_pillar_v2') {
         updateThunderPillarV2Mesh(ae.mesh as THREE.Group, ae.life, ae.maxLife, dt);
       } else if (ae.kind === 'reaction_v2') {
@@ -8132,21 +10007,54 @@ export class Xianxia3DEngine {
           ae.vfxTimer = 0.09;
           this.glowBursts.emitRisingQi(ae.x, ae.z, ae.radius * 0.92, ELEMENT_META[ae.element].colorHex, 3);
         }
+        ae.splitCd = Math.max(0, (ae.splitCd ?? 0) - dt);
         ae.tickTimer -= dt;
         if (ae.tickTimer <= 0) {
-          ae.tickTimer = 0.34;
-          this.minionGrid.queryRadius(ae.x, ae.z, ae.radius, (mIdx) => {
-            const m = this.minions[mIdx];
-            if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) <= ae.radius) {
-              this.damageMinion(mIdx, ae.damage, ae.element, 2.2, 1.5, ae.triggers);
+          ae.tickTimer = ae.branch === 'dao_sword_domain_a' ? 0.28 : 0.34;
+          this.withDamageSource(ae.sourceKey, () => {
+            let bestTargetX = ae.x;
+            let bestTargetZ = ae.z;
+            let hitAny = false;
+            this.minionGrid.queryRadius(ae.x, ae.z, ae.radius, (mIdx) => {
+              const m = this.minions[mIdx];
+              if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) <= ae.radius) {
+                hitAny = true;
+                bestTargetX = m.x;
+                bestTargetZ = m.z;
+                this.damageMinion(mIdx, ae.damage, ae.element, 2.2, 1.5, ae.triggers, true, 0, true, 'standard_3hit', 0, WEAK_GAUGE_UNITS, ae.modifiers);
+              }
+            });
+            if (this.boss && this.boss.alive && Math.hypot(this.boss.x - ae.x, this.boss.z - ae.z) <= ae.radius + 2.2) {
+              hitAny = true;
+              bestTargetX = this.boss.x;
+              bestTargetZ = this.boss.z;
+              this.damageBoss(ae.damage, ae.element, 0, STRONG_GAUGE_UNITS, false, ae.modifiers, ae.triggers);
+            }
+            if (hitAny && (ae.triggers.includes('on_hit_split') || ae.branch === 'dao_sword_domain_a') && (ae.splitCd ?? 0) <= 0) {
+              ae.splitCd = ae.branch === 'dao_sword_domain_a' ? 0.32 : 0.52;
+              this.emitAreaSplitShards(bestTargetX, bestTargetZ, ae.damage, ae.secondaryElement ?? ae.element, ae.sourceKey);
+            }
+            if (hitAny && ae.branch === 'dao_sword_domain_b') {
+              this.strikeSkyLightning(bestTargetX, bestTargetZ, Math.round(ae.damage * 1.15));
             }
           });
-          if (this.boss && this.boss.alive && Math.hypot(this.boss.x - ae.x, this.boss.z - ae.z) <= ae.radius + 2.2) {
-            this.damageBoss(ae.damage, ae.element);
-          }
         }
       } else if (ae.kind === 'meteor') {
         const prog = Math.min(1, ae.life / ae.maxLife);
+        // Pre-impact vortex pull for gravity-meteor spells (e.g. 无极归墟剑陨 / vortex modifier)
+        if (!ae.triggered && ae.modifiers?.includes('vortex')) {
+          this.minionGrid.queryRadius(ae.x, ae.z, ae.radius * 1.35, (mIdx) => {
+            const m = this.minions[mIdx];
+            if (!m.alive || m.dying) return;
+            const dx = ae.x - m.x;
+            const dz = ae.z - m.z;
+            const d = Math.hypot(dx, dz);
+            if (d > 0.3 && d <= ae.radius * 1.35) {
+              m.x += (dx / d) * 7.5 * dt;
+              m.z += (dz / d) * 7.5 * dt;
+            }
+          });
+        }
         let shouldImpact = false;
         if (ae.vfxVariant === 'pantian_seal') {
           const slammed = updatePantianSealMesh(ae.mesh as THREE.Group, ae.life, ae.maxLife, dt);
@@ -8159,26 +10067,28 @@ export class Xianxia3DEngine {
           ae.vfxTimer = (ae.vfxTimer ?? 0) - dt;
           if (ae.vfxTimer <= 0 && prog < 0.98) {
             ae.vfxTimer = 0.035;
-            this.glowBursts.emitTrail(ae.x + worldOffsetX, worldOffsetY, ae.z, 0xff7833, 2.1);
-            this.glowBursts.emitTrail(ae.x + worldOffsetX, worldOffsetY + 0.5, ae.z, 0xffe066, 1.35);
+            const trailHex = ae.primaryHex ?? ELEMENT_META[ae.element].colorHex;
+            this.glowBursts.emitTrail(ae.x + worldOffsetX, worldOffsetY, ae.z, trailHex, 2.1);
+            this.glowBursts.emitTrail(ae.x + worldOffsetX, worldOffsetY + 0.5, ae.z, ae.secondaryHex ?? 0xffe066, 1.35);
           }
           shouldImpact = prog >= 1 && !ae.triggered;
         }
         if (shouldImpact) {
           ae.triggered = true;
-          const impactHex = ELEMENT_META[ae.element].colorHex;
+          const impactHex = ae.primaryHex ?? ELEMENT_META[ae.element].colorHex;
+          const secEl = ae.secondaryElement ?? ae.element;
           sfx.playHeavySlam();
           this.triggerShake(0.32, 0.82);
-          this.elementalField.paintElement('earth', ae.x, ae.z, ae.radius * 0.9, 1.0);
-          this.triggerGeneratingCycleEffects(ae.x, ae.z, 'earth', ae.damage);
+          this.elementalField.paintElement(ae.element, ae.x, ae.z, ae.radius * 0.9, 1.0);
+          this.triggerGeneratingCycleEffects(ae.x, ae.z, ae.element, ae.damage);
           if (this.dantianCircuit.recordEvent('void_earth', 1)) {
             this.triggerDantianSurge(ae.x, ae.z);
           }
           this.spawnShockwave(ae.x, ae.z, ae.radius * 1.32, impactHex);
-          this.spawnShockwave(ae.x, ae.z, ae.radius * 0.85, 0xffe066);
+          this.spawnShockwave(ae.x, ae.z, ae.radius * 0.85, ae.secondaryHex ?? 0xffe066);
           this.spawnImpactDecal(ae.x, ae.z, ae.radius * 1.05, impactHex);
           this.spawnDebrisBurst(ae.x, 0.5, ae.z, impactHex, 16);
-          this.slashArcs.spawnCrossSlash(ae.x, 1.3, ae.z, ae.radius * 1.05, 0xffe066);
+          this.slashArcs.spawnCrossSlash(ae.x, 1.3, ae.z, ae.radius * 1.05, ae.secondaryHex ?? 0xffe066);
           this.flipbookExplosions.spawnExplosion(ae.x, 1.5, ae.z, ae.radius * 1.55, impactHex, 0.5);
           this.glowBursts.emitBurst(ae.x, 0.9, ae.z, impactHex, 24, {
             speedMin: 6,
@@ -8190,46 +10100,80 @@ export class Xianxia3DEngine {
             lifeMin: 0.32,
             lifeMax: 0.65,
           });
-          this.minionGrid.queryRadius(ae.x, ae.z, ae.radius, (mIdx) => {
-            const m = this.minions[mIdx];
-            if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) <= ae.radius) {
-              // Execute mechanic: frozen enemies take instant lethal crushing blow!
-              const execDmg = m.freezeTimer > 0 ? m.hp + 999 : ae.damage;
-              this.damageMinion(mIdx, execDmg, 'earth', 6.5, 4.8, ae.triggers);
+          this.withDamageSource(ae.sourceKey, () => {
+            let splitSent = false;
+            this.minionGrid.queryRadius(ae.x, ae.z, ae.radius, (mIdx) => {
+              const m = this.minions[mIdx];
+              if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) <= ae.radius) {
+                if (ae.modifiers?.includes('vortex')) {
+                  m.fragileTimer = Math.max(m.fragileTimer, 5.0);
+                }
+                const execDmg = m.freezeTimer > 0 && !m.isElite ? m.hp + 999 : ae.damage;
+                this.damageMinion(mIdx, execDmg, ae.element, 6.5, 4.8, ae.triggers, true, 0, true, 'zero_icd', 0, STRONG_GAUGE_UNITS, ae.modifiers);
+                if (!splitSent && ae.triggers.includes('on_hit_split')) {
+                  splitSent = true;
+                  this.emitAreaSplitShards(m.x, m.z, ae.damage, secEl, ae.sourceKey);
+                }
+              }
+            });
+            if (this.boss && this.boss.alive && Math.hypot(this.boss.x - ae.x, this.boss.z - ae.z) <= ae.radius + 2.5) {
+              this.damageBoss(ae.damage * 1.4, ae.element, 0, STRONG_GAUGE_UNITS, false, ae.modifiers, ae.triggers);
+            }
+            if (ae.triggers.includes('on_expire_nova')) {
+              this.fireExpireNova(ae.x, ae.z, ae.damage, secEl, ae.sourceKey);
             }
           });
-          if (this.boss && this.boss.alive && Math.hypot(this.boss.x - ae.x, this.boss.z - ae.z) <= ae.radius + 2.5) {
-            this.damageBoss(ae.damage * 1.4, ae.element);
-          }
         }
       } else if (ae.kind === 'frost_wave') {
+        const waveHex = ae.primaryHex ?? ELEMENT_META[ae.element].colorHex;
+        if (ae.trajectory === 'boomerang' && !ae.returnDone && ae.life >= ae.maxLife * 0.48) {
+          ae.returnDone = true;
+          ae.vx = -ae.vx;
+          ae.mesh.rotation.y += Math.PI;
+          this.spawnShockwave(ae.x, ae.z, ae.radius * 0.9, waveHex);
+        } else if (ae.trajectory === 'homing') {
+          const tgt = this.boss && this.boss.alive ? { x: this.boss.x, z: this.boss.z } : this.findNearestEnemy(ae.x, ae.z, 18);
+          if (tgt) {
+            ae.z += Math.sign(tgt.z - ae.z) * Math.min(Math.abs(tgt.z - ae.z), 5.5 * dt);
+          }
+        }
         ae.x += ae.vx * dt;
         ae.mesh.position.set(ae.x, 0, ae.z);
         updateFrostWaveMesh(ae.mesh as THREE.Group, ae.life);
         ae.vfxTimer = (ae.vfxTimer ?? 0) - dt;
         if (ae.vfxTimer <= 0) {
           ae.vfxTimer = 0.085;
-          this.glowBursts.emitFrostMist(ae.x - 0.5, 1.15, ae.z + (Math.random() - 0.5) * ae.radius * 1.2, 0x38bdf8, 1);
-          this.elementalField.paintCircle('water', ae.x, ae.z, ae.radius * 0.72, 0.9);
+          this.glowBursts.emitFrostMist(ae.x - 0.5, 1.15, ae.z + (Math.random() - 0.5) * ae.radius * 1.2, waveHex, 1);
+          this.elementalField.paintElement(ae.element, ae.x, ae.z, ae.radius * 0.72, 0.9);
         }
+        ae.splitCd = Math.max(0, (ae.splitCd ?? 0) - dt);
         ae.tickTimer -= dt;
         if (ae.tickTimer <= 0) {
           ae.tickTimer = 0.09;
-          this.minionGrid.queryRect(ae.x - 2.3, ae.x + 2.3, ae.z - ae.radius, ae.z + ae.radius, (mIdx) => {
-            const m = this.minions[mIdx];
-            if (m.alive && !m.dying && Math.abs(m.x - ae.x) < 2.2 && Math.abs(m.z - ae.z) < ae.radius) {
-              this.damageMinion(mIdx, ae.damage, ae.element, 4.0, 1.5, ae.triggers);
+          this.withDamageSource(ae.sourceKey, () => {
+            this.minionGrid.queryRect(ae.x - 2.3, ae.x + 2.3, ae.z - ae.radius, ae.z + ae.radius, (mIdx) => {
+              const m = this.minions[mIdx];
+              if (m.alive && !m.dying && Math.abs(m.x - ae.x) < 2.2 && Math.abs(m.z - ae.z) < ae.radius) {
+                const waveDmg = m.freezeTimer > 0 && ae.modifiers?.includes('shatter') ? Math.round(ae.damage * 1.75) : ae.damage;
+                this.damageMinion(mIdx, waveDmg, ae.element, 4.0, 1.5, ae.triggers, true, 0, true, 'zero_icd', 0, STRONG_GAUGE_UNITS, ae.modifiers);
+                if (ae.triggers.includes('on_hit_split') && (ae.splitCd ?? 0) <= 0) {
+                  ae.splitCd = 0.35;
+                  this.emitAreaSplitShards(m.x, m.z, ae.damage, ae.secondaryElement ?? ae.element, ae.sourceKey);
+                }
+              }
+            });
+            if (this.boss && this.boss.alive && Math.abs(this.boss.x - ae.x) < 3.0 && Math.abs(this.boss.z - ae.z) < ae.radius + 2.0) {
+              this.damageBoss(ae.damage * 1.6, ae.element, 0, STRONG_GAUGE_UNITS, false, ae.modifiers, ae.triggers);
             }
           });
-          if (this.boss && this.boss.alive && Math.abs(this.boss.x - ae.x) < 3.0 && Math.abs(this.boss.z - ae.z) < ae.radius + 2.0) {
-            this.damageBoss(ae.damage * 1.6, ae.element);
-          }
         }
       } else if (ae.kind === 'vortex' || ae.kind === 'black_hole') {
         ae.x += ae.vx * dt;
         ae.z += ae.vz * dt;
         ae.mesh.position.set(ae.x, 0, ae.z);
-        if (ae.kind === 'black_hole') {
+        if (ae.vfxVariant === 'armillary_void') {
+          updateArmillaryVoidMesh(ae.mesh as THREE.Group, ae.life, ae.maxLife, dt, Boolean(ae.empowered));
+        } else if (ae.kind === 'black_hole') {
           if (ae.vfxVariant === 'black_hole_v2') {
             updateBlackHoleV2Mesh(ae.mesh as THREE.Group, ae.life, dt, Boolean(ae.empowered));
           } else {
@@ -8239,8 +10183,6 @@ export class Xianxia3DEngine {
           updateFusionSwordFireMesh(ae.mesh as THREE.Group, ae.life, dt, ae.maxLife);
         } else if (ae.vfxVariant === 'ancient_furnace') {
           updateAncientFurnaceMesh(ae.mesh as THREE.Group, ae.life, ae.maxLife, dt);
-        } else if (ae.vfxVariant === 'armillary_void') {
-          updateArmillaryVoidMesh(ae.mesh as THREE.Group, ae.life, ae.maxLife, dt, Boolean(ae.empowered));
         } else {
           updateFlameVortexMesh(ae.mesh as THREE.Group, ae.life, dt);
         }
@@ -8258,10 +10200,8 @@ export class Xianxia3DEngine {
               3
             );
           } else {
-            this.glowBursts.emitRisingQi(ae.x, ae.z, ae.radius * 0.72, ELEMENT_META[ae.element].colorHex, 3);
-            if (ae.element === 'fire') {
-              this.elementalField.paintCircle('fire', ae.x, ae.z, ae.radius * 0.88, 0.92);
-            }
+            this.glowBursts.emitRisingQi(ae.x, ae.z, ae.radius * 0.72, ae.primaryHex ?? ELEMENT_META[ae.element].colorHex, 3);
+            this.elementalField.paintElement(ae.element, ae.x, ae.z, ae.radius * 0.88, 0.92);
           }
         }
 
@@ -8275,7 +10215,6 @@ export class Xianxia3DEngine {
               ae.empowered = true;
               ae.radius *= 1.45;
               ae.damage = Math.round(ae.damage * 1.8);
-              ae.mesh.scale.setScalar(1.45);
               this.spawnShockwave(ae.x, ae.z, ae.radius, 0xff5a26);
               this.flipbookExplosions.spawnExplosion(ae.x, 2.0, ae.z, ae.radius * 1.4, 0xff7833, 0.5);
               this.glowBursts.emitBurst(ae.x, 1.9, ae.z, 0xff7833, 24, { speedMin: 5, speedMax: 16, sizeMin: 0.9, sizeMax: 1.7 });
@@ -8330,43 +10269,59 @@ export class Xianxia3DEngine {
           }
         }
 
+        ae.splitCd = Math.max(0, (ae.splitCd ?? 0) - dt);
         ae.tickTimer -= dt;
         if (ae.tickTimer <= 0) {
           ae.tickTimer = 0.24;
           const hasLv4Vortex = ae.kind === 'vortex' && ae.element === 'fire' && this.getSlotLevel('vortex') >= 4;
-          this.minionGrid.queryRadius(ae.x, ae.z, ae.radius, (mIdx) => {
-            const m = this.minions[mIdx];
-            if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) < ae.radius) {
-              this.damageMinion(mIdx, ae.damage, ae.element, 1.4, ae.kind === 'vortex' ? 3.8 : 0.8, ae.triggers);
-              // Lv.4 Vortex Imprint 「真火炼丹」: every 5 demons burned heals 3% Gate HP & lights Orbit Fire!
-              if (hasLv4Vortex) {
-                this.lv4VortexBurnCounter += 1;
-                if (this.lv4VortexBurnCounter >= 5) {
-                  this.lv4VortexBurnCounter = 0;
-                  this.gateHp = Math.min(this.gateMaxHp, this.gateHp + Math.max(1, Math.round(this.gateMaxHp * 0.03)));
-                  this.orbitFireTimer = Math.max(this.orbitFireTimer, 6.0);
+          this.withDamageSource(ae.sourceKey, () => {
+            let hitAnchorX = ae.x;
+            let hitAnchorZ = ae.z;
+            let hitAny = false;
+            this.minionGrid.queryRadius(ae.x, ae.z, ae.radius, (mIdx) => {
+              const m = this.minions[mIdx];
+              if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) < ae.radius) {
+                hitAny = true;
+                hitAnchorX = m.x;
+                hitAnchorZ = m.z;
+                const tickEl = ae.branch === 'dao_wood_venom_furnace_b' && Math.random() < 0.35 ? 'fire' : ae.element;
+                this.damageMinion(mIdx, ae.damage, tickEl, 1.4, ae.kind === 'vortex' ? 3.8 : 0.8, ae.triggers, true, 0, true, 'standard_3hit', 0, WEAK_GAUGE_UNITS, ae.modifiers);
+                if (hasLv4Vortex) {
+                  this.lv4VortexBurnCounter += 1;
+                  if (this.lv4VortexBurnCounter >= 5) {
+                    this.lv4VortexBurnCounter = 0;
+                    this.gateHp = Math.min(this.gateMaxHp, this.gateHp + Math.max(1, Math.round(this.gateMaxHp * 0.03)));
+                    this.orbitFireTimer = Math.max(this.orbitFireTimer, 6.0);
+                  }
                 }
+              }
+            });
+            if (hitAny && ae.triggers.includes('on_hit_split') && (ae.splitCd ?? 0) <= 0) {
+              ae.splitCd = 0.42;
+              this.emitAreaSplitShards(hitAnchorX, hitAnchorZ, ae.damage, ae.secondaryElement ?? ae.element, ae.sourceKey);
+            }
+            if (hitAny && ae.branch === 'dao_armillary_void_b' && Math.random() < 0.45) {
+              this.strikeSkyLightning(hitAnchorX, hitAnchorZ, Math.round(ae.damage * 1.1));
+            }
+            if (this.boss && this.boss.alive && Math.hypot(this.boss.x - ae.x, this.boss.z - ae.z) < ae.radius + 2.5) {
+              this.damageBoss(ae.damage, ae.element, 0, STRONG_GAUGE_UNITS, false, ae.modifiers, ae.triggers);
+              // Hidden Boss Counter 「以毒喂凶兽」: feeding Flame Vortex into Taotie during its Devour inhale!
+              if (
+                ae.kind === 'vortex' &&
+                this.boss &&
+                this.boss.alive &&
+                !this.bossSecretTriggeredThisBoss &&
+                this.boss.spec.id === 'tao_tie' &&
+                this.boss.inhaleWindowLeft > 0
+              ) {
+                this.triggerBossSecretCounter('tao_tie_glutton_burst');
               }
             }
           });
-          if (this.boss && this.boss.alive && Math.hypot(this.boss.x - ae.x, this.boss.z - ae.z) < ae.radius + 2.5) {
-            this.damageBoss(ae.damage, ae.element);
-            // Hidden Boss Counter 「以毒喂凶兽」: feeding Flame Vortex into Taotie during its Devour inhale!
-            if (
-              ae.kind === 'vortex' &&
-              this.boss &&
-              this.boss.alive &&
-              !this.bossSecretTriggeredThisBoss &&
-              this.boss.spec.id === 'tao_tie' &&
-              this.boss.inhaleWindowLeft > 0
-            ) {
-              this.triggerBossSecretCounter('tao_tie_glutton_burst');
-            }
-          }
         }
 
         if (ae.kind === 'black_hole' && ae.life >= ae.maxLife) {
-          const novaHex = ae.empowered ? 0xff5a26 : 0xa855f7;
+          const novaHex = ae.empowered ? 0xff5a26 : (ae.primaryHex ?? 0xa855f7);
           sfx.playHeavySlam();
           this.triggerShake(0.32, 0.82);
           this.spawnShockwave(ae.x, ae.z, ae.radius * 1.45, novaHex);
@@ -8379,34 +10334,55 @@ export class Xianxia3DEngine {
             sizeMax: 1.7,
           });
           const bhBlastR = ae.radius * 1.35;
-          this.minionGrid.queryRadius(ae.x, ae.z, bhBlastR, (mIdx) => {
-            const m = this.minions[mIdx];
-            if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) < bhBlastR) {
-              this.damageMinion(mIdx, ae.damage * 2.2, ae.element, 9, 6.8, ae.triggers);
+          this.withDamageSource(ae.sourceKey, () => {
+            this.minionGrid.queryRadius(ae.x, ae.z, bhBlastR, (mIdx) => {
+              const m = this.minions[mIdx];
+              if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) < bhBlastR) {
+                this.damageMinion(mIdx, ae.damage * 2.2, ae.element, 9, 6.8, ae.triggers, true, 0, true, 'zero_icd', 0, STRONG_GAUGE_UNITS, ae.modifiers);
+              }
+            });
+            if (this.boss && this.boss.alive && Math.hypot(this.boss.x - ae.x, this.boss.z - ae.z) < bhBlastR + 2.4) {
+              this.damageBoss(ae.damage * 2.2, ae.element, 0, STRONG_GAUGE_UNITS, false, ae.modifiers, ae.triggers);
             }
           });
         }
       }
 
       if (ae.life >= ae.maxLife) {
-        // Ice Dragon expiry climax -> 「玄冰龙吟爆」 translucent glacial spires burst!
+        const expHex = ae.primaryHex ?? ELEMENT_META[ae.element].colorHex;
+        const expSecEl = ae.secondaryElement ?? ae.element;
+        // Dragon expiry climax -> water dragons trigger Glacial Eruption; fire/other forged dragons erupt in their true element!
         if (ae.kind === 'ice_dragon') {
-          this.spawnGlacialEruptionEffect(
-            Math.min(24, ae.x),
-            ae.z,
-            ae.radius * 1.05,
-            0x38bdf8,
-            Math.round(ae.damage * 1.35),
-            ae.triggers
-          );
+          const blastX = Math.min(24, ae.x);
+          const blastR = ae.radius * 1.05;
+          const blastDmg = Math.round(ae.damage * 1.35);
+          this.withDamageSource(ae.sourceKey, () => {
+            if (ae.element === 'water') {
+              this.spawnGlacialEruptionEffect(blastX, ae.z, blastR, expHex, blastDmg, ae.triggers);
+            } else {
+              this.flipbookExplosions.spawnExplosion(blastX, 1.5, ae.z, blastR * 1.15, expHex, 0.44);
+              this.spawnShockwave(blastX, ae.z, blastR * 1.1, ae.secondaryHex ?? expHex);
+              this.minionGrid.queryRadius(blastX, ae.z, blastR, (mIdx) => {
+                const m = this.minions[mIdx];
+                if (m.alive && !m.dying && Math.hypot(m.x - blastX, m.z - ae.z) <= blastR) {
+                  this.damageMinion(mIdx, blastDmg, ae.element, 6.2, 2.2, ae.triggers, true, 0, true, 'zero_icd', 0, STRONG_GAUGE_UNITS, ae.modifiers);
+                }
+              });
+              if (this.boss && this.boss.alive && Math.hypot(this.boss.x - blastX, this.boss.z - ae.z) <= blastR + 2.2) {
+                this.damageBoss(blastDmg * 1.35, ae.element, 0, STRONG_GAUGE_UNITS, false, ae.modifiers, ae.triggers);
+              }
+            }
+          });
         }
-        // Fire Vortex expiry burst + Lv3/Lv5 Branch A 「太古炎炉 -> 红莲业火阵」 & Lv5 Branch B 「焚天火海」
+        // Vortex expiry burst matching vortex's true element!
         if (ae.kind === 'vortex') {
-          this.flipbookExplosions.spawnExplosion(ae.x, 1.5, ae.z, ae.radius * 1.2, 0xff5a26, 0.44);
-          this.spawnShockwave(ae.x, ae.z, ae.radius * 1.15, 0xff7833);
-          const isFurnaceLv5 = ae.branch === 'vortex_furnace' && (ae.level ?? 1) >= 5;
-          if ((ae.level ?? 1) >= 5 || ae.branch === 'vortex_furnace') {
+          this.flipbookExplosions.spawnExplosion(ae.x, 1.5, ae.z, ae.radius * 1.2, expHex, 0.44);
+          this.spawnShockwave(ae.x, ae.z, ae.radius * 1.15, ae.secondaryHex ?? expHex);
+          const isFurnaceLv5 = (ae.branch === 'vortex_furnace' || ae.branch === 'dao_lotus_furnace_a') && (ae.level ?? 1) >= 5;
+          if (ae.element === 'fire' && ((ae.level ?? 1) >= 5 || ae.branch === 'vortex_furnace' || ae.branch === 'dao_lotus_furnace_a')) {
             const meteorCount = isFurnaceLv5 ? 5 : 3;
+            const prevCast = this.activeCastSourceKey;
+            this.activeCastSourceKey = ae.sourceKey ?? null;
             for (let k = 0; k < meteorCount; k++) {
               const ang = (k / meteorCount) * Math.PI * 2 + Math.random() * 0.5;
               this.spawnMeteorEffect({
@@ -8415,48 +10391,74 @@ export class Xianxia3DEngine {
                 delay: 0.34 + k * 0.1,
                 radius: 4.2,
                 damage: Math.round(ae.damage * 2.1),
-                element: 'fire',
-                primaryHex: 0xff5a26,
-                secondaryHex: 0xfde047,
+                element: ae.element,
+                secondaryElement: expSecEl,
+                primaryHex: expHex,
+                secondaryHex: ae.secondaryHex ?? 0xfde047,
+                modifiers: ae.modifiers,
                 triggers: ae.triggers,
               });
             }
+            this.activeCastSourceKey = prevCast;
           }
-          // Lv.5 Branch A Capstone 「红莲业火阵」: implode burning demons inside furnace for 280% burst true damage!
           if (isFurnaceLv5) {
             const detR = ae.radius * 1.25;
-            this.minionGrid.queryRadius(ae.x, ae.z, detR, (mIdx) => {
-              const m = this.minions[mIdx];
-              if (m.alive && !m.dying && m.burnTimer > 0 && Math.hypot(m.x - ae.x, m.z - ae.z) <= detR) {
-                const burnBurst = Math.round(ae.damage * 2.8);
-                m.burnTimer = 0;
-                this.damageMinion(mIdx, burnBurst, 'fire', 8.0, 4.5, ae.triggers, false);
-              }
+            this.withDamageSource(ae.sourceKey, () => {
+              this.minionGrid.queryRadius(ae.x, ae.z, detR, (mIdx) => {
+                const m = this.minions[mIdx];
+                if (m.alive && !m.dying && m.burnTimer > 0 && Math.hypot(m.x - ae.x, m.z - ae.z) <= detR) {
+                  const burnBurst = Math.round(ae.damage * 2.8);
+                  m.burnTimer = 0;
+                  this.damageMinion(mIdx, burnBurst, ae.element, 8.0, 4.5, ae.triggers, false);
+                }
+              });
             });
             this.addPop(ae.x, 3.2, ae.z, '🌋 红莲业火阵 · 业火坍缩!', '#f97316', 1.25, 'synergy');
           }
         }
-        // Trigger: on_expire_nova!
+        // Universal Trigger: on_expire_nova (all persistent/traveling area carriers, firing secondary element!)
         if (
           ae.triggers.includes('on_expire_nova') &&
-          (ae.kind === 'vortex' || ae.kind === 'black_hole' || ae.kind === 'ice_dragon' || ae.kind === 'sword_domain')
+          (ae.kind === 'vortex' ||
+            ae.kind === 'black_hole' ||
+            ae.kind === 'ice_dragon' ||
+            ae.kind === 'sword_domain' ||
+            ae.kind === 'frost_wave' ||
+            ae.kind === 'grand_sword')
         ) {
-          this.fireExpireNova(ae.x, ae.z, ae.damage, ae.element);
+          this.fireExpireNova(
+            Math.max(-15, Math.min(24, ae.x)),
+            Math.max(-11, Math.min(11, ae.z)),
+            ae.damage,
+            expSecEl,
+            ae.sourceKey,
+            ae.branch === 'dao_armillary_void_b' ? 16 : 12
+          );
         }
+        ae.disposed = true;
         this.scene.remove(ae.mesh);
         disposeVfxObject(ae.mesh);
         if (ae.dragonRibbon) {
           this.scene.remove(ae.dragonRibbon.mesh);
           ae.dragonRibbon.dispose();
         }
-        this.areaEffects.splice(i, 1);
       }
     }
+    // Zero-GC in-place compaction of disposed areaEffects (safe alongside newly pushed effects past areaSnapLen!)
+    let aeWriteIdx = 0;
+    for (let i = 0; i < this.areaEffects.length; i++) {
+      const item = this.areaEffects[i];
+      if (!item.disposed) {
+        this.areaEffects[aeWriteIdx++] = item;
+      }
+    }
+    this.areaEffects.length = aeWriteIdx;
 
     // 10. Instanced Dash Ghosts (0-GC single DrawCall!)
     this.dashGhosts.update(dt);
 
-    // 11. Minions (+ Fusion 「九霄极导天狱」 superconductive ice river aura!)
+    // 11. Minions (+ Fusion 「九霄极导天狱」 superconductive ice river aura + Gate I-Frame decay!)
+    if (this.gateHitIFrame > 0) this.gateHitIFrame = Math.max(0, this.gateHitIFrame - dt);
     const hasIceThunderFusion = this.activeFusions.has('fusion_ice_thunder');
     let fusionZapTick = false;
     if (hasIceThunderFusion) {
@@ -8505,6 +10507,16 @@ export class Xianxia3DEngine {
 
       if (m.freezeTimer > 0) {
         m.freezeTimer -= dt;
+        // Rune 「玄冰蚀骨」: frozen demons lose % max HP per second (capped at 4x attack chassis on elites!)
+        if (this.appliedMetaBonuses.frostPercentHp > 0) {
+          const frostCapPerSec = 4 * 45 * this.appliedMetaBonuses.damageMult;
+          const frostDot = Math.min(frostCapPerSec, m.maxHp * this.appliedMetaBonuses.frostPercentHp) * dt;
+          m.hp -= frostDot;
+          if (m.hp <= 0) {
+            this.damageMinion(i, Math.max(10, Math.round(frostDot * 4)), 'water', 2, 1.2, [], false);
+            continue;
+          }
+        }
         if (fusionZapTick && this.elementalField.isOnIce(m.x, m.z)) {
           m.fragileTimer = Math.max(m.fragileTimer, 5.2);
           m.shockTimer = Math.max(m.shockTimer, 0.35);
@@ -8544,6 +10556,40 @@ export class Xianxia3DEngine {
                 sizeMax: 0.85,
               });
             }
+          } else if (m.behaviorTag === 'heal_pulse') {
+            // Ch.16+ 「噬灵妖花」: heals nearby demons with emerald life-tether unless suppressed by Fire burning!
+            m.behaviorTimer -= dt;
+            if (m.behaviorTimer <= 0 && m.burnTimer <= 0) {
+              m.behaviorTimer = 3.8;
+              this.spawnShockwave(m.x, m.z, 4.2, 0x34d399);
+              let tethersLeft = 3;
+              this.minionGrid.queryRadius(m.x, m.z, 4.4, (hIdx) => {
+                const ally = this.minions[hIdx];
+                if (ally.alive && !ally.dying && ally.hp < ally.maxHp && Math.hypot(ally.x - m.x, ally.z - m.z) <= 4.4) {
+                  ally.hp = Math.min(ally.maxHp, ally.hp + Math.round(ally.maxHp * 0.06));
+                  if (tethersLeft > 0) {
+                    tethersLeft--;
+                    this.beamPool.spawnTether(m.x, 1.1, m.z, ally.x, 1.0, ally.z, 0x34d399, 0.75, 0.16, 0.34);
+                  }
+                }
+              });
+            }
+          } else if (m.behaviorTag === 'void_phase') {
+            // Ch.26+ 「虚空裂隙使」: periodic void phase-step with violet lightning-warp tether unless shocked!
+            m.behaviorTimer -= dt;
+            if (m.behaviorTimer <= 0 && m.shockTimer <= 0) {
+              m.behaviorTimer = 3.4;
+              const prevX = m.x;
+              const prevZ = m.z;
+              m.x = Math.max(ARENA_BOUNDS.gateX + 2.4, m.x - 3.0);
+              this.beamPool.spawnTether(prevX, 1.0, prevZ, m.x, 1.0, m.z, 0x818cf8, 0.9, 0.2, 0.28);
+              this.glowBursts.emitBurst(m.x, 0.95, m.z, 0x6366f1, 5, {
+                speedMin: 3,
+                speedMax: 9,
+                sizeMin: 0.5,
+                sizeMax: 0.9,
+              });
+            }
           }
         }
       }
@@ -8562,12 +10608,20 @@ export class Xianxia3DEngine {
       m.z = Math.max(ARENA_BOUNDS.minZ, Math.min(ARENA_BOUNDS.maxZ, m.z));
 
       if (this.heroInvuln <= 0 && Math.hypot(m.x - this.heroX, m.z - this.heroZ) < 0.85) {
-        this.heroHp = Math.max(0, this.heroHp - 5);
-        this.heroInvuln = 0.55;
+        if (this.runMode !== 'mine') {
+          this.gateHp = Math.max(this.runMode === 'boss_trial' ? 1 : 0, this.gateHp - 4);
+          this.heroHp = this.gateHp;
+          this.gateFlash = 0.65;
+        }
+        this.heroInvuln = 0.6;
         this.triggerShake(0.14, 0.35);
         platform.vibrate('light');
-        if (this.heroHp <= 0) {
-          this.triggerDefeat();
+        if (this.gateHp <= 0) {
+          if (this.runMode === 'mine' || this.runMode === 'boss_trial') {
+            this.completeDungeonVictory();
+          } else {
+            this.triggerDefeat();
+          }
           return;
         }
       }
@@ -8588,6 +10642,15 @@ export class Xianxia3DEngine {
           }
           continue;
         }
+        // Single-frame multi-minion burst protection (Gate I-Frame §6.3)
+        if (this.gateHitIFrame > 0) {
+          if (isTowerElite) {
+            m.x = ARENA_BOUNDS.gateX + 4.5;
+            m.vx = 9;
+          }
+          continue;
+        }
+        this.gateHitIFrame = 0.08;
         const gateDmgScale =
           Math.max(0.25, 1 - this.appliedMetaBonuses.beastGateDmgReduction) *
           (this.runMode === 'boss_trial' ? 0.3 : 1.0);
@@ -8623,6 +10686,23 @@ export class Xianxia3DEngine {
       }
       if (b.hitFlash > 0) b.hitFlash -= dt;
       if (b.burnAntiHealTimer > 0) b.burnAntiHealTimer -= dt;
+      if (b.frostChillTimer > 0) {
+        b.frostChillTimer = Math.max(0, b.frostChillTimer - dt);
+        // GF-19-06: Rune 「玄冰蚀骨」 ticks % max HP true damage on chilled Bosses, strictly capped at 4x attack chassis/s!
+        if (this.appliedMetaBonuses.frostPercentHp > 0 && b.alive) {
+          const bossFrostCapPerSec = 4 * 45 * this.appliedMetaBonuses.damageMult;
+          const frostDps = Math.min(bossFrostCapPerSec, b.maxHp * this.appliedMetaBonuses.frostPercentHp);
+          const frostTickDmg = Math.max(0, frostDps * dt);
+          if (frostTickDmg > 0) {
+            if (this.runMode === 'boss_trial') {
+              this.bossTrialDamage += frostTickDmg;
+            } else {
+              b.hp = Math.max(1, b.hp - frostTickDmg);
+            }
+            this.recordRunDamage(frostTickDmg, 'water', false);
+          }
+        }
+      }
       const tenacityDecay = Math.exp(-2.2 * dt);
       b.recentHpDmg *= tenacityDecay;
       b.recentShieldDmg *= tenacityDecay;
@@ -8660,15 +10740,17 @@ export class Xianxia3DEngine {
         } else if (b.spec.trait === 'day_night_shift' && b.traitTimer <= 0) {
           b.traitTimer = 8.0;
           b.isDayPhase = !b.isDayPhase;
+          // Dynamic weakness shift (§4.1): Day weak to Water, Night weak to Thunder!
+          b.weakness = b.isDayPhase ? 'water' : 'thunder';
           if (b.isDayPhase) {
             this.elementalField.paintCircle('fire', b.x - 2.5, b.z, 5.0, 0.92);
             this.spawnShockwave(b.x, b.z, 7.5, 0xfacc15);
             this.spawnBossTelegraph(this.heroX, this.heroZ, 3.0);
             this.spawnBossTelegraph(Math.max(-15, b.x - 6), -b.z * 0.5, 2.8);
-            this.addPop(b.x, 6.6, b.z, '☀️ 烛阴睁目 · 昼态易伤+20%!', '#facc15', 1.24, 'boss_counter');
+            this.addPop(b.x, 6.6, b.z, '☀️ 烛阴睁目 · 昼态惧💧水 · 易伤+20%!', '#facc15', 1.24, 'boss_counter');
           } else {
             this.spawnShockwave(b.x, b.z, 6.8, 0x6366f1);
-            this.addPop(b.x, 6.6, b.z, '🌙 烛阴瞑目 · 夜态减伤疾冲!', '#a5b4fc', 1.22, 'boss_counter');
+            this.addPop(b.x, 6.6, b.z, '🌙 烛阴瞑目 · 夜态惧⚡雷 · 疾冲!', '#a5b4fc', 1.22, 'boss_counter');
           }
         } else if (b.spec.trait === 'devour_vortex' && b.traitTimer <= 0) {
           b.traitTimer = 6.5;
@@ -8724,10 +10806,21 @@ export class Xianxia3DEngine {
             this.bossGateShieldGrace = 1.25;
             b.x = Math.min(ARENA_BOUNDS.maxX - 2, b.x + 3.2);
           } else {
+            const stageGateMult =
+              this.runMode === 'tower'
+                ? computeChapterGateDamageMult(Math.min(30, Math.max(1, Math.ceil(this.towerFloor / 3.3))))
+                : this.runMode === 'weekly_trial'
+                  ? computeChapterGateDamageMult(13)
+                  : this.runMode === 'boss_trial'
+                    ? computeChapterGateDamageMult(15)
+                    : getStageSpec(this.currentStageId).gateDamageMult;
             const bossGateScale =
               Math.max(0.25, 1 - this.appliedMetaBonuses.beastGateDmgReduction) *
               (this.runMode === 'boss_trial' ? 0.25 : 1.0);
-            this.gateHp = Math.max(this.runMode === 'boss_trial' ? 1 : 0, this.gateHp - 8 * bossGateScale * dt);
+            this.gateHp = Math.max(
+              this.runMode === 'boss_trial' ? 1 : 0,
+              this.gateHp - 8 * stageGateMult * bossGateScale * dt
+            );
             this.gateFlash = 0.7;
             if (this.gateHp <= 0) {
               this.triggerDefeat();
@@ -8796,12 +10889,21 @@ export class Xianxia3DEngine {
           sizeMax: 1.45,
         });
         if (this.heroInvuln <= 0 && Math.hypot(this.heroX - tg.x, this.heroZ - tg.z) <= tg.radius) {
-          this.heroHp = Math.max(0, this.heroHp - 18);
-          this.heroInvuln = 0.7;
+          if (this.runMode !== 'mine' && !this.tryAbsorbGateHitWithShield(this.heroZ)) {
+            const tgDmg = Math.max(14, Math.round(this.gateMaxHp * 0.14));
+            this.gateHp = Math.max(this.runMode === 'boss_trial' ? 1 : 0, this.gateHp - tgDmg);
+            this.heroHp = this.gateHp;
+            this.gateFlash = 1.0;
+            this.addPop(this.heroX, 2.8, this.heroZ, `-${tgDmg} 破招格挡!`, '#ff6b6b', 1.1);
+          }
+          this.heroInvuln = 0.75;
           this.triggerShake(0.28, 0.7);
-          this.addPop(this.heroX, 2.8, this.heroZ, '-18 闪避!', '#ff6b6b', 1.1);
-          if (this.heroHp <= 0) {
-            this.triggerDefeat();
+          if (this.gateHp <= 0) {
+            if (this.runMode === 'mine' || this.runMode === 'boss_trial') {
+              this.completeDungeonVictory();
+            } else {
+              this.triggerDefeat();
+            }
             return;
           }
         }
@@ -8853,9 +10955,8 @@ export class Xianxia3DEngine {
       const dx = this.heroX - g.x;
       const dz = this.heroZ - g.z;
       const dist = Math.hypot(dx, dz);
-      if (g.kind === 'orb') {
-        g.magnetized = true;
-      } else if (dist < magnetRadius) {
+      // Route A: Auto-magnetize all XP crystals globally 0.35s after scatter so player never chases orbs!
+      if (g.kind === 'orb' || g.life >= 0.35 || dist < magnetRadius) {
         g.magnetized = true;
       }
 
@@ -8937,60 +11038,123 @@ export class Xianxia3DEngine {
     const tx = nearest ? nearest.x : Math.min(20, this.heroX + 10);
     const tz = nearest ? nearest.z : this.heroZ;
 
-    if (beastId === 'ice_tiger') {
-      this.elementalField.paintCircle('water', tx, tz, 5.6, 1.0);
-      this.spawnShockwave(tx, tz, 6.2, 0x38bdf8);
-      this.beamPool.spawnTether(bx, 2.0, bz, tx, 1.2, tz, 0x67e8f9, 1.2, 0.36, 0.32);
-      this.minionGrid.queryRadius(tx, tz, 6.2, (i) => {
-        const m = this.minions[i];
-        if (m.alive && !m.dying && Math.hypot(m.x - tx, m.z - tz) <= 6.2) {
-          this.damageMinion(i, baseDmg, 'water', 4.5, 2.0, []);
+    this.activeDamageSourceOverride = 'beast';
+    try {
+      if (beastId === 'ice_tiger') {
+        this.elementalField.paintCircle('water', tx, tz, 5.6, 1.0);
+        this.spawnShockwave(tx, tz, 6.2, 0x38bdf8);
+        this.beamPool.spawnTether(bx, 2.0, bz, tx, 1.2, tz, 0x67e8f9, 1.2, 0.36, 0.32);
+        this.minionGrid.queryRadius(tx, tz, 6.2, (i) => {
+          const m = this.minions[i];
+          if (m.alive && !m.dying && Math.hypot(m.x - tx, m.z - tz) <= 6.2) {
+            this.damageMinion(i, baseDmg, 'water', 4.5, 2.0, []);
+          }
+        });
+        if (this.boss && this.boss.alive && Math.hypot(this.boss.x - tx, this.boss.z - tz) <= 8.5) {
+          this.damageBoss(Math.round(baseDmg * 1.45), 'water', 0, STRONG_GAUGE_UNITS * 1.6, true);
         }
-      });
-      if (this.boss && this.boss.alive && Math.hypot(this.boss.x - tx, this.boss.z - tz) <= 8.5) {
-        this.damageBoss(Math.round(baseDmg * 1.45), 'water', 0, STRONG_GAUGE_UNITS * 1.6, true);
+        this.addPop(bx, 3.2, bz, `${spec.icon} ${spec.name} · ${spec.activeName}!`, spec.accent, 1.15, 'synergy');
+      } else if (beastId === 'thunder_roc') {
+        this.execLightningChain({
+          originX: bx,
+          originZ: bz,
+          maxTargets: 4 + Math.min(3, star - 1),
+          damage: Math.round(baseDmg * 1.15),
+          element: 'thunder',
+          colorHex: 0xc084fc,
+          range: 24,
+          level: Math.max(2, star),
+          branchCount: 2,
+        });
+        this.addPop(bx, 3.2, bz, `${spec.icon} ${spec.name} · ${spec.activeName}!`, spec.accent, 1.15, 'synergy');
+      } else if (beastId === 'flame_phoenix') {
+        this.elementalField.paintCircle('fire', tx, tz, 5.2, 1.0);
+        this.spawnShockwave(tx, tz, 6.6, 0xf97316);
+        this.flipbookExplosions.spawnExplosion(tx, 1.3, tz, 5.8, 0xff6b2c, 0.42);
+        this.gateHp = Math.min(this.gateMaxHp, this.gateHp + Math.max(1, Math.round(this.gateMaxHp * 0.04)));
+        this.minionGrid.queryRadius(tx, tz, 6.4, (i) => {
+          const m = this.minions[i];
+          if (m.alive && !m.dying && Math.hypot(m.x - tx, m.z - tz) <= 6.4) {
+            this.damageMinion(i, Math.round(baseDmg * 1.1), 'fire', 5.2, 2.4, []);
+          }
+        });
+        if (this.boss && this.boss.alive && Math.hypot(this.boss.x - tx, this.boss.z - tz) <= 8.5) {
+          this.damageBoss(Math.round(baseDmg * 1.3), 'fire', 0, STRONG_GAUGE_UNITS, true);
+        }
+        this.addPop(bx, 3.2, bz, `${spec.icon} ${spec.name} · 护阵回春 +4%!`, spec.accent, 1.15, 'synergy');
+      } else if (beastId === 'wood_tortoise') {
+        this.elementalField.paintCircle('wood', tx, tz, 5.2, 0.95);
+        this.spawnShockwave(tx, tz, 5.6, 0x4ade80);
+        this.spawnBloomSeed(tx - 1.4, tz + 1.1);
+        this.spawnBloomSeed(tx + 1.4, tz - 1.1);
+        this.minionGrid.queryRadius(tx, tz, 5.6, (i) => {
+          const m = this.minions[i];
+          if (m.alive && !m.dying && Math.hypot(m.x - tx, m.z - tz) <= 5.6) {
+            this.damageMinion(i, Math.round(baseDmg * 0.85), 'wood', 3.0, 1.4, []);
+          }
+        });
+        this.addPop(bx, 3.2, bz, `${spec.icon} ${spec.name} · 催生双灵丹!`, spec.accent, 1.15, 'synergy');
+      } else if (beastId === 'gold_qilin') {
+        this.spawnShockwave(tx, tz, 6.4, 0xfacc15);
+        this.slashArcs.spawnCrossSlash(tx, 1.5, tz, 5.4, 0xfacc15);
+        this.minionGrid.queryRadius(tx, tz, 6.4, (i) => {
+          const m = this.minions[i];
+          if (m.alive && !m.dying && Math.hypot(m.x - tx, m.z - tz) <= 6.4) {
+            m.fragileTimer = Math.max(m.fragileTimer, 4.5);
+            this.damageMinion(i, Math.round(baseDmg * 1.22), 'metal', 5.4, 2.2, []);
+          }
+        });
+        if (this.boss && this.boss.alive && Math.hypot(this.boss.x - tx, this.boss.z - tz) <= 9.0) {
+          this.damageBoss(Math.round(baseDmg * 1.5), 'metal', 0.25, STRONG_GAUGE_UNITS * 1.4, true);
+        }
+        this.addPop(bx, 3.2, bz, `${spec.icon} ${spec.name} · 太白麒麟印!`, spec.accent, 1.15, 'synergy');
+      } else if (beastId === 'void_kunpeng') {
+        this.spawnShockwave(tx, tz, 7.2, 0x818cf8);
+        this.flipbookExplosions.spawnExplosion(tx, 1.4, tz, 6.2, 0x818cf8, 0.44);
+        this.minionGrid.queryRadius(tx, tz, 7.4, (i) => {
+          const m = this.minions[i];
+          if (m.alive && !m.dying && Math.hypot(m.x - tx, m.z - tz) <= 7.4) {
+            m.x += (tx - m.x) * 0.35;
+            m.z += (tz - m.z) * 0.35;
+            this.damageMinion(i, Math.round(baseDmg * 1.12), 'void', 2.0, 2.6, []);
+          }
+        });
+        if (this.boss && this.boss.alive && Math.hypot(this.boss.x - tx, this.boss.z - tz) <= 9.0) {
+          this.damageBoss(Math.round(baseDmg * 1.4), 'void', 0.15, STRONG_GAUGE_UNITS * 1.4, true);
+        }
+        this.addPop(bx, 3.2, bz, `${spec.icon} ${spec.name} · 北冥星涡!`, spec.accent, 1.15, 'synergy');
+      } else if (beastId === 'earth_xuanwu') {
+        this.spawnShockwave(tx, tz, 6.8, 0xd99b43);
+        this.spawnImpactDecal(tx, tz, 5.2, 0xd99b43);
+        this.gateHp = Math.min(this.gateMaxHp, this.gateHp + Math.max(2, Math.round(this.gateMaxHp * 0.05)));
+        this.minionGrid.queryRadius(tx, tz, 6.8, (i) => {
+          const m = this.minions[i];
+          if (m.alive && !m.dying && Math.hypot(m.x - tx, m.z - tz) <= 6.8) {
+            m.squash = 0.25;
+            this.damageMinion(i, Math.round(baseDmg * 1.05), 'earth', 6.0, 3.0, []);
+          }
+        });
+        if (this.boss && this.boss.alive && Math.hypot(this.boss.x - tx, this.boss.z - tz) <= 9.0) {
+          this.damageBoss(Math.round(baseDmg * 1.45), 'earth', 0, STRONG_GAUGE_UNITS * 1.7, true);
+        }
+        this.addPop(bx, 3.2, bz, `${spec.icon} ${spec.name} · 镇山护阵 +5%!`, spec.accent, 1.15, 'synergy');
+      } else if (beastId === 'azure_dragon') {
+        this.elementalField.paintCircle('water', tx, tz, 4.8, 0.85);
+        this.execLightningChain({
+          originX: bx,
+          originZ: bz,
+          maxTargets: 5 + Math.min(3, star - 1),
+          damage: Math.round(baseDmg * 1.2),
+          element: 'thunder',
+          colorHex: 0x2dd4bf,
+          range: 26,
+          level: Math.max(2, star),
+          branchCount: 2,
+        });
+        this.addPop(bx, 3.2, bz, `${spec.icon} ${spec.name} · 青霄风雷吟!`, spec.accent, 1.15, 'synergy');
       }
-      this.addPop(bx, 3.2, bz, `${spec.icon} ${spec.name} · ${spec.activeName}!`, spec.accent, 1.15, 'synergy');
-    } else if (beastId === 'thunder_roc') {
-      this.execLightningChain({
-        originX: bx,
-        originZ: bz,
-        maxTargets: 4 + Math.min(3, star - 1),
-        damage: Math.round(baseDmg * 1.15),
-        element: 'thunder',
-        colorHex: 0xc084fc,
-        range: 24,
-        level: Math.max(2, star),
-        branchCount: 2,
-      });
-      this.addPop(bx, 3.2, bz, `${spec.icon} ${spec.name} · ${spec.activeName}!`, spec.accent, 1.15, 'synergy');
-    } else if (beastId === 'flame_phoenix') {
-      this.elementalField.paintCircle('fire', tx, tz, 5.2, 1.0);
-      this.spawnShockwave(tx, tz, 6.6, 0xf97316);
-      this.flipbookExplosions.spawnExplosion(tx, 1.3, tz, 5.8, 0xff6b2c, 0.42);
-      this.gateHp = Math.min(this.gateMaxHp, this.gateHp + Math.max(1, Math.round(this.gateMaxHp * 0.04)));
-      this.minionGrid.queryRadius(tx, tz, 6.4, (i) => {
-        const m = this.minions[i];
-        if (m.alive && !m.dying && Math.hypot(m.x - tx, m.z - tz) <= 6.4) {
-          this.damageMinion(i, Math.round(baseDmg * 1.1), 'fire', 5.2, 2.4, []);
-        }
-      });
-      if (this.boss && this.boss.alive && Math.hypot(this.boss.x - tx, this.boss.z - tz) <= 8.5) {
-        this.damageBoss(Math.round(baseDmg * 1.3), 'fire', 0, STRONG_GAUGE_UNITS, true);
-      }
-      this.addPop(bx, 3.2, bz, `${spec.icon} ${spec.name} · 护阵回春 +4%!`, spec.accent, 1.15, 'synergy');
-    } else if (beastId === 'wood_tortoise') {
-      this.elementalField.paintCircle('wood', tx, tz, 5.2, 0.95);
-      this.spawnShockwave(tx, tz, 5.6, 0x4ade80);
-      this.spawnBloomSeed(tx - 1.4, tz + 1.1);
-      this.spawnBloomSeed(tx + 1.4, tz - 1.1);
-      this.minionGrid.queryRadius(tx, tz, 5.6, (i) => {
-        const m = this.minions[i];
-        if (m.alive && !m.dying && Math.hypot(m.x - tx, m.z - tz) <= 5.6) {
-          this.damageMinion(i, Math.round(baseDmg * 0.85), 'wood', 3.0, 1.4, []);
-        }
-      });
-      this.addPop(bx, 3.2, bz, `${spec.icon} ${spec.name} · 催生双灵丹!`, spec.accent, 1.15, 'synergy');
+    } finally {
+      this.activeDamageSourceOverride = null;
     }
   }
 
@@ -9227,12 +11391,14 @@ export class Xianxia3DEngine {
           triggers: ['on_kill_explode'],
         });
         this.addPop(fe.x, 3.6, fe.z, '🗡️ 唤醒上古剑碑 · 剑塔助阵 + 剑雨!', '#67e8f9', 1.3, 'boss_counter');
+        this.tryDropDaoScrollClue('metal', '唤醒上古剑碑');
         break;
       }
       case 'demon_altar': {
         sectMeta.grantStones(20);
         this.spawnMinion(Math.min(20, fe.x + 3.0), fe.z, true);
         this.addPop(fe.x, 3.6, fe.z, '🗿 解封古妖将 (+20 灵石 · 斩杀掉灵匣!)', '#fb7185', 1.3, 'boss_counter');
+        this.tryDropDaoScrollClue('fire', '解封魔碑');
         break;
       }
       case 'spirit_spring': {
@@ -9240,6 +11406,7 @@ export class Xianxia3DEngine {
         this.gateHp = Math.min(this.gateMaxHp, this.gateHp + Math.round(this.gateMaxHp * 0.25));
         this.elementalField.paintCircle('water', fe.x, fe.z, 6.5, 1.0);
         this.addPop(fe.x, 3.6, fe.z, '💧 护山灵泉回元 +25% · 铺开冰水脉!', '#34d399', 1.3, 'boss_counter');
+        this.tryDropDaoScrollClue('water', '沐浴护山灵泉');
         break;
       }
       case 'thunder_pylon': {
@@ -9250,6 +11417,7 @@ export class Xianxia3DEngine {
           this.strikeSkyLightning(fe.x + Math.cos(ang) * 4.5, fe.z + Math.sin(ang) * 4.5, tDmg);
         }
         this.addPop(fe.x, 3.6, fe.z, '⚡ 九霄雷桩引雷 · 12 秒施法急速!', '#c084fc', 1.3, 'boss_counter');
+        this.tryDropDaoScrollClue('thunder', '引动九霄雷桩');
         break;
       }
       case 'golden_bounty_imp': {
@@ -9266,6 +11434,7 @@ export class Xianxia3DEngine {
         }
         this.addPop(fe.x, 3.8, fe.z, '🌀 黄金财宝裂隙！法宝图纸 +1 · 剑心满盈!', '#e879f9', 1.38, 'boss_counter');
         this.events.onToast('🌀 收获罕见【黄金财宝裂隙】：法宝图纸 +1、太极剑心直接满盈！');
+        this.tryDropDaoScrollClue('void', '探索黄金财宝裂隙');
         break;
       }
     }
@@ -9310,16 +11479,19 @@ export class Xianxia3DEngine {
 
   private spawnDashGhost(): void {
     const dashHex = this.dashElement ? ELEMENT_META[this.dashElement].colorHex : 0x7ef9ff;
+    const progress = 1 - Math.max(0, this.dashTimer / 0.26);
+    const waveX = this.heroX + this.dashDirX * (2.0 + progress * 6.5);
+    const waveZ = this.heroZ + this.dashDirZ * (2.0 + progress * 6.5);
     this.dashGhosts.spawn(
-      this.heroX,
-      1.0,
-      this.heroZ,
+      waveX,
+      1.05,
+      waveZ,
       dashHex,
-      0.28,
-      Math.atan2(this.dashDirZ, this.dashDirX),
-      1.0
+      0.32,
+      -Math.atan2(this.dashDirZ, this.dashDirX),
+      1.25 + progress * 0.45
     );
-    this.glowBursts.emitTrail(this.heroX, 1.0, this.heroZ, dashHex, 1.45);
+    this.glowBursts.emitTrail(waveX, 1.0, waveZ, dashHex, 1.45);
   }
 
   /** Rune Affix 「护山玄盾」: completely absorbs the first N gate hits with golden shockwave & knockback! */
@@ -9351,24 +11523,28 @@ export class Xianxia3DEngine {
     if (this.ended) return;
     this.ended = true;
     this.paused = true;
-    // Free-entry Sword Tower defeat does not award main-stage consolation stones or pollute bestWave
+    // Free-entry Sword Tower defeat does not award main-stage consolation stones; guard against double payout after revive
     let totalEarned = 0;
-    if (this.runMode === 'weekly_trial') {
-      const elapsedSec = Math.max(1, this.elapsed - this.runStartElapsed);
-      const wRes = dungeonStore.recordWeeklyTrialCompletion(elapsedSec, this.maxCausalComboThisRun, false);
-      totalEarned = wRes.stonesGained;
-    } else if (this.runMode === 'stage') {
-      const runRes = sectMeta.recordRun(
-        this.kills,
-        this.wave,
-        this.bossKillsThisRun,
-        this.maxCausalComboThisRun
-      );
-      const bonusStones = Math.round(runRes.earnedStones * this.appliedMetaBonuses.stoneGainBonus);
-      if (bonusStones > 0) {
-        sectMeta.grantStones(bonusStones);
+    if (!this.defeatRewardsGranted) {
+      this.defeatRewardsGranted = true;
+      if (this.runMode === 'weekly_trial') {
+        const elapsedSec = Math.max(1, this.elapsed - this.runStartElapsed);
+        const wRes = dungeonStore.recordWeeklyTrialCompletion(elapsedSec, this.maxCausalComboThisRun, false);
+        totalEarned = wRes.stonesGained;
+      } else if (this.runMode === 'stage') {
+        const runRes = sectMeta.recordRun(
+          this.kills,
+          this.wave,
+          this.bossKillsThisRun,
+          this.maxCausalComboThisRun
+        );
+        const bonusStones = Math.round(runRes.earnedStones * this.appliedMetaBonuses.stoneGainBonus);
+        if (bonusStones > 0) {
+          sectMeta.grantStones(bonusStones);
+        }
+        totalEarned = runRes.earnedStones + bonusStones;
       }
-      totalEarned = runRes.earnedStones + bonusStones;
+      this.defeatStonesAlreadyPaid = totalEarned;
     }
     compendium.flush();
     platform.setKeepScreenOn(false);
@@ -9397,6 +11573,9 @@ export class Xianxia3DEngine {
                 ? `dungeon_weekly_${this.weeklySpec?.weekKey ?? 'cur'}`
                 : this.currentStageId,
     });
+    if (this.customSpell && this.runDamageBySource.custom > 0) {
+      spellCodex.recordBattleStats(this.customSpell.id, this.runDamageBySource.custom, this.kills);
+    }
     this.pushHud();
     this.events.onGameOver(
       this.kills,
@@ -9461,6 +11640,22 @@ export class Xianxia3DEngine {
         tintArr[s3] = 1.32;
         tintArr[s3 + 1] = 1.12;
         tintArr[s3 + 2] = 0.55;
+      } else if (m.behaviorTag === 'heal_pulse') {
+        // VFX-05: Ch.16 「噬灵妖花」 vibrant emerald-jade bioluminescent breath tint
+        const pulse = 0.92 + 0.16 * Math.sin(this.elapsed * 5.2 + i);
+        tintArr[s3] = 0.56 * pulse;
+        tintArr[s3 + 1] = 1.38 * pulse;
+        tintArr[s3 + 2] = 0.72 * pulse;
+      } else if (m.behaviorTag === 'void_phase') {
+        // VFX-05: Ch.26 「虚空裂隙使」 abyssal violet phase-shimmer tint
+        const flicker = 0.88 + 0.2 * Math.sin(this.elapsed * 9.0 + i);
+        tintArr[s3] = 0.76 * flicker;
+        tintArr[s3 + 1] = 0.54 * flicker;
+        tintArr[s3 + 2] = 1.48 * flicker;
+      } else if (m.behaviorTag === 'rock_shell') {
+        tintArr[s3] = 1.18;
+        tintArr[s3 + 1] = 1.04;
+        tintArr[s3 + 2] = 0.76;
       } else {
         tintArr[s3] = 1.0;
         tintArr[s3 + 1] = 1.0;
@@ -9598,11 +11793,10 @@ export class Xianxia3DEngine {
   }
 
   private updateCamera(dt: number): void {
-    const targetX = this.baseCamPos.x + (this.heroX + 8) * 0.18;
-    const targetZ = this.baseCamPos.z + this.heroZ * 0.14;
-    this.camera.position.x += (targetX - this.camera.position.x) * Math.min(1, dt * 4);
-    this.camera.position.y += (this.baseCamPos.y - this.camera.position.y) * Math.min(1, dt * 4);
-    this.camera.position.z += (targetZ - this.camera.position.z) * Math.min(1, dt * 4);
+    // Route A: 100% locked sanctuary camera (zero slide-walking drift; punchy hit-shake only!)
+    this.camera.position.x += (this.baseCamPos.x - this.camera.position.x) * Math.min(1, dt * 6);
+    this.camera.position.y += (this.baseCamPos.y - this.camera.position.y) * Math.min(1, dt * 6);
+    this.camera.position.z += (this.baseCamPos.z - this.camera.position.z) * Math.min(1, dt * 6);
 
     if (this.shakeTimer > 0) {
       this.shakeTimer = Math.max(0, this.shakeTimer - dt);
@@ -9611,13 +11805,36 @@ export class Xianxia3DEngine {
       this.camera.position.z += (Math.random() - 0.5) * this.shakeMag * Math.min(1, decay);
     }
 
-    this.camera.lookAt(this.camLookAt.x + (this.heroX + 8) * 0.12, 0.2, this.heroZ * 0.08);
+    this.camera.lookAt(this.camLookAt.x, 0.2, this.camLookAt.z);
   }
 
-  private renderHudOverlay(): void {
+  private renderHudOverlay(rawDt = 0.016): void {
+    const hasContent = this.pops.length > 0;
+    if (this.miniGameNative) {
+      // PERF-01: Freeze existing texture when paused (0 texImage2D uploads/s) and throttle combat uploads to <= 25Hz!
+      if (this.paused) {
+        return;
+      }
+      if (!hasContent) {
+        if (this.hudOverlayHadContent) {
+          this.hudCtx.setTransform(1, 0, 0, 1, 0, 0);
+          this.hudCtx.clearRect(0, 0, this.hudCanvas.width, this.hudCanvas.height);
+          this.hudOverlayHadContent = false;
+          if (this.hudOverlayTex) this.hudOverlayTex.needsUpdate = true;
+        }
+        return;
+      }
+      this.hudOverlayThrottleAccum += rawDt;
+      if (this.hudOverlayThrottleAccum < 0.04) {
+        return;
+      }
+      this.hudOverlayThrottleAccum = 0;
+    }
+
     const ctx = this.hudCtx;
+    const hudDpr = this.miniGameNative ? 1.0 : this.dpr;
     ctx.save();
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.setTransform(hudDpr, 0, 0, hudDpr, 0, 0);
     ctx.clearRect(0, 0, this.viewW, this.viewH);
 
     ctx.textAlign = 'center';
@@ -9753,37 +11970,19 @@ export class Xianxia3DEngine {
       drawn++;
     }
 
-    if (!this.onTitleScreen) {
-      const jx = this.joystick.active ? this.joystick.originX : 78;
-      const jy = this.joystick.active ? this.joystick.originY : this.viewH - 78;
-      const kx = this.joystick.active ? jx + this.joystick.dx * 46 : jx;
-      const ky = this.joystick.active ? jy + this.joystick.dz * 46 : jy;
-
-      ctx.save();
-      ctx.globalAlpha = this.joystick.active ? 0.85 : 0.32;
-      ctx.beginPath();
-      ctx.arc(jx, jy, 46, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(12, 30, 38, 0.55)';
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = '#5ce1e6';
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.arc(kx, ky, 19, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(126, 249, 255, 0.78)';
-      ctx.fill();
-      ctx.restore();
-    }
-
     ctx.restore();
+    if (this.miniGameNative) {
+      this.hudOverlayHadContent = hasContent;
+      if (this.hudOverlayTex) this.hudOverlayTex.needsUpdate = true;
+    }
   }
 
   private pushHud(): void {
     const enemyCount = this.minions.reduce((s, m) => s + (m.alive && !m.dying ? 1 : 0), 0);
 
     const hudSlots: SpellSlotHud[] = this.spellSlots.map((slot) => {
-      const brSpec = getBranchSpec(slot.branch);
+      const customPair = slot.slotKey === 'custom' ? (slot.spec.customBranches ?? getDaoRecipeBranches(slot.spec.recipeId)) : null;
+      const brSpec = customPair ? customPair.find((b) => b.id === slot.branch) : getBranchSpec(slot.branch);
       const lv4 = slot.level >= 4 ? getLv4Imprint(slot.slotKey) : null;
       return {
         slotKey: slot.slotKey,
@@ -9810,7 +12009,7 @@ export class Xianxia3DEngine {
     if (!this.customSpell) {
       hudSlots.push({
         slotKey: 'custom',
-        name: 'AI创法',
+        name: '万法参悟',
         icon: '☯️',
         element: 'void',
         level: 0,
@@ -9924,6 +12123,9 @@ export class Xianxia3DEngine {
       bossKillsThisRun: this.bossKillsThisRun,
       stageId: stage.id,
       stageName: stage.name,
+      chapter: stage.chapter,
+      recCombatPower: stage.recCombatPower,
+      playerCombatPower: this.appliedMetaBonuses.combatPower,
       totalWaves: stage.totalWaves,
       endlessMode: this.endlessMode,
       ultimateCharge: Math.floor(this.ultimateCharge),

@@ -1,35 +1,18 @@
 import * as THREE from 'three';
-import {
-  createExplosionFlipbookTexture,
-  createSlashCrescentTexture,
-  createSwordSealTexture,
-} from './textures';
+import { getVfxPbrTexturePack } from './assets';
 
 // ==================== SHARED CACHED TEXTURES & HELPERS ====================
 
-let cachedSlashTex: THREE.CanvasTexture | null = null;
-let cachedExplosionTex: THREE.CanvasTexture | null = null;
-let cachedSealTex: THREE.CanvasTexture | null = null;
-
-function getSlashTexture(): THREE.CanvasTexture {
-  if (!cachedSlashTex) {
-    cachedSlashTex = createSlashCrescentTexture();
-  }
-  return cachedSlashTex;
+function getSlashTexture(): THREE.Texture {
+  return getVfxPbrTexturePack().slashArcBrush;
 }
 
-function getExplosionTexture(): THREE.CanvasTexture {
-  if (!cachedExplosionTex) {
-    cachedExplosionTex = createExplosionFlipbookTexture();
-  }
-  return cachedExplosionTex;
+function getParryWaveTexture(): THREE.Texture {
+  return getVfxPbrTexturePack().parryWaveBrush;
 }
 
-function getSealTexture(): THREE.CanvasTexture {
-  if (!cachedSealTex) {
-    cachedSealTex = createSwordSealTexture('#ffffff');
-  }
-  return cachedSealTex;
+function getSealTexture(): THREE.Texture {
+  return getVfxPbrTexturePack().daoistSeal;
 }
 
 /** Shared scratch objects for zero-GC matrix composition */
@@ -97,6 +80,8 @@ const SLASH_FRAG = /* glsl */ `
     float hotCore = smoothstep(0.55, 0.98, tex.r);
     vec3 col = mix(vColor * tex.rgb, vec3(1.0, 0.99, 0.92), hotCore * 0.48) * vMeta.y;
     gl_FragColor = vec4(col, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
@@ -129,7 +114,7 @@ export class InstancedSlashArcPool {
 
   constructor(scene?: THREE.Scene, maxCount = 28) {
     this.maxCount = Math.max(1, maxCount);
-    this.geometry = new THREE.PlaneGeometry(1, 1);
+    this.geometry = new THREE.PlaneGeometry(1.45, 0.78);
 
     this.colors = new Float32Array(this.maxCount * 3);
     this.metas = new Float32Array(this.maxCount * 4);
@@ -330,6 +315,7 @@ export class InstancedSlashArcPool {
 
   public dispose(): void {
     this.mesh.parent?.remove(this.mesh);
+    this.mesh.dispose();
     this.geometry.dispose();
     this.material.dispose();
   }
@@ -357,16 +343,22 @@ const FLIPBOOK_VERT = /* glsl */ `
 `;
 
 const FLIPBOOK_FRAG = /* glsl */ `
-  uniform sampler2D uMap;
+  uniform sampler2D uMapFire;
+  uniform sampler2D uMapFrost;
+  uniform sampler2D uMapThunderVoid;
+  uniform sampler2D uMapVenomWood;
   varying vec2 vUv;
   varying vec3 vColor;
   varying vec4 vFrameData;
 
-  vec4 sampleFlipbookFrame(float idx, vec2 uv) {
+  vec4 sampleFlipbookFrame(float idx, vec2 uv, float sheet) {
     float col = mod(idx, 4.0);
     float row = floor(idx * 0.25);
-    vec2 cellUv = vec2((col + uv.x) * 0.25, 1.0 - (row + 1.0 - uv.y) * 0.25);
-    return texture2D(uMap, cellUv);
+    vec2 cellUv = vec2(col * 0.25 + 0.002 + uv.x * 0.246, 1.0 - (row + 1.0) * 0.25 + 0.002 + uv.y * 0.246);
+    if (sheet > 2.5) return texture2D(uMapVenomWood, cellUv);
+    if (sheet > 1.5) return texture2D(uMapThunderVoid, cellUv);
+    if (sheet > 0.5) return texture2D(uMapFrost, cellUv);
+    return texture2D(uMapFire, cellUv);
   }
 
   void main() {
@@ -375,16 +367,19 @@ const FLIPBOOK_FRAG = /* glsl */ `
     float f1 = min(15.0, f0 + 1.0);
     float frac = f - f0;
 
-    vec4 s0 = sampleFlipbookFrame(f0, vUv);
-    vec4 s1 = sampleFlipbookFrame(f1, vUv);
+    vec4 s0 = sampleFlipbookFrame(f0, vUv, vFrameData.w);
+    vec4 s1 = sampleFlipbookFrame(f1, vUv, vFrameData.w);
     vec4 tex = mix(s0, s1, frac);
 
     float alpha = tex.a * vFrameData.y;
     if (alpha < 0.015) discard;
 
-    float core = smoothstep(0.58, 0.96, tex.r);
-    vec3 col = mix(vColor * tex.rgb * 1.25, vec3(1.0, 0.97, 0.88), core * 0.55) * vFrameData.z;
+    // Preserve hand-painted Crimson Lotus / Glacial Crystal RGB richness while harmonizing with element tint
+    vec3 tint = mix(vec3(1.0), vColor, 0.42);
+    vec3 col = tex.rgb * tint * 1.24 * vFrameData.z;
     gl_FragColor = vec4(col, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
@@ -409,6 +404,7 @@ export class InstancedFlipbookExplosionPool {
   private readonly colR: Float32Array;
   private readonly colG: Float32Array;
   private readonly colB: Float32Array;
+  private readonly sheetKind: Float32Array;
 
   private activeCount = 0;
   private wasEmpty = true;
@@ -426,9 +422,13 @@ export class InstancedFlipbookExplosionPool {
     this.geometry.setAttribute('aColor', this.colorAttr);
     this.geometry.setAttribute('aFrameData', this.frameAttr);
 
+    const pack = getVfxPbrTexturePack();
     this.material = new THREE.ShaderMaterial({
       uniforms: {
-        uMap: { value: getExplosionTexture() },
+        uMapFire: { value: pack.flipbookFire },
+        uMapFrost: { value: pack.flipbookFrost },
+        uMapThunderVoid: { value: pack.flipbookThunderVoid },
+        uMapVenomWood: { value: pack.flipbookVenomWood },
       },
       vertexShader: FLIPBOOK_VERT,
       fragmentShader: FLIPBOOK_FRAG,
@@ -455,6 +455,7 @@ export class InstancedFlipbookExplosionPool {
     this.colR = new Float32Array(this.maxCount);
     this.colG = new Float32Array(this.maxCount);
     this.colB = new Float32Array(this.maxCount);
+    this.sheetKind = new Float32Array(this.maxCount);
 
     scene?.add(this.mesh);
   }
@@ -498,7 +499,7 @@ export class InstancedFlipbookExplosionPool {
     this.frameData[f4] = t * 15.0;
     this.frameData[f4 + 1] = opacity;
     this.frameData[f4 + 2] = intensity;
-    this.frameData[f4 + 3] = 0;
+    this.frameData[f4 + 3] = this.sheetKind[i];
   }
 
   public spawn(
@@ -523,6 +524,19 @@ export class InstancedFlipbookExplosionPool {
     this.colR[idx] = scratchColor.r;
     this.colG[idx] = scratchColor.g;
     this.colB[idx] = scratchColor.b;
+    const rCh = (colorHex >> 16) & 0xff;
+    const gCh = (colorHex >> 8) & 0xff;
+    const bCh = colorHex & 0xff;
+    // 4-sheet elemental routing: 3=Venom/Wood green, 2=Thunder/Void purple-indigo, 1=Water/Ice cyan, 0=Fire/Metal/Earth
+    if (gCh > rCh + 24 && gCh > bCh + 14) {
+      this.sheetKind[idx] = 3.0;
+    } else if (bCh > 150 && rCh > 90 && gCh < 165) {
+      this.sheetKind[idx] = 2.0;
+    } else if (bCh > rCh + 24) {
+      this.sheetKind[idx] = 1.0;
+    } else {
+      this.sheetKind[idx] = 0.0;
+    }
 
     this.writeSlotGpu(idx, 0);
     this.mesh.count = this.activeCount;
@@ -571,6 +585,7 @@ export class InstancedFlipbookExplosionPool {
           this.colR[i] = this.colR[last];
           this.colG[i] = this.colG[last];
           this.colB[i] = this.colB[last];
+          this.sheetKind[i] = this.sheetKind[last];
         }
         this.activeCount = last;
         continue;
@@ -608,6 +623,7 @@ export class InstancedFlipbookExplosionPool {
 
   public dispose(): void {
     this.mesh.parent?.remove(this.mesh);
+    this.mesh.dispose();
     this.geometry.dispose();
     this.material.dispose();
   }
@@ -668,6 +684,8 @@ const SEAL_FRAG = /* glsl */ `
     vec3 rimGold = vec3(1.0, 0.92, 0.62);
     vec3 col = mix(vColor * tex.rgb, rimGold, ringBoost + smoothstep(0.7, 0.98, tex.r) * 0.35) * vMeta.y;
     gl_FragColor = vec4(col, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
@@ -931,24 +949,25 @@ export class InstancedCastSealPool {
 
   public dispose(): void {
     this.mesh.parent?.remove(this.mesh);
+    this.mesh.dispose();
     this.geometry.dispose();
     this.material.dispose();
   }
 }
 
-// ==================== 4. INSTANCED DASH GHOST POOL (16 -> 1 DC, ZERO NEW/DISPOSE) ====================
+// ==================== 4. INSTANCED CALLIGRAPHY PARRY WAVE POOL (16 -> 1 DC, ZERO NEW/DISPOSE) ====================
 
 const GHOST_VERT = /* glsl */ `
   attribute vec3 aColor;
   attribute vec4 aMeta; // (progress, alpha, unused, unused)
+  varying vec2 vUv;
   varying vec3 vColor;
   varying vec4 vMeta;
-  varying float vHeightRatio;
 
   void main() {
+    vUv = uv;
     vColor = aColor;
     vMeta = aMeta;
-    vHeightRatio = clamp((position.y + 0.675) / 1.35, 0.0, 1.0);
     vec4 mvPos = vec4(position, 1.0);
     #ifdef USE_INSTANCING
       mvPos = instanceMatrix * mvPos;
@@ -958,22 +977,28 @@ const GHOST_VERT = /* glsl */ `
 `;
 
 const GHOST_FRAG = /* glsl */ `
+  uniform sampler2D uMap;
+  varying vec2 vUv;
   varying vec3 vColor;
   varying vec4 vMeta;
-  varying float vHeightRatio;
 
   void main() {
-    float alpha = vMeta.y * (0.45 + 0.55 * vHeightRatio);
-    if (alpha < 0.01) discard;
-    vec3 col = mix(vColor, vec3(0.95, 0.99, 1.0), vHeightRatio * 0.35);
+    vec4 tex = texture2D(uMap, vUv);
+    float alpha = tex.a * vMeta.y;
+    if (alpha < 0.012) discard;
+    float core = smoothstep(0.55, 0.96, max(tex.r, max(tex.g, tex.b)));
+    vec3 tint = mix(vec3(1.0), vColor, 0.55);
+    vec3 col = mix(tex.rgb * tint, vec3(1.0, 0.98, 0.88), core * 0.42) * 1.32;
     gl_FragColor = vec4(col, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
 export class DashGhostInstancedPool {
   public readonly mesh: THREE.InstancedMesh;
   public readonly maxCount: number;
-  private readonly geometry: THREE.ConeGeometry;
+  private readonly geometry: THREE.PlaneGeometry;
   private readonly material: THREE.ShaderMaterial;
   private readonly colors: Float32Array;
   private readonly metas: Float32Array;
@@ -996,7 +1021,9 @@ export class DashGhostInstancedPool {
 
   constructor(scene?: THREE.Scene, maxCount = 16) {
     this.maxCount = Math.max(1, maxCount);
-    this.geometry = new THREE.ConeGeometry(0.42, 1.35, 5);
+    // Wave-1 Part 2: Replace legacy 5-sided ConeGeometry with wide sweeping calligraphy parry wave plane!
+    this.geometry = new THREE.PlaneGeometry(4.4, 4.4);
+    this.geometry.rotateX(-Math.PI * 0.5);
 
     this.colors = new Float32Array(this.maxCount * 3);
     this.metas = new Float32Array(this.maxCount * 4);
@@ -1008,11 +1035,15 @@ export class DashGhostInstancedPool {
     this.geometry.setAttribute('aMeta', this.metaAttr);
 
     this.material = new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: getParryWaveTexture() },
+      },
       vertexShader: GHOST_VERT,
       fragmentShader: GHOST_FRAG,
       transparent: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
     });
 
     this.mesh = new THREE.InstancedMesh(this.geometry, this.material, this.maxCount);
@@ -1049,14 +1080,14 @@ export class DashGhostInstancedPool {
   }
 
   private writeSlotGpu(i: number, t: number): void {
+    const easeOut = 1 - (1 - t) * (1 - t);
     const remain = Math.max(0, 1 - t);
-    const sxz = this.baseScale[i] * (0.55 + remain * 0.45);
-    const sy = this.baseScale[i] * (0.85 + remain * 0.25);
+    const sxz = this.baseScale[i] * (0.72 + easeOut * 0.65);
 
-    scratchPos.set(this.posX[i], this.posY[i] + t * 0.16, this.posZ[i]);
+    scratchPos.set(this.posX[i], this.posY[i] + t * 0.22, this.posZ[i]);
     scratchEuler.set(0, this.yaw[i], 0, 'YXZ');
     scratchQuat.setFromEuler(scratchEuler);
-    scratchScale.set(sxz, sy, sxz);
+    scratchScale.set(sxz, 1.0, sxz);
     scratchMat4.compose(scratchPos, scratchQuat, scratchScale);
     writeMat4ToInstanceArray(this.mesh.instanceMatrix.array as Float32Array, i, scratchMat4);
 
@@ -1067,7 +1098,7 @@ export class DashGhostInstancedPool {
 
     const m4 = i * 4;
     this.metas[m4] = t;
-    this.metas[m4 + 1] = 0.58 * remain * remain;
+    this.metas[m4 + 1] = 0.92 * remain * (0.35 + remain * 0.65);
     this.metas[m4 + 2] = 0;
     this.metas[m4 + 3] = 0;
   }
@@ -1165,6 +1196,7 @@ export class DashGhostInstancedPool {
 
   public dispose(): void {
     this.mesh.parent?.remove(this.mesh);
+    this.mesh.dispose();
     this.geometry.dispose();
     this.material.dispose();
   }
@@ -1206,6 +1238,8 @@ const FAST_ICE_FRAG = /* glsl */ `
     vec3 col = (uColor * 0.46 + mix(uColor, vec3(0.92, 0.99, 1.0), 0.72) * fresnel * 1.4) * shimmer;
     float alpha = clamp((0.24 + fresnel * 0.66) * uOpacity, 0.0, 0.9);
     gl_FragColor = vec4(col, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 

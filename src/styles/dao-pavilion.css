@@ -1,0 +1,499 @@
+/* ==================== ☯ 万法参悟台 · 模块化独立样式（双端 1280x720 & 390x844 自适应） ==================== */
+
+.dao-pavilion-modal {
+  max-width: 980px;
+}
+
+.dao-resonance-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: rgba(14, 24, 34, 0.85);
+  border: 1px solid rgba(126, 249, 255, 0.25);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.dao-resonance-bar.is-warm {
+  background: linear-gradient(90deg, rgba(251, 191, 36, 0.16), rgba(168, 85, 247, 0.14));
+  border-color: rgba(251, 191, 36, 0.58);
+  color: #fef08a;
+}
+
+.dao-resonance-bar.is-perfect {
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.28), rgba(239, 68, 68, 0.22));
+  border-color: rgba(253, 224, 71, 0.85);
+  color: #fef9c3;
+  box-shadow: 0 0 18px rgba(251, 191, 36, 0.24);
+}
+
+.dao-res-dots {
+  display: inline-flex;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.dao-res-dots i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: rgba(148, 163, 184, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  transition: transform 0.2s ease, background 0.2s ease;
+}
+
+.dao-res-dots i.lit {
+  background: #fde047;
+  box-shadow: 0 0 8px #fde047;
+  transform: scale(1.15);
+}
+
+.dao-res-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.dao-res-clue-link {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(253, 224, 71, 0.48);
+  background: rgba(251, 191, 36, 0.14);
+  color: #fde68a;
+  font-size: 12px;
+  cursor: pointer;
+  transition: transform 0.14s ease, background 0.14s ease;
+}
+
+.dao-res-clue-link:hover {
+  background: rgba(251, 191, 36, 0.28);
+  transform: translateY(-1px);
+}
+
+.dao-slot-section {
+  margin-bottom: 10px;
+}
+
+.dao-form-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  margin-top: 6px;
+}
+
+.dao-seal-chip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 7px 6px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.72);
+  color: #e2e8f0;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.dao-seal-chip:hover {
+  border-color: rgba(253, 224, 71, 0.65);
+  transform: translateY(-1px);
+}
+
+.dao-seal-chip.is-picked {
+  border-color: #fde047;
+  background: linear-gradient(135deg, rgba(250, 204, 21, 0.24), rgba(234, 88, 12, 0.2));
+  color: #fef9c3;
+  box-shadow: 0 0 12px rgba(250, 204, 21, 0.28);
+}
+
+.dao-counter-tag {
+  font-style: normal;
+  font-size: 10px;
+  padding: 1px 4px;
+  margin-left: 3px;
+  border-radius: 4px;
+  background: #ef4444;
+  color: #fff;
+  font-weight: 700;
+}
+
+.el-orb.is-boss-counter {
+  box-shadow: 0 0 12px rgba(239, 68, 68, 0.45);
+}
+
+.dao-intent-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  margin-top: 6px;
+}
+
+.dao-intent-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  background: rgba(15, 23, 42, 0.72);
+  color: #e2e8f0;
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.dao-intent-chip:hover {
+  border-color: var(--it-c, #fde047);
+  transform: translateY(-1px);
+}
+
+.dao-intent-chip.is-picked {
+  border-color: var(--it-c, #fde047);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--it-c, #fde047) 24%, transparent), rgba(15, 23, 42, 0.85));
+  box-shadow: 0 0 12px color-mix(in srgb, var(--it-c, #fde047) 30%, transparent);
+}
+
+.dao-intent-head {
+  font-size: 12.5px;
+  color: #f8fafc;
+}
+
+.dao-intent-sub {
+  font-size: 10.5px;
+  color: #94a3b8;
+  line-height: 1.25;
+}
+
+.dao-bd-stats {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(6, 13, 22, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.dao-bd-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+  font-size: 11.5px;
+}
+
+.dao-role-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(251, 191, 36, 0.18);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  color: #fde68a;
+  font-weight: 700;
+}
+
+.dao-dps-chip {
+  color: #cbd5e1;
+}
+
+.dao-dps-chip strong {
+  color: #7ef9ff;
+}
+
+.dao-bar-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 12px;
+}
+
+.dao-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+
+.dao-bar-row span {
+  width: 28px;
+  flex-shrink: 0;
+}
+
+.dao-bar-row em {
+  font-style: normal;
+  width: 22px;
+  text-align: right;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.dao-bar {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.2);
+  overflow: hidden;
+  display: block;
+}
+
+.dao-bar b {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.22s ease;
+}
+
+.dao-branches-preview {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(16, 26, 38, 0.72);
+  border: 1px dashed rgba(253, 224, 71, 0.35);
+}
+
+.dao-branches-title {
+  font-size: 11.5px;
+  color: #fde68a;
+  font-weight: 700;
+  margin-bottom: 5px;
+}
+
+.dao-branches-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.dao-branch-mini {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(9, 15, 24, 0.78);
+  border-left: 3px solid var(--bc, #fde047);
+  font-size: 11px;
+}
+
+.dao-branch-mini strong {
+  color: #f8fafc;
+}
+
+.dao-branch-mini span {
+  color: #94a3b8;
+  line-height: 1.3;
+}
+
+.dao-commit-hint {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  color: #bae6fd;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: center;
+}
+
+.scroll-card.is-secret-match {
+  box-shadow: 0 0 28px rgba(251, 191, 36, 0.3), inset 0 0 18px rgba(253, 224, 71, 0.14);
+}
+
+/* ==================== Tab 2: 秘卷残页录 ==================== */
+
+.dao-clues-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 62vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.dao-clues-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: rgba(15, 25, 38, 0.85);
+  border: 1px solid rgba(251, 191, 36, 0.3);
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+.dao-clues-banner strong {
+  color: #fde047;
+}
+
+.dao-clues-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.dao-clue-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 12px;
+  border-radius: 11px;
+  background: rgba(13, 22, 34, 0.86);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.dao-clue-card.is-unlocked {
+  border-color: color-mix(in srgb, var(--cc, #fde047) 65%, transparent);
+  background: linear-gradient(145deg, color-mix(in srgb, var(--cc, #fde047) 14%, rgba(13, 22, 34, 0.92)), rgba(10, 16, 26, 0.92));
+}
+
+.dao-clue-card.is-clue {
+  border-color: rgba(251, 191, 36, 0.55);
+}
+
+.dao-clue-card.is-mist {
+  opacity: 0.72;
+  border-style: dashed;
+}
+
+.dao-clue-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13.5px;
+  color: #f8fafc;
+}
+
+.dao-clue-badge {
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.dao-clue-badge.is-done {
+  background: rgba(52, 211, 153, 0.2);
+  color: #6ee7b7;
+  border: 1px solid rgba(52, 211, 153, 0.45);
+}
+
+.dao-clue-badge.is-ready {
+  background: rgba(251, 191, 36, 0.2);
+  color: #fde68a;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+}
+
+.dao-clue-badge.is-locked {
+  background: rgba(148, 163, 184, 0.16);
+  color: #94a3b8;
+}
+
+.dao-clue-formula {
+  font-size: 12px;
+  color: #e2e8f0;
+}
+
+.dao-clue-sec {
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+.dao-clue-quote {
+  font-size: 12px;
+  color: #fde68a;
+  line-height: 1.45;
+  font-style: italic;
+}
+
+.dao-clue-desc {
+  font-size: 11.5px;
+  color: #cbd5e1;
+  line-height: 1.4;
+}
+
+.dao-clue-hint {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.dao-clue-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+/* ==================== Tab 3: 藏经阁玉简导入条 ==================== */
+
+.dao-codex-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 62vh;
+  overflow-y: auto;
+}
+
+.dao-jade-import-bar {
+  display: flex;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(14, 24, 36, 0.85);
+  border: 1px solid rgba(126, 249, 255, 0.28);
+}
+
+.dao-jade-import-bar input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(6, 12, 20, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 7px;
+  padding: 6px 10px;
+  color: #f8fafc;
+  font-size: 12.5px;
+}
+
+.dao-pin-tag {
+  font-style: normal;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(251, 191, 36, 0.24);
+  color: #fde047;
+  margin-left: 4px;
+}
+
+@media (max-width: 760px) {
+  .dao-clues-grid,
+  .dao-branches-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .dao-form-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 5px;
+  }
+
+  .dao-seal-chip {
+    padding: 6px 4px;
+    font-size: 11.5px;
+  }
+
+  .dao-intent-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .dao-resonance-bar {
+    flex-wrap: wrap;
+    font-size: 12px;
+  }
+}

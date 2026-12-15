@@ -260,10 +260,11 @@ export class CausalScheduler {
    */
   public enqueueChildHop(
     parent: Readonly<CausalEventSlot>,
-    next: Omit<CausalEnqueueInput, 'hop' | 'energy' | 'visitedRuleMask'>
+    next: Omit<CausalEnqueueInput, 'hop' | 'energy' | 'visitedRuleMask'>,
+    decayGamma = CAUSAL_DECAY_GAMMA
   ): boolean {
     const nextHop = parent.hop + 1;
-    const nextEnergy = parent.energy * CAUSAL_DECAY_GAMMA;
+    const nextEnergy = parent.energy * decayGamma;
     const nextMask = (parent.visitedRuleMask | parent.ruleBit) >>> 0;
     return this.enqueue({
       ...next,

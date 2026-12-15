@@ -9,6 +9,7 @@ import {
 import { getMonetizationConfig, getMonetizationMode, isAdFreeCardActive, isIapEnabled } from '../platform/monetizationConfig';
 import { sfx } from './audio';
 import { ELEMENT_META } from './content/elements';
+import { formatChineseNumber } from './core/balanceFormulas';
 import {
   CODEX_HYBRIDIZE_STONE_COST,
   CODEX_MAX_STAR_LEVEL,
@@ -203,11 +204,18 @@ export class CommercialUiController {
     return progression.getTotalRedDotCount();
   }
 
+  private isQaDebugEnabled(): boolean {
+    return Boolean(
+      (import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV ||
+      (globalThis as unknown as { __WANFA_QA_DEBUG__?: boolean }).__WANFA_QA_DEBUG__
+    );
+  }
+
   private resolveHighestStage(): number {
     if (this.callbacks.getHighestClearedStage) {
       return Math.max(1, Math.floor(this.callbacks.getHighestClearedStage()));
     }
-    return Math.max(1, sectMeta.getProfile().clearedStageIds.length);
+    return Math.max(1, sectMeta.getHighestClearedChapter());
   }
 
   private stopLiveTimer(): void {
@@ -221,6 +229,14 @@ export class CommercialUiController {
     computeAllMetaBonuses();
     this.refreshMountedStaminaPill();
     this.callbacks.onBonusChanged?.();
+  }
+
+  private dismissForLaunch(): void {
+    this.stopLiveTimer();
+    this.modalOpen = false;
+    this.closeCallbackOverride = null;
+    this.modalWrap.classList.remove('active');
+    this.modalWrap.innerHTML = '';
   }
 
   private closeCurrentModal(): void {
@@ -337,7 +353,7 @@ export class CommercialUiController {
     this.closeCallbackOverride = opts?.onClose ?? null;
     this.callbacks.onPauseChange?.(true);
 
-    const renderRefill = () => {
+    const buildRefillShell = () => {
       const st = staminaPatrol.getStaminaSnapshot();
       const canAd = st.adRefillsLeft > 0 && platform.canShowAd('stamina_refill').allowed;
       this.modalWrap.classList.add('active');
@@ -352,8 +368,8 @@ export class CommercialUiController {
             <button type="button" class="close-btn" id="comm-stamina-close" title="关闭">✕</button>
           </div>
           <div class="comm-stamina-hero-card">
-            <div class="comm-stamina-big">${st.current}<span> / ${st.max}</span></div>
-            <div class="comm-stamina-meta">
+            <div class="comm-stamina-big" id="comm-stamina-big-val">${st.current}<span> / ${st.max}</span></div>
+            <div class="comm-stamina-meta" id="comm-stamina-regen-txt">
               ${
                 st.nextRegenSec > 0
                   ? `每六分钟自动恢复一点灵气 · 下次恢复 <strong>${formatDurationClock(st.nextRegenSec)}</strong>`
@@ -384,7 +400,8 @@ export class CommercialUiController {
         this.openCommercialHubModal('seven_day', opts?.onClose);
       });
       this.modalWrap.querySelector('#btn-comm-stamina-ad')?.addEventListener('click', async () => {
-        if (!canAd) return;
+        const curSt = staminaPatrol.getStaminaSnapshot();
+        if (!(curSt.adRefillsLeft > 0 && platform.canShowAd('stamina_refill').allowed)) return;
         const ok = await this.watchCommercialAd('stamina_refill', `灵气丹房补给 +${STAMINA_AD_REFILL_AMOUNT} 灵气`);
         if (!ok) {
           this.callbacks.onShowToast('未完成观礼，暂未获得灵气补给');
@@ -393,7 +410,7 @@ export class CommercialUiController {
         const res = staminaPatrol.claimAdRefill();
         if (!res.ok) {
           this.callbacks.onShowToast('今日灵气观礼次数已用尽');
-          renderRefill();
+          patchRefillDynamic();
           return;
         }
         sfx.playBreakthrough();
@@ -403,13 +420,35 @@ export class CommercialUiController {
         if (opts?.onRefilled) {
           opts.onRefilled();
         } else {
-          renderRefill();
+          patchRefillDynamic();
         }
       });
     };
 
-    renderRefill();
-    this.liveTimer = window.setInterval(renderRefill, 1000);
+    const patchRefillDynamic = () => {
+      if (!this.modalOpen || !this.modalWrap.querySelector('#comm-stamina-modal')) return;
+      const st = staminaPatrol.getStaminaSnapshot();
+      const canAd = st.adRefillsLeft > 0 && platform.canShowAd('stamina_refill').allowed;
+      const bigEl = this.modalWrap.querySelector('#comm-stamina-big-val');
+      if (bigEl) bigEl.innerHTML = `${st.current}<span> / ${st.max}</span>`;
+      const regenEl = this.modalWrap.querySelector('#comm-stamina-regen-txt');
+      if (regenEl) {
+        regenEl.innerHTML =
+          st.nextRegenSec > 0
+            ? `每六分钟自动恢复一点灵气 · 下次恢复 <strong>${formatDurationClock(st.nextRegenSec)}</strong>`
+            : '当前灵气已满，可直接镇守山门！';
+      }
+      const adBtn = this.modalWrap.querySelector('#btn-comm-stamina-ad') as HTMLButtonElement | null;
+      if (adBtn) {
+        adBtn.disabled = !canAd;
+        adBtn.textContent = canAd
+          ? `📺 观礼天道赐福 · 立得 +${STAMINA_AD_REFILL_AMOUNT} 灵气（今日剩余 ${st.adRefillsLeft}/${st.adRefillsMax} 次）`
+          : '今日灵气观礼补给已达上限，请明日再来或静候自然恢复';
+      }
+    };
+
+    buildRefillShell();
+    this.liveTimer = window.setInterval(patchRefillDynamic, 1000);
   }
 
   // ==================== 2. 独立快捷入口（委托统一商道仙阁弹窗） ====================
@@ -490,7 +529,9 @@ export class CommercialUiController {
   // ==================== 4. 统一商道仙阁主弹窗 ====================
 
   public openCommercialHubModal(initialTab: CommercialHubTab = 'patrol', onClose?: () => void): void {
-    this.activeTab = initialTab;
+    const qaDebug = this.isQaDebugEnabled();
+    this.activeTab =
+      !qaDebug && (initialTab === 'feel' || initialTab === 'telemetry') ? 'patrol' : initialTab;
     this.modalOpen = true;
     this.closeCallbackOverride = onClose ?? null;
     this.callbacks.onPauseChange?.(true);
@@ -537,6 +578,11 @@ export class CommercialUiController {
     const msDots = progression.getAdMilestoneSnapshot().unclaimedCount;
     const metaBonuses = computeAllMetaBonuses();
 
+    const qaDebug = this.isQaDebugEnabled();
+    if (!qaDebug && (this.activeTab === 'feel' || this.activeTab === 'telemetry')) {
+      this.activeTab = 'patrol';
+    }
+
     const tabs: Array<{ id: CommercialHubTab; icon: string; label: string; dot: number }> = [
       { id: 'patrol', icon: '⛰️', label: '洞府闭关', dot: patrolDots },
       { id: 'artifacts', icon: '🗡️', label: '本命法宝', dot: artifactDots },
@@ -546,8 +592,12 @@ export class CommercialUiController {
       { id: 'seven_day', icon: '🎁', label: '七日飞升', dot: sevenDots },
       { id: 'ad_milestone', icon: '✨', label: '天道赐福', dot: msDots },
       { id: 'codex', icon: '📜', label: '本命藏经', dot: 0 },
-      { id: 'feel', icon: '🩺', label: '爽点诊断', dot: 0 },
-      { id: 'telemetry', icon: '📊', label: '天机数据', dot: 0 },
+      ...(qaDebug
+        ? [
+            { id: 'feel' as CommercialHubTab, icon: '🩺', label: '爽点诊断', dot: 0 },
+            { id: 'telemetry' as CommercialHubTab, icon: '📊', label: '天机数据', dot: 0 },
+          ]
+        : []),
     ];
 
     const tabsHtml = tabs
@@ -602,7 +652,7 @@ export class CommercialUiController {
         <div class="comm-header">
           <div class="comm-title-block">
             <div class="comm-kicker">✦ 青云仙阁 · 长线修行 ✦</div>
-            <h2>🏯 宗门仙阁 <span class="comm-power-pill">⚔️ 综合战力 ${metaBonuses.combatPower}</span></h2>
+            <h2>🏯 宗门仙阁 <span class="comm-power-pill">⚔️ 综合战力 ${formatChineseNumber(metaBonuses.combatPower)}</span></h2>
           </div>
           <div class="comm-resource-strip">
             <span class="comm-res-chip">💎 灵石 <strong>${availStones}</strong></span>
@@ -746,6 +796,11 @@ export class CommercialUiController {
         <span class="comm-affix-chip ${bonuses.xpPickupBonus > 0 ? 'lit' : ''}">🌀 吸灵范围 +${Math.round(bonuses.xpPickupBonus * 100)}%</span>
         <span class="comm-affix-chip ${bonuses.startWithLightning ? 'lit' : ''}">⚡ 先手天雷 ${bonuses.startWithLightning ? '已激活' : '未镶嵌'}</span>
         <span class="comm-affix-chip ${bonuses.stoneGainBonus > 0 ? 'lit' : ''}">💎 灵石收益 +${Math.round(bonuses.stoneGainBonus * 100)}%</span>
+        <span class="comm-affix-chip ${bonuses.critPercentHp > 0 ? 'lit' : ''}">💥 暴击百伤 ${(bonuses.critPercentHp * 100).toFixed(1)}%</span>
+        <span class="comm-affix-chip ${bonuses.frostPercentHp > 0 ? 'lit' : ''}">❄️ 玄冰蚀骨 ${(bonuses.frostPercentHp * 100).toFixed(1)}%/秒</span>
+        <span class="comm-affix-chip ${bonuses.bossShieldShred > 0 ? 'lit' : ''}">🔨 破罡削盾 +${Math.round(bonuses.bossShieldShred * 100)}%</span>
+        <span class="comm-affix-chip ${bonuses.counterAmp > 0 ? 'lit' : ''}">☯️ 五行克制 +${Math.round(bonuses.counterAmp * 100)}%</span>
+        <span class="comm-affix-chip ${bonuses.reactionCdrSec > 0 ? 'lit' : ''}">🌊 因果回流 -${bonuses.reactionCdrSec.toFixed(2)}秒</span>
       </div>
     `;
 
@@ -848,10 +903,10 @@ export class CommercialUiController {
         </div>
         <p class="comm-rune-desc">${formatRuneAffixText(r.affix, r.value)}</p>
         <div class="comm-rune-btns">
-          <button type="button" class="${r.equipped ? 'btn-outline' : 'btn-gold'} comm-tiny-btn" data-comm-rune-toggle="${r.id}">
+          <button type="button" class="${r.equipped ? 'btn-outline' : 'btn-gold'} comm-tiny-btn" data-comm-rune-toggle="${escapeHtml(r.id)}">
             ${r.equipped ? '卸下' : '镶嵌'}
           </button>
-          <button type="button" class="btn-outline comm-tiny-btn" data-comm-rune-reforge="${r.id}" ${canReforge ? '' : 'disabled'} title="消耗洗髓露重铸词条">
+          <button type="button" class="btn-outline comm-tiny-btn" data-comm-rune-reforge="${escapeHtml(r.id)}" ${canReforge ? '' : 'disabled'} title="消耗洗髓露重铸词条">
             💧 洗炼 (${tierSpec.reforgeDewCost})
           </button>
         </div>
@@ -868,6 +923,11 @@ export class CommercialUiController {
         const s = entry.spec;
         const statusCls = entry.claimed ? 'is-claimed' : entry.claimable ? 'is-claimable' : 'is-locked';
         const rewardsList: string[] = [];
+        if (s.guaranteedBeastId) {
+          const bSpec = BEAST_SPECS[s.guaranteedBeastId];
+          const alreadyOwned = Boolean(beastStore.getSnapshot().beasts.find((b) => b.spec.id === s.guaranteedBeastId)?.state.owned);
+          rewardsList.push(`${bSpec.icon} ${bSpec.tierLabel}·${bSpec.name}${alreadyOwned ? '（已拥有转精魄×20）' : ''}`);
+        }
         if (s.guaranteedRune) rewardsList.push(`🔮 ${s.guaranteedRune.label}`);
         if (s.spiritStones > 0) rewardsList.push(`💎 灵石 ×${s.spiritStones}`);
         if (s.runeShards > 0) rewardsList.push(`🧩 碎片 ×${s.runeShards}`);
@@ -899,7 +959,7 @@ export class CommercialUiController {
         <div class="comm-seven-banner">
           <div>
             <h3>🎁 七日飞升礼 · 仙途步步登高</h3>
-            <p class="comm-sub">已累计登录 <strong>${snap.loginDayCount}</strong> 日 · 第三日赠紫阶先手天雷，第七日赠天阶缩地成寸！</p>
+            <p class="comm-sub">已累计登录 <strong>${snap.loginDayCount}</strong> 日 · 次日赠天阶玄冰白虎，第三日赠紫阶先手天雷，第七日赠天阶缩地成寸！</p>
           </div>
           <span class="comm-rate-badge">已解锁至第 ${snap.unlockedDay} 日</span>
         </div>
@@ -1038,7 +1098,7 @@ export class CommercialUiController {
         <div class="comm-card-head">
           <div>
             <h3>📥 十二位玉简真言码 · 偷学试玩与传道</h3>
-            <p class="comm-sub">输入道友分享的十二位玉简真言码，免耗试玩对方绝世神通并立得传道功德（灵石 +100 · 祈愿符 +1）！</p>
+            <p class="comm-sub">输入道友分享的十二位玉简真言码，免耗试玩对方绝世神通，彼此切磋流派思路！</p>
           </div>
           <span class="comm-rate-badge">🏅 传道功德 ${preachMerits} 次</span>
         </div>
@@ -1081,16 +1141,16 @@ export class CommercialUiController {
                     </div>
                     <div class="comm-codex-seed-line">
                       <span>玉简码：<code>${escapeHtml(jadeCode)}</code></span>
-                      <button type="button" class="btn-outline comm-seed-copy-btn" data-comm-codex-copy="${entry.id}">📋 传道复制</button>
+                      <button type="button" class="btn-outline comm-seed-copy-btn" data-comm-codex-copy="${escapeHtml(entry.id)}">📋 传道复制</button>
                     </div>
                     <div class="comm-codex-actions">
-                      <button type="button" class="${isPinned ? 'btn-gold' : 'btn-outline'} comm-tiny-btn" data-comm-codex-pin="${entry.id}">
+                      <button type="button" class="${isPinned ? 'btn-gold' : 'btn-outline'} comm-tiny-btn" data-comm-codex-pin="${escapeHtml(entry.id)}">
                         ${isPinned ? '⭐ 当前本命神通' : '设为本命神通'}
                       </button>
-                      <button type="button" class="btn-gold comm-tiny-btn" data-comm-codex-star="${entry.id}" ${canStarUp ? '' : 'disabled'}>
+                      <button type="button" class="btn-gold comm-tiny-btn" data-comm-codex-star="${escapeHtml(entry.id)}" ${canStarUp ? '' : 'disabled'}>
                         ${nextCost === null ? '已臻五星圆满' : `✨ 升星 (${nextCost}残页)`}
                       </button>
-                      <button type="button" class="btn-outline comm-tiny-btn comm-danger-btn" data-comm-codex-salvage="${entry.id}">
+                      <button type="button" class="btn-outline comm-tiny-btn comm-danger-btn" data-comm-codex-salvage="${escapeHtml(entry.id)}">
                         🔨 化灵 (+${salvageGain}页)
                       </button>
                     </div>
@@ -1145,23 +1205,81 @@ export class CommercialUiController {
       `;
     }).join('');
 
+    const PARAM_ZH_KEYS: Record<string, string> = {
+      stage_id: '秘境',
+      wave: '波次',
+      result: '结局',
+      duration_sec: '耗时秒',
+      max_causal_combo: '最高因果',
+      avg_fps: '均帧',
+      p99_ms: '尾帧毫秒',
+      kills: '斩妖',
+      placement: '观礼点位',
+      input_type: '推演方式',
+      mantra_len: '口诀字数',
+      rank: '品阶',
+      element: '五行',
+      carrier: '形态',
+      share_type: '传道类型',
+      inviter_id: '传道道友',
+      day: '签到天数',
+      milestone: '赐福档位',
+      slot: '槽位',
+      level: '重数',
+      tier: '品级',
+      rarity: '稀有度',
+      source: '来源',
+      amount: '数量',
+      mode: '模式',
+      platform: '平台',
+    };
     const recentRows =
       bi.recent.length === 0
         ? `<div class="comm-empty-box">本会话暂未采集到事件记录，操作洞府、道纹或出战后将实时呈现。</div>`
         : `<div class="comm-event-stream">
             ${bi.recent
               .map((rec) => {
-                const label = EVENT_ZH_LABELS[rec.event] ?? rec.event;
+                const label = EVENT_ZH_LABELS[rec.event] ?? '仙途记录';
                 const paramSummary = Object.entries(rec.params as Record<string, unknown>)
-                  .filter(([, v]) => v !== undefined && v !== null)
+                  .filter(([k, v]) => v !== undefined && v !== null && k in PARAM_ZH_KEYS)
                   .slice(0, 4)
-                  .map(([k, v]) => `${k}=${String(v)}`)
+                  .map(([k, v]) => {
+                    const rawVal = String(v);
+                    const zhValueMap: Record<string, string> = {
+                      win: '通关',
+                      lose: '败北',
+                      quit: '中途退阵',
+                      free: '自撰',
+                      preset: '典籍',
+                      spell: '玉简神通',
+                      web: '网页端',
+                      wechat: '微信小游戏',
+                      douyin: '抖音小游戏',
+                      story: '主线闯关',
+                      mine: '灵脉矿洞',
+                      tower: '通天剑塔',
+                      boss_trial: '大妖试炼',
+                      weekly_trial: '天劫周赛',
+                      patrol: '洞府闭关',
+                      dungeon: '秘境试炼',
+                      gacha: '灵兽祈愿',
+                      rune: '道纹祭坛',
+                    };
+                    let zhVal = zhValueMap[rawVal];
+                    if (!zhVal && k === 'placement' && rawVal in AD_PLACEMENT_LABELS) {
+                      zhVal = AD_PLACEMENT_LABELS[rawVal as AdPlacement];
+                    }
+                    if (!zhVal && k === 'stage_id' && /^stage_(\d+)$/.test(rawVal)) {
+                      zhVal = `第${rawVal.slice(6)}章`;
+                    }
+                    return `${PARAM_ZH_KEYS[k]}：${zhVal ?? rawVal}`;
+                  })
                   .join(' · ');
                 return `
                   <div class="comm-event-row">
                     <span class="comm-event-time">${formatTimestampClock(rec.ts)}</span>
                     <span class="comm-event-name">${escapeHtml(label)}</span>
-                    <span class="comm-event-params">${escapeHtml(paramSummary || '无附加参数')}</span>
+                    <span class="comm-event-params">${escapeHtml(paramSummary || '常规记录')}</span>
                   </div>
                 `;
               })
@@ -1199,7 +1317,7 @@ export class CommercialUiController {
               <h3>📺 十大激励点位日频控表</h3>
               <div class="comm-head-actions">
                 <button type="button" class="btn-outline comm-tiny-btn" id="btn-comm-jump-feel">🩺 打开爽点诊断</button>
-                <button type="button" class="btn-outline comm-tiny-btn" id="btn-comm-reset-telemetry">重置观礼计数</button>
+                ${this.isQaDebugEnabled() ? '<button type="button" class="btn-outline comm-tiny-btn" id="btn-comm-reset-telemetry">重置观礼计数</button>' : ''}
               </div>
             </div>
             <table class="comm-tel-table">
@@ -1245,7 +1363,7 @@ export class CommercialUiController {
         const nextQ = slot.nextQualitySpec;
         const reinforceTxt = slot.reinforceCost
           ? `🔨 强化（💎${slot.reinforceCost.spiritStones} · 📐${slot.reinforceCost.blueprints}）`
-          : '✨ 已臻三十重圆满';
+          : `✨ 已臻${ARTIFACT_MAX_LEVEL}重圆满`;
         let ascendTxt = '🌟 已登混沌至宝';
         if (nextQ && slot.ascendCost) {
           ascendTxt =
@@ -1290,7 +1408,7 @@ export class CommercialUiController {
         <div class="comm-seven-banner">
           <div>
             <h3>🗡️ 六大本命法宝 · 槽位无损继承</h3>
-            <p class="comm-sub">强化重数永久绑定装备槽位，突破至五/十/十五/二十/二十五/三十重可升品跃阶（凡→灵→玄→地→天→鸿蒙→混沌），跨局稳固战力底盘！</p>
+            <p class="comm-sub">强化重数永久绑定装备槽位，突破至六/十二/二十/三十/四十二/五十四重可升品跃阶（凡→灵→玄→地→天→鸿蒙→混沌），跨局稳固战力底盘！</p>
           </div>
           <div class="comm-codex-kpis">
             <span class="comm-res-chip">📐 法宝图纸 <strong>${snap.blueprints}</strong></span>
@@ -1422,8 +1540,8 @@ export class CommercialUiController {
       <div class="comm-beasts-wrap">
         <div class="comm-seven-banner">
           <div>
-            <h3>🐾 四方护法灵兽 · 一主战双助阵</h3>
-            <p class="comm-sub">主战灵兽随行出战并周期施放本命神通（100% 光环）；双助阵灵兽后台共鸣（${assistPct}% 光环），全员计入四象图鉴羁绊！</p>
+            <h3>🐾 八荒护法灵兽 · 一主战双助阵</h3>
+            <p class="comm-sub">主战灵兽随行出战并周期施放本命神通（100% 光环）；双助阵灵兽后台共鸣（${assistPct}% 光环），全员计入八荒图鉴羁绊！</p>
           </div>
           <div class="comm-codex-kpis">
             <span class="comm-res-chip">🧧 灵兽祈愿符 <strong>${snap.talismans}</strong></span>
@@ -1542,8 +1660,8 @@ export class CommercialUiController {
         <div class="comm-card comm-dungeon-card">
           <div class="comm-card-head">
             <div>
-              <h3>🗼 通天剑塔 · 五十层战力天梯</h3>
-              <p class="comm-sub">每层 ${TOWER_FLOOR_DURATION_SEC} 秒精锐试炼，逢五层镇塔大妖首通必掉地阶/天阶高品道纹与洗髓露！已通层数每日可一键扫荡。</p>
+              <h3>🗼 通天剑塔 · 百层战力天梯</h3>
+              <p class="comm-sub">每层 ${TOWER_FLOOR_DURATION_SEC} 秒精锐试炼，逢五层镇塔大妖首通必掉地阶/天阶/鸿蒙/至尊高品道纹与洗髓露！已通层数每日可一键扫荡。</p>
             </div>
             <span class="comm-rate-badge">已通第 ${snap.towerHighestFloor}/${snap.towerMaxFloor} 层</span>
           </div>
@@ -1553,7 +1671,7 @@ export class CommercialUiController {
               <strong>${nextFloor.title}</strong>
               ${
                 nextFloor.isMilestoneFloor
-                  ? `<span class="comm-milestone-tag">🎁 首通必得${nextFloor.milestoneRuneTier === 'orange' ? '天阶橙纹' : '地阶紫纹'} + 洗髓露 ×2</span>`
+                  ? `<span class="comm-milestone-tag">🎁 首通必得${nextFloor.milestoneRuneTier === 'supreme' ? '至尊仙纹' : nextFloor.milestoneRuneTier === 'red' ? '鸿蒙红纹' : nextFloor.milestoneRuneTier === 'orange' ? '天阶橙纹' : '地阶紫纹'} + 洗髓露 ×2</span>`
                   : `<span class="comm-tower-sub">精锐妖将 ×${nextFloor.eliteCount} · 气血倍率 ×${nextFloor.enemyHpMult}</span>`
               }
             </div>
@@ -1592,13 +1710,13 @@ export class CommercialUiController {
           <div class="comm-card-head">
             <div>
               <h3>👹 妖王试炼 · 两分钟极速输出榜</h3>
-              <p class="comm-sub">限时 ${BOSS_TRIAL_DURATION_SEC} 秒全力轰击不灭太古妖王！按总伤评定「凡/玄/地/天/天尊榜」段位，狂掉洗髓露与灵兽祈愿符。</p>
+              <p class="comm-sub">限时 ${BOSS_TRIAL_DURATION_SEC} 秒全力轰击不灭太古妖王！按总伤评定「凡/玄/地/天/化神/仙尊/鸿蒙/混沌榜」八大段位，狂掉洗髓露与灵兽祈愿符。</p>
             </div>
             <span class="comm-rate-badge">段位 · ${snap.bossTrialBestRank}</span>
           </div>
 
           <div class="comm-dungeon-meta">
-            <span>⚔️ 历史最高总伤：<strong>${snap.bossTrialBestDamage.toLocaleString()}</strong></span>
+            <span>⚔️ 历史最高总伤：<strong>${formatChineseNumber(snap.bossTrialBestDamage)}</strong></span>
             <span>🎁 段位产出：<strong>💧 洗髓露 + 🧧 灵兽祈愿符 + 📐 法宝图纸</strong></span>
             <span>📅 今日免费剩余：<strong>${snap.bossTrialFreeLeft}/${snap.bossTrialFreeMax} 次</strong></span>
           </div>
@@ -1984,7 +2102,12 @@ export class CommercialUiController {
         const runeTxt = res.grantedRune
           ? ` · 获赠【${RUNE_TIERS[res.grantedRune.tier].shortLabel}·${RUNE_AFFIX_SPECS[res.grantedRune.affix].name}】`
           : '';
-        this.callbacks.onShowToast(`🎁 第 ${day} 日飞升礼领取成功！灵石 +${res.stonesGained}${runeTxt}`);
+        const beastTxt = res.grantedBeastId
+          ? res.beastNewlyUnlocked
+            ? ` · 新结契【${BEAST_SPECS[res.grantedBeastId].name}】`
+            : ` · 【${BEAST_SPECS[res.grantedBeastId].name}】已拥有，化为精魄 +${res.beastShardsGained ?? 20}`
+          : '';
+        this.callbacks.onShowToast(`🎁 第 ${day} 日飞升礼领取成功！灵石 +${res.stonesGained}${beastTxt}${runeTxt}`);
         this.renderHub();
       });
     });
@@ -2051,20 +2174,30 @@ export class CommercialUiController {
         return;
       }
       spellCodex.setPendingTrialSpell(decoded.spell, '道友玉简传道', decoded.code);
-      const merit = spellCodex.recordPreachSuccess('jade_scroll_manual');
+      const merit = spellCodex.recordPreachSuccess('jade_scroll_manual', decoded.code);
       sfx.playBreakthrough();
       platform.vibrate('medium');
       this.notifyBonusChanged();
-      this.callbacks.onShowToast(
-        `📥 参悟成功！《${decoded.spell.name}》已装入下局试玩，传道功德 +1（💎+${merit.stonesGained} · 🧧+${merit.talismansGained}）`
-      );
+      if (merit.stonesGained > 0) {
+        this.callbacks.onShowToast(
+          `📥 参悟成功！《${decoded.spell.name}》已装入下局试玩，传道功德 +1（💎+${merit.stonesGained} · 🧧+${merit.talismansGained}）`
+        );
+      } else {
+        const reasonTip =
+          merit.rewardReason === 'self_code'
+            ? '本阁自有玉简不重复领奖'
+            : merit.rewardReason === 'already_claimed'
+              ? '此玉简已领过传道功德'
+              : '今日传道功德领奖已达上限';
+        this.callbacks.onShowToast(`📥 已装入下局试玩《${decoded.spell.name}》（${reasonTip}）`);
+      }
       this.renderHub();
     });
 
     this.modalWrap.querySelector('#btn-comm-trial-save')?.addEventListener('click', () => {
       const pending = spellCodex.getPendingTrialSpell();
       if (!pending) return;
-      const saved = spellCodex.saveSpell(pending.spell);
+      const saved = spellCodex.saveSpell({ ...pending.spell, isTrialCopy: true } as typeof pending.spell);
       sfx.playBreakthrough();
       this.notifyBonusChanged();
       this.callbacks.onShowToast(`📜 已将偷学神通《${saved.name}》永久拓印入藏经阁！`);
@@ -2098,7 +2231,7 @@ export class CommercialUiController {
         }
         this.callbacks.onShowToast(
           copiedCode
-            ? `📋 玉简真言码 ${share.code} 已复制！发给道友即可传道领奖`
+            ? `📋 玉简真言码 ${share.code} 已复制，分享给好友一起切磋神通`
             : `📜 《${entry.name}》玉简码：${share.code}`
         );
       });
@@ -2163,7 +2296,7 @@ export class CommercialUiController {
         if (!res.ok) {
           const msg =
             res.reason === 'max_level'
-              ? '✨ 该法宝槽位已达三十重圆满！'
+              ? `✨ 该法宝槽位已达${ARTIFACT_MAX_LEVEL}重圆满！`
               : res.reason === 'insufficient_blueprints'
                 ? '📐 法宝图纸不足，可前往灵脉矿洞或通天剑塔获取！'
                 : '💎 宗门灵石不足，可通过闭关或关卡斩妖获取！';
@@ -2333,7 +2466,7 @@ export class CommercialUiController {
       }
       this.notifyBonusChanged();
       if (this.callbacks.onStartDungeon) {
-        this.closeCurrentModal();
+        this.dismissForLaunch();
         this.callbacks.onStartDungeon('mine');
       } else {
         this.callbacks.onShowToast('⛏️ 已扣除一次矿洞次数，主战场接入后即可直飞开挖！');
@@ -2355,7 +2488,7 @@ export class CommercialUiController {
       }
       this.notifyBonusChanged();
       if (this.callbacks.onStartDungeon) {
-        this.closeCurrentModal();
+        this.dismissForLaunch();
         this.callbacks.onStartDungeon('mine');
       } else {
         this.callbacks.onShowToast('⛏️ 观礼入矿已就绪！');
@@ -2366,7 +2499,7 @@ export class CommercialUiController {
     this.modalWrap.querySelector('#btn-comm-tower-challenge')?.addEventListener('click', () => {
       const floor = dungeonStore.getSnapshot().towerNextFloor;
       if (this.callbacks.onStartDungeon) {
-        this.closeCurrentModal();
+        this.dismissForLaunch();
         this.callbacks.onStartDungeon('tower', floor);
       } else {
         this.callbacks.onShowToast(`🗼 通天剑塔第 ${floor} 层挑战就绪，主战场接入后即可登塔！`);
@@ -2419,7 +2552,7 @@ export class CommercialUiController {
       }
       this.notifyBonusChanged();
       if (this.callbacks.onStartDungeon) {
-        this.closeCurrentModal();
+        this.dismissForLaunch();
         this.callbacks.onStartDungeon('boss_trial');
       } else {
         this.callbacks.onShowToast('👹 妖王试炼已就绪，主战场接入后即可开战！');
@@ -2441,7 +2574,7 @@ export class CommercialUiController {
       }
       this.notifyBonusChanged();
       if (this.callbacks.onStartDungeon) {
-        this.closeCurrentModal();
+        this.dismissForLaunch();
         this.callbacks.onStartDungeon('boss_trial');
       } else {
         this.callbacks.onShowToast('👹 观礼妖王试炼已就绪！');
@@ -2451,7 +2584,7 @@ export class CommercialUiController {
 
     this.modalWrap.querySelector('#btn-comm-weekly-trial-start')?.addEventListener('click', () => {
       if (this.callbacks.onStartDungeon) {
-        this.closeCurrentModal();
+        this.dismissForLaunch();
         this.callbacks.onStartDungeon('weekly_trial');
       } else {
         this.callbacks.onShowToast('⚡ 本周天劫周赛已就绪，主战场接入后即可公平冲榜！');
@@ -2473,6 +2606,7 @@ export class CommercialUiController {
 
     // Telemetry tab actions
     this.modalWrap.querySelector('#btn-comm-reset-telemetry')?.addEventListener('click', () => {
+      if (!this.isQaDebugEnabled()) return;
       platform.resetTelemetry();
       this.callbacks.onShowToast('📊 观礼统计计数已重置');
       this.renderHub();

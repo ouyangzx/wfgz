@@ -12,7 +12,12 @@ export type RuneAffixId =
   | 'starting_ult_charge'
   | 'xp_pickup_bonus'
   | 'start_with_lightning'
-  | 'stone_gain_bonus';
+  | 'stone_gain_bonus'
+  | 'crit_percent_hp'
+  | 'frost_percent_hp'
+  | 'boss_shield_shred'
+  | 'counter_amp'
+  | 'reaction_cdr';
 
 export interface RuneSlotSpec {
   id: RuneSlotId;
@@ -64,6 +69,16 @@ export interface RuneCombatBonuses {
   xpPickupBonus: number;
   startWithLightning: boolean;
   stoneGainBonus: number;
+  /** 因果暴百：暴击附带目标最大生命百分比真伤（对 Boss 单次封顶 6× 攻击力） */
+  critPercentHp: number;
+  /** 玄冰蚀骨：冻结目标每秒损失最大生命百分比（对 Boss 每秒封顶 4× 攻击力） */
+  frostPercentHp: number;
+  /** 破罡真意：对大妖与精英护盾额外削盾加成 */
+  bossShieldShred: number;
+  /** 五行洞玄：属性克制增伤额外提升 */
+  counterAmp: number;
+  /** 因果回流：触发元素反应缩减全神通调息秒数 */
+  reactionCdrSec: number;
   equippedCount: number;
   powerScore: number;
 }
@@ -198,48 +213,48 @@ export const RUNE_SLOTS: readonly RuneSlotSpec[] = [
     name: '本命飞剑',
     shortName: '飞剑',
     icon: '⚔️',
-    themeDesc: '主掌天道斩杀与急促调息',
-    affixPool: ['causal_instakill_chance', 'cooldown_reduction'],
+    themeDesc: '主掌天道斩杀、因果暴百与破罡真意',
+    affixPool: ['causal_instakill_chance', 'crit_percent_hp', 'boss_shield_shred', 'cooldown_reduction'],
   },
   {
     id: 'robe',
     name: '九霄道袍',
     shortName: '道袍',
     icon: '👘',
-    themeDesc: '主掌护山玄盾与灵石聚财',
-    affixPool: ['gate_shield_blocks', 'stone_gain_bonus'],
+    themeDesc: '主掌护山玄盾、玄冰蚀骨与灵石聚财',
+    affixPool: ['gate_shield_blocks', 'frost_percent_hp', 'stone_gain_bonus'],
   },
   {
     id: 'jade',
     name: '太极玉佩',
     shortName: '玉佩',
     icon: '🧿',
-    themeDesc: '主掌开局太极真元与灵石增益',
-    affixPool: ['starting_ult_charge', 'stone_gain_bonus'],
+    themeDesc: '主掌开局太极真元、因果暴百与五行洞玄',
+    affixPool: ['starting_ult_charge', 'crit_percent_hp', 'counter_amp', 'stone_gain_bonus'],
   },
   {
     id: 'array',
     name: '八卦阵盘',
     shortName: '阵盘',
     icon: '🧭',
-    themeDesc: '主掌先手天雷与法阵调息',
-    affixPool: ['start_with_lightning', 'cooldown_reduction'],
+    themeDesc: '主掌先手天雷、因果回流与法阵调息',
+    affixPool: ['start_with_lightning', 'reaction_cdr', 'cooldown_reduction', 'boss_shield_shred'],
   },
   {
     id: 'boots',
     name: '御风灵履',
     shortName: '灵履',
     icon: '🥾',
-    themeDesc: '主掌灵气鲸吞与聚宝灵瞳',
-    affixPool: ['xp_pickup_bonus', 'stone_gain_bonus'],
+    themeDesc: '主掌灵气鲸吞、玄冰蚀骨与聚宝灵瞳',
+    affixPool: ['xp_pickup_bonus', 'frost_percent_hp', 'stone_gain_bonus'],
   },
   {
     id: 'crown',
     name: '紫府道冠',
     shortName: '道冠',
     icon: '👑',
-    themeDesc: '主掌缩地调息与天道斩杀',
-    affixPool: ['cooldown_reduction', 'causal_instakill_chance'],
+    themeDesc: '主掌缩地调息、五行洞玄与因果回流',
+    affixPool: ['cooldown_reduction', 'counter_amp', 'reaction_cdr', 'causal_instakill_chance'],
   },
 ];
 
@@ -323,6 +338,56 @@ export const RUNE_AFFIX_SPECS: Record<RuneAffixId, RuneAffixSpec> = {
     descTemplate: '战局结算获取宗门灵石额外提升 {val}',
     formatValue: (v) => `+${Math.round(v * 100)}%`,
   },
+  crit_percent_hp: {
+    id: 'crit_percent_hp',
+    name: '因果暴百',
+    shortTag: '暴击真伤',
+    icon: '💢',
+    accent: '#fb7185',
+    tierValues: [0.005, 0.008, 0.011, 0.014, 0.018],
+    descTemplate: '会心暴击附带目标 {val} 最大生命真伤（对大妖单次封顶 6× 攻击底盘）',
+    formatValue: (v) => `${(v * 100).toFixed(1)}%`,
+  },
+  frost_percent_hp: {
+    id: 'frost_percent_hp',
+    name: '玄冰蚀骨',
+    shortTag: '冻结蚀血',
+    icon: '🧊',
+    accent: '#22d3ee',
+    tierValues: [0.006, 0.01, 0.014, 0.018, 0.022],
+    descTemplate: '冻结状态妖魔每秒蚀损 {val} 最大生命真伤（对大妖封顶 4× 攻击/秒）',
+    formatValue: (v) => `${(v * 100).toFixed(1)}%/秒`,
+  },
+  boss_shield_shred: {
+    id: 'boss_shield_shred',
+    name: '破罡真意',
+    shortTag: '高额破盾',
+    icon: '🔨',
+    accent: '#f59e0b',
+    tierValues: [0.08, 0.12, 0.17, 0.22, 0.28],
+    descTemplate: '对守关大妖与高阶精英护膜削盾效率提升 {val}',
+    formatValue: (v) => `+${Math.round(v * 100)}%`,
+  },
+  counter_amp: {
+    id: 'counter_amp',
+    name: '五行洞玄',
+    shortTag: '克制增幅',
+    icon: '☯️',
+    accent: '#10b981',
+    tierValues: [0.04, 0.07, 0.11, 0.16, 0.22],
+    descTemplate: '触发五行属性克制时额外增伤 {val}',
+    formatValue: (v) => `+${Math.round(v * 100)}%`,
+  },
+  reaction_cdr: {
+    id: 'reaction_cdr',
+    name: '因果回流',
+    shortTag: '反应减息',
+    icon: '🌀',
+    accent: '#818cf8',
+    tierValues: [0.05, 0.08, 0.12, 0.17, 0.22],
+    descTemplate: '触发元素因果反应时缩减全部神通 {val} 调息（0.4秒内置冷却）',
+    formatValue: (v) => `${v.toFixed(2)}秒`,
+  },
 };
 
 /** Disclosed probability table for compliance (DOC-03 §3) */
@@ -370,15 +435,15 @@ function nonNegInt(v: unknown, fallback = 0): number {
 }
 
 function isValidSlot(v: unknown): v is RuneSlotId {
-  return typeof v === 'string' && v in RUNE_SLOT_MAP;
+  return typeof v === 'string' && Object.prototype.hasOwnProperty.call(RUNE_SLOT_MAP, v);
 }
 
 function isValidTier(v: unknown): v is RuneTier {
-  return typeof v === 'string' && v in RUNE_TIERS;
+  return typeof v === 'string' && Object.prototype.hasOwnProperty.call(RUNE_TIERS, v);
 }
 
 function isValidAffix(v: unknown): v is RuneAffixId {
-  return typeof v === 'string' && v in RUNE_AFFIX_SPECS;
+  return typeof v === 'string' && Object.prototype.hasOwnProperty.call(RUNE_AFFIX_SPECS, v);
 }
 
 function rollAffixValue(affix: RuneAffixId, tier: RuneTier): number {
@@ -472,6 +537,11 @@ class RuneWorkshopStore {
     xpPickupBonus: 0,
     startWithLightning: false,
     stoneGainBonus: 0,
+    critPercentHp: 0,
+    frostPercentHp: 0,
+    bossShieldShred: 0,
+    counterAmp: 0,
+    reactionCdrSec: 0,
     equippedCount: 0,
     powerScore: 0,
   };
@@ -568,6 +638,11 @@ class RuneWorkshopStore {
     let xpPickupBonus = 0;
     let startWithLightning = false;
     let stoneGainBonus = 0;
+    let critPercentHp = 0;
+    let frostPercentHp = 0;
+    let bossShieldShred = 0;
+    let counterAmp = 0;
+    let reactionCdrSec = 0;
     let equippedCount = 0;
     let powerScore = 0;
 
@@ -599,16 +674,37 @@ class RuneWorkshopStore {
         case 'stone_gain_bonus':
           stoneGainBonus += r.value;
           break;
+        case 'crit_percent_hp':
+          critPercentHp += r.value;
+          break;
+        case 'frost_percent_hp':
+          frostPercentHp += r.value;
+          break;
+        case 'boss_shield_shred':
+          bossShieldShred += r.value;
+          break;
+        case 'counter_amp':
+          counterAmp += r.value;
+          break;
+        case 'reaction_cdr':
+          reactionCdrSec += r.value;
+          break;
       }
     }
 
-    this.cachedBonuses.gateShieldBlocks = Math.min(15, gateShieldBlocks);
-    this.cachedBonuses.causalInstakillChance = Math.min(0.15, Number(causalInstakillChance.toFixed(4)));
+    // Caps calibrated to §7.1: Gate Shield 5 blocks, Instakill 3.5%-6%, Crit% 1.8%-2.5%, Frost% 2.2%-3.0%
+    this.cachedBonuses.gateShieldBlocks = Math.min(5, gateShieldBlocks);
+    this.cachedBonuses.causalInstakillChance = Math.min(0.06, Number(causalInstakillChance.toFixed(4)));
     this.cachedBonuses.cooldownReduction = Math.min(0.35, Number(cooldownReduction.toFixed(4)));
     this.cachedBonuses.startingUltCharge = Math.min(100, Math.round(startingUltCharge));
     this.cachedBonuses.xpPickupBonus = Math.min(2.5, Number(xpPickupBonus.toFixed(4)));
     this.cachedBonuses.startWithLightning = startWithLightning;
     this.cachedBonuses.stoneGainBonus = Math.min(1.0, Number(stoneGainBonus.toFixed(4)));
+    this.cachedBonuses.critPercentHp = Math.min(0.025, Number(critPercentHp.toFixed(4)));
+    this.cachedBonuses.frostPercentHp = Math.min(0.03, Number(frostPercentHp.toFixed(4)));
+    this.cachedBonuses.bossShieldShred = Math.min(0.6, Number(bossShieldShred.toFixed(4)));
+    this.cachedBonuses.counterAmp = Math.min(0.35, Number(counterAmp.toFixed(4)));
+    this.cachedBonuses.reactionCdrSec = Math.min(0.35, Number(reactionCdrSec.toFixed(4)));
     this.cachedBonuses.equippedCount = equippedCount;
     this.cachedBonuses.powerScore = powerScore;
   }

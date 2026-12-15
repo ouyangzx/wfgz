@@ -1,6 +1,7 @@
 import { analytics } from '../../platform/analytics';
 import { platform } from '../../platform/minigame';
 import { GameEventBus } from './eventBus';
+import type { RunMode } from './types';
 
 const FEEL_HISTORY_STORAGE_KEY = 'wanfa_feel_history_v1';
 const MAX_FEEL_HISTORY = 20;
@@ -11,7 +12,7 @@ export type FeelMetricStatus = 'green' | 'warn' | 'red' | 'idle';
 export interface RunFeelDigest {
   runId: string;
   stageId: string;
-  runMode: 'stage' | 'mine' | 'tower';
+  runMode: RunMode;
   startedAt: number;
   durationSec: number;
   result: 'in_progress' | 'win' | 'lose' | 'quit';
@@ -108,7 +109,7 @@ interface FeelGlobalHost {
 function createEmptyDigest(
   runId: string,
   stageId: string,
-  runMode: 'stage' | 'mine' | 'tower',
+  runMode: RunMode,
   retryLatencySec: number | null,
   upgradedMetaInBetween: boolean,
   nowMs: number
@@ -198,6 +199,7 @@ export class FeelTelemetryTracker {
   private upgradedMetaSinceLastRun = false;
 
   private runSeq = 0;
+  private emittedStageEndRunId: string | null = null;
   private current: RunFeelDigest;
   private history: RunFeelDigest[] = [];
 
@@ -209,8 +211,26 @@ export class FeelTelemetryTracker {
   }
 
   private loadHistory(): RunFeelDigest[] {
-    const saved = platform.getStorage<RunFeelDigest[]>(FEEL_HISTORY_STORAGE_KEY, []);
-    return Array.isArray(saved) ? saved.slice(0, MAX_FEEL_HISTORY) : [];
+    const saved = platform.getStorage<unknown>(FEEL_HISTORY_STORAGE_KEY, []);
+    if (!Array.isArray(saved)) return [];
+    const validModes = new Set<RunMode>(['stage', 'mine', 'tower', 'boss_trial', 'weekly_trial']);
+    const clean: RunFeelDigest[] = [];
+    for (const raw of saved.slice(0, MAX_FEEL_HISTORY)) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const r = raw as Partial<RunFeelDigest>;
+      if (typeof r.runId !== 'string' || typeof r.stageId !== 'string') continue;
+      const mode: RunMode = typeof r.runMode === 'string' && validModes.has(r.runMode as RunMode) ? (r.runMode as RunMode) : 'stage';
+      const base = createEmptyDigest(r.runId, r.stageId, mode, null, false, typeof r.startedAt === 'number' && Number.isFinite(r.startedAt) ? r.startedAt : Date.now());
+      clean.push({
+        ...base,
+        ...r,
+        runMode: mode,
+        durationSec: typeof r.durationSec === 'number' && Number.isFinite(r.durationSec) ? r.durationSec : 0,
+        waveReached: typeof r.waveReached === 'number' && Number.isFinite(r.waveReached) ? r.waveReached : 1,
+        fusionIds: Array.isArray(r.fusionIds) ? r.fusionIds.filter((f): f is string => typeof f === 'string') : [],
+      });
+    }
+    return clean;
   }
 
   private saveHistory(): void {
@@ -272,7 +292,7 @@ export class FeelTelemetryTracker {
   }
 
   /** Start tracking a new battle run; computes retry_latency_sec automatically */
-  public startRun(stageId: string, runMode: 'stage' | 'mine' | 'tower' = 'stage', nowMs = Date.now()): void {
+  public startRun(stageId: string, runMode: RunMode = 'stage', nowMs = Date.now()): void {
     this.killBuckets.fill(0);
     this.bucketCursor = 0;
     this.bucketAccum = 0;
@@ -466,6 +486,8 @@ export class FeelTelemetryTracker {
   public recordRevive(): void {
     this.current.revivedInRun = true;
     this.current.nearDeathComebacks += 1;
+    // Resume active feel sampling after tribulation revive!
+    this.current.result = 'in_progress';
   }
 
   public recordMetaUpgradeBetweenRuns(): void {
@@ -532,18 +554,21 @@ export class FeelTelemetryTracker {
     }
     this.saveHistory();
 
-    // Single-source BI stage_end emission (avoids duplicate stage_end rows)
-    analytics.track('stage_end', {
-      stage_id: snapshot.stageId,
-      wave: snapshot.waveReached,
-      result,
-      duration_sec: Math.max(1, Math.round(snapshot.durationSec)),
-      max_causal_combo: snapshot.maxCausalCombo,
-      avg_fps: opts?.avgFps !== undefined ? Math.round(opts.avgFps) : snapshot.peakFpsDuringBurst,
-      p99_ms: opts?.p99Ms ? round1(opts.p99Ms) : undefined,
-      kills: opts?.kills,
-      build_snapshot: `peak3s:${snapshot.peakKills3s}|tier:${snapshot.highestCausalTier}|fusions:${snapshot.fusionIds.length}`,
-    });
+    // Single-source BI stage_end emission (never emit twice for the same runId even after revive)
+    if (this.emittedStageEndRunId !== snapshot.runId) {
+      this.emittedStageEndRunId = snapshot.runId;
+      analytics.track('stage_end', {
+        stage_id: snapshot.stageId,
+        wave: snapshot.waveReached,
+        result,
+        duration_sec: Math.max(1, Math.round(snapshot.durationSec)),
+        max_causal_combo: snapshot.maxCausalCombo,
+        avg_fps: opts?.avgFps !== undefined ? Math.round(opts.avgFps) : snapshot.peakFpsDuringBurst,
+        p99_ms: opts?.p99Ms ? round1(opts.p99Ms) : undefined,
+        kills: opts?.kills,
+        build_snapshot: `peak3s:${snapshot.peakKills3s}|tier:${snapshot.highestCausalTier}|fusions:${snapshot.fusionIds.length}`,
+      });
+    }
 
     return snapshot;
   }

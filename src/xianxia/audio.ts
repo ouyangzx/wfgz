@@ -5,9 +5,13 @@ import { platform } from '../platform/minigame';
 import type { ElementType } from './core/types';
 
 const PENTATONIC = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51];
+const MAX_CONCURRENT_NOISE = platform.kind === 'web' ? 14 : 6;
 
 class XianxiaAudioEngine {
   private ctx: AudioContext | null = null;
+  private sharedNoiseBuffer: AudioBuffer | null = null;
+  private activeNoiseVoices = 0;
+  private lastVoiceResetTs = 0;
   private muted = false;
   private lastSliceTs = 0;
   private lastElemHitTs = 0;
@@ -21,7 +25,7 @@ class XianxiaAudioEngine {
     platform.onLifecycle({
       onShow: () => {
         if (!this.muted && this.ctx?.state === 'suspended') {
-          this.ctx.resume().catch(() => {});
+          void Promise.resolve(this.ctx.resume()).catch(() => {});
         }
       },
     });
@@ -39,7 +43,7 @@ class XianxiaAudioEngine {
     if (this.muted) return;
     const ctx = this.ensure();
     if (ctx && ctx.state === 'suspended') {
-      ctx.resume().catch(() => {});
+      void Promise.resolve(ctx.resume()).catch(() => {});
     }
   }
 
@@ -48,11 +52,27 @@ class XianxiaAudioEngine {
     if (!this.ctx) {
       this.ctx = platform.createAudioContext();
       if (!this.ctx) return null;
+      this.sharedNoiseBuffer = null;
     }
     if (this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
+      void Promise.resolve(this.ctx.resume()).catch(() => {});
     }
     return this.ctx;
+  }
+
+  private getSharedNoiseBuffer(ctx: AudioContext): AudioBuffer {
+    if (this.sharedNoiseBuffer && this.sharedNoiseBuffer.sampleRate === ctx.sampleRate) {
+      return this.sharedNoiseBuffer;
+    }
+    // Pre-bake 0.35s static decaying white-noise buffer once per AudioContext (0 per-hit GC / C++ buffer churn!)
+    const size = Math.max(1024, Math.floor(ctx.sampleRate * 0.35));
+    const buf = ctx.createBuffer(1, size, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < size; i++) {
+      d[i] = (Math.random() * 2 - 1) * Math.exp((-i / size) * 4.5);
+    }
+    this.sharedNoiseBuffer = buf;
+    return buf;
   }
 
   /** Crisp sword-slice hit feel (throttled for 200-minion mowing) */
@@ -169,25 +189,27 @@ class XianxiaAudioEngine {
     osc.stop(now + 0.13);
   }
 
-  /** Boss elemental shield shatter + dramatic bass drop */
+  /** Boss elemental shield shatter + dramatic sub-bass drop + ancient bronze bell overtone */
   public playShieldBreak(): void {
     const ctx = this.ensure();
     if (!ctx) return;
     const now = ctx.currentTime;
 
-    // Sub impact drop
+    // Deep sub-bass drop (58Hz -> 28Hz)
     const sub = ctx.createOscillator();
     const sg = ctx.createGain();
     sub.type = 'sine';
-    sub.frequency.setValueAtTime(160, now);
-    sub.frequency.exponentialRampToValueAtTime(36, now + 0.42);
-    sg.gain.setValueAtTime(0.32, now);
-    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+    sub.frequency.setValueAtTime(145, now);
+    sub.frequency.exponentialRampToValueAtTime(28, now + 0.48);
+    sg.gain.setValueAtTime(0.36, now);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
     sub.connect(sg);
     sg.connect(ctx.destination);
     sub.start(now);
-    sub.stop(now + 0.48);
+    sub.stop(now + 0.54);
 
+    // Resonant bronze temple bell partials
+    this.bronzeBellHit(ctx, now, 220, 0.14, 0.72);
     this.playIceShatter(true);
     this.noiseBurst(ctx, now, 2200, 0.24, 0.24);
   }
@@ -214,7 +236,7 @@ class XianxiaAudioEngine {
     this.noiseBurst(ctx, now, 1200, 0.15, 0.18);
   }
 
-  /** Heavy earth slam / meteor impact */
+  /** Heavy earth slam / Pantian Seal impact with sub-bass punch + ancient bronze bell resonance */
   public playHeavySlam(): void {
     const ctx = this.ensure();
     if (!ctx) return;
@@ -222,15 +244,51 @@ class XianxiaAudioEngine {
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(140, now);
-    osc.frequency.exponentialRampToValueAtTime(38, now + 0.24);
-    g.gain.setValueAtTime(0.28, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    osc.frequency.setValueAtTime(118, now);
+    osc.frequency.exponentialRampToValueAtTime(26, now + 0.34);
+    g.gain.setValueAtTime(0.36, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
     osc.connect(g);
     g.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.3);
-    this.noiseBurst(ctx, now, 700, 0.18, 0.16);
+    osc.stop(now + 0.4);
+
+    this.bronzeBellHit(ctx, now, 164.81, 0.13, 0.65);
+    this.noiseBurst(ctx, now, 520, 0.22, 0.22);
+  }
+
+  /** Glacial dragon 3D dive-splash into bluestone plaza: sub-thump + icy crystal shimmer */
+  public playDragonDiveSplash(): void {
+    const ctx = this.ensure();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const sub = ctx.createOscillator();
+    const sg = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(128, now);
+    sub.frequency.exponentialRampToValueAtTime(34, now + 0.26);
+    sg.gain.setValueAtTime(0.24, now);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.29);
+    sub.connect(sg);
+    sg.connect(ctx.destination);
+    sub.start(now);
+    sub.stop(now + 0.31);
+
+    [1975.5, 2637.0].forEach((f, idx) => {
+      const t = now + idx * 0.025;
+      const ping = ctx.createOscillator();
+      const pg = ctx.createGain();
+      ping.type = 'triangle';
+      ping.frequency.setValueAtTime(f, t);
+      ping.frequency.exponentialRampToValueAtTime(f * 0.86, t + 0.18);
+      pg.gain.setValueAtTime(0.065, t);
+      pg.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+      ping.connect(pg);
+      pg.connect(ctx.destination);
+      ping.start(t);
+      ping.stop(t + 0.21);
+    });
+    this.noiseBurst(ctx, now, 1850, 0.14, 0.16);
   }
 
   /** Ascending pentatonic guzheng/celestial resonance chime for Causal Combos & Enlightenment Surge */
@@ -422,18 +480,19 @@ class XianxiaAudioEngine {
     if (!ctx) return;
     const now = ctx.currentTime;
 
-    // 1. Deep celestial gong sub-drop
+    // 1. Deep celestial gong sub-drop + resonant bronze temple bell tail
     const sub = ctx.createOscillator();
     const sg = ctx.createGain();
     sub.type = 'sine';
-    sub.frequency.setValueAtTime(195, now);
-    sub.frequency.exponentialRampToValueAtTime(42, now + 0.55);
-    sg.gain.setValueAtTime(0.32, now);
-    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
+    sub.frequency.setValueAtTime(175, now);
+    sub.frequency.exponentialRampToValueAtTime(30, now + 0.62);
+    sg.gain.setValueAtTime(0.38, now);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.68);
     sub.connect(sg);
     sg.connect(ctx.destination);
     sub.start(now);
-    sub.stop(now + 0.62);
+    sub.stop(now + 0.7);
+    this.bronzeBellHit(ctx, now, 196.0, 0.16, 0.95);
 
     // 2. Ascending heroic pentatonic sword-choir chord
     const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51, 1567.98];
@@ -484,6 +543,31 @@ class XianxiaAudioEngine {
     this.noiseBurst(ctx, now + 0.05, 4200, 0.08, 0.12);
   }
 
+  /** Resonant Shang-Zhou bronze bell / temple gong inharmonic overtones (0 KB!) */
+  private bronzeBellHit(
+    ctx: AudioContext,
+    start: number,
+    baseFreq: number,
+    vol: number,
+    dur: number
+  ): void {
+    const ratios = [1.0, 2.01, 2.756, 4.07];
+    ratios.forEach((ratio, idx) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = idx === 0 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(baseFreq * ratio, start);
+      const v = vol / (idx * 1.15 + 1);
+      const decay = dur / (idx * 0.45 + 1);
+      g.gain.setValueAtTime(v, start);
+      g.gain.exponentialRampToValueAtTime(0.0008, start + decay);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + decay + 0.02);
+    });
+  }
+
   private noiseBurst(
     ctx: AudioContext,
     start: number,
@@ -491,25 +575,37 @@ class XianxiaAudioEngine {
     vol: number,
     dur: number
   ): void {
-    const size = Math.max(1, Math.floor(ctx.sampleRate * dur));
-    const buf = ctx.createBuffer(1, size, ctx.sampleRate);
-    const d = buf.getChannelData(0);
-    for (let i = 0; i < size; i++) {
-      d[i] = (Math.random() * 2 - 1) * Math.exp((-i / size) * 5.5);
+    // Safety valve: reset stuck counter if onended isn't emitted by a host SDK, and cap concurrent mobile voices
+    const nowMs = Date.now();
+    if (nowMs - this.lastVoiceResetTs > 1200) {
+      this.activeNoiseVoices = 0;
+      this.lastVoiceResetTs = nowMs;
     }
+    if (this.activeNoiseVoices >= MAX_CONCURRENT_NOISE) return;
+    this.activeNoiseVoices += 1;
+
     const src = ctx.createBufferSource();
-    src.buffer = buf;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(freq, start);
-    filter.Q.setValueAtTime(1.8, start);
+    src.buffer = this.getSharedNoiseBuffer(ctx);
+    const clampedDur = Math.min(0.34, Math.max(0.02, dur));
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(vol, start);
-    gain.gain.exponentialRampToValueAtTime(0.001, start + dur);
-    src.connect(filter);
-    filter.connect(gain);
+    gain.gain.exponentialRampToValueAtTime(0.001, start + clampedDur);
+
+    if (typeof ctx.createBiquadFilter === 'function') {
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(freq, start);
+      filter.Q.setValueAtTime(1.8, start);
+      src.connect(filter);
+      filter.connect(gain);
+    } else {
+      src.connect(gain);
+    }
     gain.connect(ctx.destination);
-    src.start(start);
+    src.onended = () => {
+      this.activeNoiseVoices = Math.max(0, this.activeNoiseVoices - 1);
+    };
+    src.start(start, 0, clampedDur);
   }
 }
 

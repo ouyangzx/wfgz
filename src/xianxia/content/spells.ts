@@ -1,4 +1,5 @@
 import {
+  AnySkillBranchId,
   BranchCapstoneSpec,
   CoreSlotKey,
   SkillBranchId,
@@ -217,14 +218,14 @@ export const SKILL_BRANCHES: Record<CoreSlotKey, SkillBranchSpec[]> = {
   ],
 };
 
-const BRANCH_LOOKUP = new Map<SkillBranchId, SkillBranchSpec>();
+const BRANCH_LOOKUP = new Map<AnySkillBranchId, SkillBranchSpec>();
 for (const list of Object.values(SKILL_BRANCHES)) {
   for (const b of list) {
     BRANCH_LOOKUP.set(b.id, b);
   }
 }
 
-export function getBranchSpec(id: SkillBranchId | undefined): SkillBranchSpec | null {
+export function getBranchSpec(id: AnySkillBranchId | undefined): SkillBranchSpec | null {
   if (!id) return null;
   return BRANCH_LOOKUP.get(id) ?? null;
 }
@@ -334,9 +335,9 @@ export function getLv4Imprint(slotKey: string): SpellLv4ImprintSpec | null {
   return (SPELL_LV4_IMPRINTS as Record<string, SpellLv4ImprintSpec | undefined>)[slotKey] ?? null;
 }
 
-export function getBranchLv5Capstone(branchId: SkillBranchId | undefined): BranchCapstoneSpec | null {
+export function getBranchLv5Capstone(branchId: AnySkillBranchId | undefined): BranchCapstoneSpec | null {
   if (!branchId) return null;
-  return BRANCH_LV5_CAPSTONES[branchId] ?? null;
+  return (BRANCH_LV5_CAPSTONES as Record<string, BranchCapstoneSpec | undefined>)[branchId] ?? null;
 }
 
 export interface TranscensionScaling {
@@ -386,25 +387,25 @@ export const SPELL_MILESTONES: Record<string, SpellMilestoneSpec[]> = {
   ],
   ice: [
     { level: 2, title: '极寒长河', desc: '冰霜道更宽更持久，轻松覆盖 288 格灵脉场域' },
-    { level: 3, title: '大道分歧', desc: '互斥二选一：【双龙冰原】铺场导电 vs【玄冰陨笋】极速处决' },
+    { level: 3, title: '大道分歧', desc: '互斥二选一：【双龙冰原】铺场导电 或【玄冰陨笋】极速处决' },
     { level: 4, title: '因果铸印·寒脉聚塔', desc: SPELL_LV4_IMPRINTS.ice.desc },
-    { level: 5, title: '沧溟冰海 / 绝对零度', desc: '按分支圆满：【沧溟冰海】12 追踪冰棱 vs【绝对零度】残血即死处决' },
+    { level: 5, title: '沧溟冰海 / 绝对零度', desc: '按分支圆满：【沧溟冰海】12 追踪冰棱 或【绝对零度】残血即死处决' },
   ],
   lightning: [
     { level: 2, title: '裂空分叉', desc: '连锁跳跃次数与分叉支雷弧翻倍轰击妖群' },
-    { level: 3, title: '大道分歧', desc: '互斥二选一：【九霄天雷柱】锁大妖 vs【全图超导电】暴走电网' },
+    { level: 3, title: '大道分歧', desc: '互斥二选一：【九霄天雷柱】锁大妖 或【全图超导电】暴走电网' },
     { level: 4, title: '因果铸印·引雷共鸣', desc: SPELL_LV4_IMPRINTS.lightning.desc },
-    { level: 5, title: '紫霄劫 / 雷域永动', desc: '按分支圆满：【太虚紫霄劫】破盾真伤 vs【雷域永动】全图高压电网' },
+    { level: 5, title: '紫霄劫 / 雷域永动', desc: '按分支圆满：【太虚紫霄劫】破盾真伤 或【雷域永动】全图高压电网' },
   ],
   vortex: [
     { level: 2, title: '烈焰牵引', desc: '龙卷吸聚牵引与浮空卷怪半径显著扩大' },
-    { level: 3, title: '大道分歧', desc: '互斥二选一：【太古炎炉】巨吸陨爆 vs【双旋尸爆】双焰推线' },
+    { level: 3, title: '大道分歧', desc: '互斥二选一：【太古炎炉】巨吸陨爆 或【双旋尸爆】双焰推线' },
     { level: 4, title: '因果铸印·真火炼丹', desc: SPELL_LV4_IMPRINTS.vortex.desc },
-    { level: 5, title: '红莲业火 / 焚天火海', desc: '按分支圆满：【红莲业火阵】灼烧折算爆伤 vs【焚天火海】双旋陨火' },
+    { level: 5, title: '红莲业火 / 焚天火海', desc: '按分支圆满：【红莲业火阵】灼烧折算爆伤 或【焚天火海】双旋陨火' },
   ],
   custom: [
-    { level: 2, title: '神通初成', desc: '自创神通多体数量、范围与基础威力大幅跃升' },
-    { level: 3, title: '大道连发', desc: '施法触发二段回响连发，高频联动全场因果' },
+    { level: 2, title: '神通初成', desc: '本命秘传神通多体数量、范围与基础威力大幅跃升' },
+    { level: 3, title: '大道分歧 · 连发', desc: '秘传绝学开启专属二选一分道演化，并触发施法回响连发' },
     { level: 4, title: '因果铸印·双脉同涂', desc: SPELL_LV4_IMPRINTS.custom.desc },
     { level: 5, title: '鸿蒙极境', desc: '法相圆满，全域多体暴走并强力倍增因果连击' },
   ],
@@ -413,7 +414,7 @@ export const SPELL_MILESTONES: Record<string, SpellMilestoneSpec[]> = {
 export function getNextSpellMilestone(
   slotKey: string,
   level: number,
-  branch?: SkillBranchId
+  branch?: AnySkillBranchId
 ): SpellMilestoneSpec | null {
   const list = SPELL_MILESTONES[slotKey];
   if (!list) return null;
@@ -441,7 +442,7 @@ export function getSpellEvolvedTier(level: number): number {
 export function formatNextMilestone(
   slotKey: string,
   level: number,
-  branch?: SkillBranchId
+  branch?: AnySkillBranchId
 ): string | undefined {
   const next = getNextSpellMilestone(slotKey, level, branch);
   if (!next) {

@@ -123,8 +123,7 @@ function resolveHighestClearedStage(override?: number): number {
   if (typeof override === 'number' && Number.isFinite(override)) {
     return Math.max(1, Math.floor(override));
   }
-  const profile = sectMeta.getProfile();
-  return Math.max(1, profile.clearedStageIds.length);
+  return Math.max(1, sectMeta.getHighestClearedChapter());
 }
 
 function createDefaultState(nowMs = Date.now()): StaminaPatrolPersist {

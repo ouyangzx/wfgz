@@ -2,6 +2,9 @@ import { defineConfig } from 'vite';
 
 export default defineConfig({
   base: './',
+  define: {
+    __IAA_ONLY__: 'true',
+  },
   server: {
     port: 5173,
     open: false,

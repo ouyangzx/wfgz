@@ -1,5 +1,11 @@
 import * as THREE from 'three';
-import { DAOIST_NAMED_PALETTES, evalVfxCadence } from './palette';
+import {
+  attachOptionalGlbOverride,
+  createBronzeRelicPbrMaterial,
+  createDragonCrystalPbrMaterial,
+  createSwordPbrMaterial,
+} from './assets';
+import { DAOIST_NAMED_PALETTES, DUNHUANG_ELEMENT_PALETTE, evalVfxCadence } from './palette';
 import {
   createBlackHoleAccretionShaderMaterial,
   createChakramDiscShaderMaterial,
@@ -14,11 +20,17 @@ import {
   createWaterCrystalShaderMaterial,
 } from './shaders';
 import {
+  ContinuousIceDragonBody,
   createArmillaryRingsGeometry,
   createBronzeCauldronGeometry,
   createBronzeSealGeometry,
   createCrossedLightningBoltGeometry,
   createCrystalClusterRingGeometry,
+  createDragonEyesGeometry,
+  createDragonHeadGeometry,
+  createDragonHornAndCrestGeometry,
+  createDragonWhiskersGeometry,
+  createHeroHanJianGeometry,
   createSculptedLotusCrownGeometry,
   createStarburstQuadMesh,
   createSwordRingMergedGeometry,
@@ -70,7 +82,7 @@ export interface AncientFurnaceUserData {
   inkUnderlayMat: THREE.ShaderMaterial;
   inkUnderlayMesh: THREE.Mesh;
   cauldronMesh: THREE.Mesh;
-  cauldronMat: THREE.ShaderMaterial;
+  cauldronMat: THREE.MeshStandardMaterial;
   lotusCrownMesh: THREE.Mesh;
   lotusMat: THREE.ShaderMaterial;
   emberRibbonsMesh: THREE.Mesh;
@@ -92,13 +104,20 @@ export interface AncientFurnaceUserData {
 export function buildAncientFurnaceMesh(
   radius = 5.4,
   lv5 = false,
-  _primaryHex = 0xd4341c,
-  _secondaryHex = 0xfff1a8
+  primaryHex = 0xd4341c,
+  secondaryHex = 0xfff1a8
 ): THREE.Group {
   const group = new THREE.Group();
   const plane = unitPlane();
-  const fireTriad = DAOIST_NAMED_PALETTES.honglian_furnace;
-  const bronzeTriad = DAOIST_NAMED_PALETTES.bronze_seal;
+  const isDefaultFire = primaryHex === 0xd4341c;
+  const fireTriad = isDefaultFire
+    ? DAOIST_NAMED_PALETTES.honglian_furnace
+    : {
+        darkHex: 0x0a1116,
+        mineralHex: primaryHex,
+        hotHex: 0xfffaf0,
+        accentHex: secondaryHex ?? primaryHex,
+      };
 
   // DC 1: Ground obsidian scorch + carved nine-fold seal cracks (NormalBlending)
   const scorchMat = createGroundScorchGlyphShaderMaterial(fireTriad, {
@@ -125,16 +144,16 @@ export function buildAncientFurnaceMesh(
   inkUnderlayMesh.renderOrder = 12;
   group.add(inkUnderlayMesh);
 
-  // DC 3: 1-DC Sculpted Shang-Zhou Octagonal Bronze Cauldron with glowing cloud-thunder grooves
-  const cauldronMat = createSculptedMineralArtifactMaterial(bronzeTriad, {
-    ornamentMode: 0,
-    grooveGlow: lv5 ? 1.5 : 1.15,
-    fresnelPower: 2.6,
-    uvRepeatX: 3.0,
+  // DC 3: 1-DC Sculpted Shang-Zhou Octagonal Bronze Cauldron with real PBR Taotie/Yunlei Normal Map + HDR IBL!
+  const cauldronMat = createBronzeRelicPbrMaterial({
+    tintHex: 0xd9c2a3,
+    emissiveHex: isDefaultFire ? 0xff6e26 : primaryHex,
+    emissiveIntensity: lv5 ? 1.7 : 1.25,
   });
   const cauldronMesh = new THREE.Mesh(createBronzeCauldronGeometry(radius * 0.34), cauldronMat);
   cauldronMesh.renderOrder = 14;
   group.add(cauldronMesh);
+  attachOptionalGlbOverride('furnace_bronze', group, cauldronMesh, { scale: radius * 0.34 });
 
   // DC 4: 1-DC Merged 8 (or 16 at Lv.5) Sculpted Painterly Crimson Lotus Petals (NormalBlending dark-rimmed!)
   const lotusMat = createPainterlyErosionRibbonMaterial(fireTriad, {
@@ -219,9 +238,8 @@ export function updateAncientFurnaceMesh(
   data.inkUnderlayMat.uniforms.uTime.value = life;
   data.inkUnderlayMat.uniforms.uDissolve.value = cad.dissolve;
 
-  data.cauldronMat.uniforms.uTime.value = life;
-  data.cauldronMat.uniforms.uPulse.value = cad.starburst + collapse * 1.1;
-  data.cauldronMat.uniforms.uDissolve.value = cad.dissolve;
+  data.cauldronMat.emissiveIntensity = (data.lv5 ? 1.65 : 1.2) + cad.starburst * 1.4 + collapse * 1.85;
+  data.cauldronMesh.scale.setScalar(Math.max(0.05, 1.0 - cad.dissolve * 0.85));
 
   data.lotusMat.uniforms.uTime.value = life;
   data.lotusMat.uniforms.uDissolve.value = cad.dissolve;
@@ -338,6 +356,7 @@ export function buildBlackHoleV2Mesh(
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     })
   );
   groundRune.rotation.x = -Math.PI / 2;
@@ -359,6 +378,10 @@ export function buildBlackHoleV2Mesh(
   return group;
 }
 
+const _bhEmpowerShellCol = new THREE.Color(0xff6b26);
+const _bhEmpowerArchCol = new THREE.Color(0xfde047);
+const _bhEmpowerCoronaCol = new THREE.Color(0xff5a26);
+
 export function updateBlackHoleV2Mesh(
   group: THREE.Group,
   life: number,
@@ -377,12 +400,12 @@ export function updateBlackHoleV2Mesh(
   data.fresnelShellMat.uniforms.uCrack.value = data.empowerCurrent * 0.8;
 
   const shellCol = data.fresnelShellMat.uniforms.uColor.value as THREE.Color;
-  shellCol.setHex(0xc084fc).lerp(new THREE.Color(0xff6b26), data.empowerCurrent);
+  shellCol.setHex(0xc084fc).lerp(_bhEmpowerShellCol, data.empowerCurrent);
 
   const archMat = data.lensingArch.material as THREE.MeshBasicMaterial;
-  archMat.color.setHex(0xe9d5ff).lerp(new THREE.Color(0xfde047), data.empowerCurrent);
+  archMat.color.setHex(0xe9d5ff).lerp(_bhEmpowerArchCol, data.empowerCurrent);
   const coronaMat = data.coronaRing.material as THREE.MeshBasicMaterial;
-  coronaMat.color.setHex(0xc084fc).lerp(new THREE.Color(0xff5a26), data.empowerCurrent);
+  coronaMat.color.setHex(0xc084fc).lerp(_bhEmpowerCoronaCol, data.empowerCurrent);
   coronaMat.opacity = 0.42 + data.empowerCurrent * 0.42;
 
   data.lensingArch.rotation.y += dt * (1.2 + data.empowerCurrent * 1.8);
@@ -621,12 +644,13 @@ export function buildMeteorSlamV2Mesh(
     plane,
     new THREE.MeshBasicMaterial({
       map: getCachedBaguaTexture(hexToCss(primaryHex)),
-      color: 0xffffff,
+      color: primaryHex,
       transparent: true,
       opacity: 0.9,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     })
   );
   warningRune.rotation.x = -Math.PI / 2;
@@ -643,6 +667,7 @@ export function buildMeteorSlamV2Mesh(
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     })
   );
   warningPulse.rotation.x = -Math.PI / 2;
@@ -660,6 +685,7 @@ export function buildMeteorSlamV2Mesh(
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     })
   );
   skyBeam.position.y = 11.0;
@@ -710,6 +736,7 @@ export function buildMeteorSlamV2Mesh(
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     })
   );
   machCone.rotation.z = Math.PI + 0.26;
@@ -1044,7 +1071,8 @@ export function updateAbsoluteZeroDomeMesh(
 // ==================== 7. NEW: 万剑归宗 · 凌霄追踪剑阵 (sword_myriad) ====================
 
 export interface MyriadSwordSlot {
-  mesh: THREE.Mesh;
+  pos: THREE.Vector3;
+  baseScale: number;
   hoverPos: THREE.Vector3;
   launchDelay: number;
   targetA: THREE.Vector3;
@@ -1054,16 +1082,44 @@ export interface MyriadSwordSlot {
 }
 
 export interface MyriadSwordArrayUserData {
+  inkBackdropMat: THREE.ShaderMaterial;
   haloSeal: THREE.Mesh;
   outerRing: THREE.Mesh;
+  swordInstanced: THREE.InstancedMesh;
   swords: MyriadSwordSlot[];
+}
+
+const _myriadPrevPos = new THREE.Vector3();
+const _myriadNextPos = new THREE.Vector3();
+const _myriadEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _myriadQuat = new THREE.Quaternion();
+const _myriadScale = new THREE.Vector3();
+const _myriadMat4 = new THREE.Matrix4();
+const _myriadZeroScale = new THREE.Vector3(0, 0, 0);
+const _myriadColorScratch = new THREE.Color();
+const _myriadEmptyHeads: { x: number; y: number; z: number; reseekNow: boolean }[] = [];
+const _myriadSharedSwordMatCache = new Map<string, THREE.MeshStandardMaterial>();
+
+function getSharedMyriadSwordPbrMat(primaryHex: number): THREE.MeshStandardMaterial {
+  const key = `myriad_${primaryHex}`;
+  let mat = _myriadSharedSwordMatCache.get(key);
+  if (!mat) {
+    mat = createSwordPbrMaterial({
+      tintHex: 0xffffff,
+      emissiveHex: primaryHex,
+      emissiveIntensity: 1.15,
+      repeatX: 1,
+      repeatY: 1.35,
+    });
+    mat.userData.shared = true;
+    _myriadSharedSwordMatCache.set(key, mat);
+  }
+  return mat;
 }
 
 /**
  * NEW 「万剑归宗 · 凌霄追踪剑阵」 (`sword_myriad` Branch C per DOC-05):
- * Upright 160° Lotus Sword-Seal Halo hovering behind the cultivator + 12 or 18
- * hovering spirit swords launching in a crisp wave along curved Bezier arcs with
- * mid-air re-seek turns (`seek_chain`)!
+ * Batched 4-DC version: Upright 160° Lotus Sword-Seal Halo + 1 InstancedMesh for all 12/18 spirit swords!
  */
 export function buildMyriadSwordArrayMesh(
   count = 12,
@@ -1073,17 +1129,27 @@ export function buildMyriadSwordArrayMesh(
   const group = new THREE.Group();
   const plane = unitPlane();
 
-  // 1. Vertical upright Guochao Sword-Seal Halo behind hero
+  // 1. Dark Ink-Smoke Backing + Vertical Upright Guochao Sword-Seal Halo behind hero
+  const inkBackdropMat = createInkSmokeUnderlayShaderMaterial(0x07121b, primaryHex, 'radial');
+  inkBackdropMat.uniforms.uOpacity.value = 0.72;
+  const inkBackdrop = new THREE.Mesh(plane, inkBackdropMat);
+  inkBackdrop.rotation.y = Math.PI / 2;
+  inkBackdrop.position.set(-1.38, 2.55, 0);
+  inkBackdrop.scale.set(6.8, 6.8, 1);
+  inkBackdrop.renderOrder = 14;
+  group.add(inkBackdrop);
+
   const haloSeal = new THREE.Mesh(
     plane,
     new THREE.MeshBasicMaterial({
       map: getCachedSwordSealTexture(hexToCss(secondaryHex)),
-      color: 0xffffff,
+      color: secondaryHex,
       transparent: true,
       opacity: 0.85,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     })
   );
   haloSeal.rotation.y = Math.PI / 2;
@@ -1101,6 +1167,7 @@ export function buildMyriadSwordArrayMesh(
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     })
   );
   outerRing.rotation.y = Math.PI / 2;
@@ -1108,8 +1175,12 @@ export function buildMyriadSwordArrayMesh(
   outerRing.scale.set(6.4, 6.4, 1);
   group.add(outerRing);
 
-  // 2. 12 or 18 sculpted spirit swords arrayed in a 160° double-tier lotus fan
-  const swordGeo = createFlyingSwordGeometry();
+  // 2. Single InstancedMesh for 12 or 18 sculpted PBR Han-Jian spirit swords (21 DC -> 4 DC!)
+  const swordGeo = createHeroHanJianGeometry();
+  const sharedBladeMat = getSharedMyriadSwordPbrMat(primaryHex);
+  const swordInstanced = new THREE.InstancedMesh(swordGeo, sharedBladeMat, count);
+  swordInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  swordInstanced.frustumCulled = false;
   const swords: MyriadSwordSlot[] = [];
 
   for (let i = 0; i < count; i++) {
@@ -1119,23 +1190,22 @@ export function buildMyriadSwordArrayMesh(
     const frac = tierTotal === 1 ? 0 : tierIdx / (tierTotal - 1) - 0.5;
     const fanAng = frac * Math.PI * 0.88; // -80° .. +80°
     const rad = outerTier ? 3.45 : 2.55;
+    const baseScale = outerTier ? 1.22 : 1.08;
 
     const hoverPos = new THREE.Vector3(
       -0.95 - (outerTier ? 0.35 : 0),
       2.35 + Math.cos(fanAng) * rad * 0.72,
       Math.sin(fanAng) * rad
     );
+    const pos = hoverPos.clone();
 
-    const bladeMat = new THREE.MeshBasicMaterial({
-      color: i % 2 === 0 ? secondaryHex : primaryHex,
-      vertexColors: true,
-    });
-    const mesh = new THREE.Mesh(swordGeo, bladeMat);
-    mesh.position.copy(hoverPos);
-    mesh.scale.setScalar(outerTier ? 1.18 : 1.05);
-    group.add(mesh);
+    _myriadScale.setScalar(baseScale);
+    _myriadQuat.identity();
+    _myriadMat4.compose(pos, _myriadQuat, _myriadScale);
+    swordInstanced.setMatrixAt(i, _myriadMat4);
+    _myriadColorScratch.setHex(i % 2 === 0 ? 0xfff3d4 : 0xdbf4ff);
+    swordInstanced.setColorAt(i, _myriadColorScratch);
 
-    // Deterministic spread of demo targets for curved homing & re-seek preview
     const tA = new THREE.Vector3(
       7.2 + (i % 3) * 2.2,
       1.1,
@@ -1148,7 +1218,8 @@ export function buildMyriadSwordArrayMesh(
     );
 
     swords.push({
-      mesh,
+      pos,
+      baseScale,
       hoverPos,
       launchDelay: 0.28 + i * 0.042,
       targetA: tA,
@@ -1157,19 +1228,29 @@ export function buildMyriadSwordArrayMesh(
       reseeked: false,
     });
   }
+  swordInstanced.instanceMatrix.needsUpdate = true;
+  if (swordInstanced.instanceColor) swordInstanced.instanceColor.needsUpdate = true;
+  group.add(swordInstanced);
 
   group.renderOrder = 17;
-  group.userData.vfx = { haloSeal, outerRing, swords } satisfies MyriadSwordArrayUserData;
+  group.userData.vfx = {
+    inkBackdropMat,
+    haloSeal,
+    outerRing,
+    swordInstanced,
+    swords,
+  } satisfies MyriadSwordArrayUserData;
   return group;
 }
 
 export function updateMyriadSwordArrayMesh(
   group: THREE.Group,
   life: number,
-  dt: number
+  dt: number,
+  collectHeads = false
 ): { swordHeads: { x: number; y: number; z: number; reseekNow: boolean }[] } {
   const data = group.userData.vfx as MyriadSwordArrayUserData | undefined;
-  const swordHeads: { x: number; y: number; z: number; reseekNow: boolean }[] = [];
+  const swordHeads = collectHeads ? [] as { x: number; y: number; z: number; reseekNow: boolean }[] : _myriadEmptyHeads;
   if (!data) return { swordHeads };
 
   data.haloSeal.rotation.z += dt * 2.6;
@@ -1177,19 +1258,21 @@ export function updateMyriadSwordArrayMesh(
   const haloFade = life < 1.1 ? 1 : Math.max(0, 1 - (life - 1.1) / 0.55);
   (data.haloSeal.material as THREE.MeshBasicMaterial).opacity = 0.85 * haloFade;
   (data.outerRing.material as THREE.MeshBasicMaterial).opacity = 0.62 * haloFade;
-
-  const prevPos = new THREE.Vector3();
-  const nextPos = new THREE.Vector3();
+  data.inkBackdropMat.uniforms.uTime.value = life;
+  data.inkBackdropMat.uniforms.uOpacity.value = 0.72 * haloFade;
+  data.inkBackdropMat.uniforms.uDissolve.value = Math.max(0, 1 - haloFade);
 
   for (let i = 0; i < data.swords.length; i++) {
     const sw = data.swords[i];
     if (life < sw.launchDelay) {
-      // Hover & subtle sword-qi vibration pointing toward targetA
       const vib = Math.sin(life * 45 + i) * 0.06;
-      sw.mesh.position.set(sw.hoverPos.x, sw.hoverPos.y + vib, sw.hoverPos.z);
+      sw.pos.set(sw.hoverPos.x, sw.hoverPos.y + vib, sw.hoverPos.z);
       const yaw = Math.atan2(sw.targetA.z - sw.hoverPos.z, sw.targetA.x - sw.hoverPos.x);
-      sw.mesh.rotation.set(0, -yaw, 0);
-      sw.mesh.visible = true;
+      _myriadEuler.set(0, -yaw, 0);
+      _myriadQuat.setFromEuler(_myriadEuler);
+      _myriadScale.setScalar(sw.baseScale);
+      _myriadMat4.compose(sw.pos, _myriadQuat, _myriadScale);
+      data.swordInstanced.setMatrixAt(i, _myriadMat4);
       continue;
     }
 
@@ -1199,48 +1282,58 @@ export function updateMyriadSwordArrayMesh(
     let reseekNow = false;
 
     if (flyT <= leg1Dur) {
-      // Phase 2: Curved outward lotus-arc dive to Target A
       const t = flyT / leg1Dur;
       const arcOut = Math.sin(t * Math.PI) * (sw.hoverPos.z >= 0 ? 2.4 : -2.4);
       const arcY = Math.sin(t * Math.PI) * 1.8;
-      prevPos.copy(sw.mesh.position);
-      nextPos.set(
+      _myriadPrevPos.copy(sw.pos);
+      _myriadNextPos.set(
         THREE.MathUtils.lerp(sw.hoverPos.x, sw.targetA.x, t),
         THREE.MathUtils.lerp(sw.hoverPos.y, sw.targetA.y, t) + arcY,
         THREE.MathUtils.lerp(sw.hoverPos.z, sw.targetA.z, t) + arcOut
       );
-      sw.mesh.position.copy(nextPos);
-      const dx = nextPos.x - prevPos.x;
-      const dy = nextPos.y - prevPos.y;
-      const dz = nextPos.z - prevPos.z;
-      sw.mesh.rotation.set(0, -Math.atan2(dz, dx), Math.atan2(dy, Math.hypot(dx, dz)));
-      sw.mesh.visible = true;
-      swordHeads.push({ x: nextPos.x, y: nextPos.y, z: nextPos.z, reseekNow: false });
+      sw.pos.copy(_myriadNextPos);
+      const dx = _myriadNextPos.x - _myriadPrevPos.x;
+      const dy = _myriadNextPos.y - _myriadPrevPos.y;
+      const dz = _myriadNextPos.z - _myriadPrevPos.z;
+      _myriadEuler.set(0, -Math.atan2(dz, dx), Math.atan2(dy, Math.hypot(dx, dz)));
+      _myriadQuat.setFromEuler(_myriadEuler);
+      _myriadScale.setScalar(sw.baseScale);
+      _myriadMat4.compose(sw.pos, _myriadQuat, _myriadScale);
+      data.swordInstanced.setMatrixAt(i, _myriadMat4);
+      if (collectHeads) {
+        swordHeads.push({ x: _myriadNextPos.x, y: _myriadNextPos.y, z: _myriadNextPos.z, reseekNow: false });
+      }
     } else if (flyT <= leg1Dur + leg2Dur) {
-      // Phase 3: Sharp Re-Seek Chain turn from Target A -> Target B!
       if (!sw.reseeked) {
         sw.reseeked = true;
         reseekNow = true;
       }
       const t = (flyT - leg1Dur) / leg2Dur;
       const swing = Math.sin(t * Math.PI) * (i % 2 === 0 ? 2.2 : -2.2);
-      prevPos.copy(sw.mesh.position);
-      nextPos.set(
+      _myriadPrevPos.copy(sw.pos);
+      _myriadNextPos.set(
         THREE.MathUtils.lerp(sw.targetA.x, sw.targetB.x, t) + Math.sin(t * Math.PI) * 1.2,
         1.15 + Math.sin(t * Math.PI) * 0.9,
         THREE.MathUtils.lerp(sw.targetA.z, sw.targetB.z, t) + swing
       );
-      sw.mesh.position.copy(nextPos);
-      const dx = nextPos.x - prevPos.x;
-      const dy = nextPos.y - prevPos.y;
-      const dz = nextPos.z - prevPos.z;
-      sw.mesh.rotation.set(0, -Math.atan2(dz, dx), Math.atan2(dy, Math.hypot(dx, dz)));
-      sw.mesh.visible = true;
-      swordHeads.push({ x: nextPos.x, y: nextPos.y, z: nextPos.z, reseekNow });
+      sw.pos.copy(_myriadNextPos);
+      const dx = _myriadNextPos.x - _myriadPrevPos.x;
+      const dy = _myriadNextPos.y - _myriadPrevPos.y;
+      const dz = _myriadNextPos.z - _myriadPrevPos.z;
+      _myriadEuler.set(0, -Math.atan2(dz, dx), Math.atan2(dy, Math.hypot(dx, dz)));
+      _myriadQuat.setFromEuler(_myriadEuler);
+      _myriadScale.setScalar(sw.baseScale);
+      _myriadMat4.compose(sw.pos, _myriadQuat, _myriadScale);
+      data.swordInstanced.setMatrixAt(i, _myriadMat4);
+      if (collectHeads) {
+        swordHeads.push({ x: _myriadNextPos.x, y: _myriadNextPos.y, z: _myriadNextPos.z, reseekNow });
+      }
     } else {
-      sw.mesh.visible = false;
+      _myriadMat4.compose(sw.pos, _myriadQuat, _myriadZeroScale);
+      data.swordInstanced.setMatrixAt(i, _myriadMat4);
     }
   }
+  data.swordInstanced.instanceMatrix.needsUpdate = true;
 
   return { swordHeads };
 }
@@ -1432,7 +1525,7 @@ export interface FusionIceThunderUserData {
   mistUnderlayMat: THREE.ShaderMaterial;
   mistUnderlayMesh: THREE.Mesh;
   crystalRingMesh: THREE.Mesh;
-  crystalMat: THREE.ShaderMaterial;
+  crystalMat: THREE.MeshStandardMaterial;
   vortexRibbonsMesh: THREE.Mesh;
   vortexRibbonsMat: THREE.ShaderMaterial;
   thunderBoltMesh: THREE.Mesh;
@@ -1481,11 +1574,15 @@ export function buildFusionIceThunderMesh(radius = 5.2): THREE.Group {
   mistUnderlayMesh.renderOrder = 12;
   group.add(mistUnderlayMesh);
 
-  // DC 3: 1-DC Ring of 6 Asymmetric Multi-Spike Dark-Rooted Sculpted Ice Crystal Clusters (24 DC -> 1 DC!)
-  const crystalMat = createSculptedMineralArtifactMaterial(iceTriad, {
-    ornamentMode: 2,
-    fresnelPower: 2.5,
-    opacity: 0.96,
+  // DC 3: 1-DC Ring of 6 Asymmetric Multi-Spike Sapphire-Jade Ice Crystal Clusters (Real PBR Normal + Iridescence!)
+  // Sample strictly inside the sapphire crystal-scale flank band (v in [0.08, 0.36]) so belly scutes never appear on crystal spires!
+  const crystalMat = createDragonCrystalPbrMaterial({
+    tintHex: 0xdff8ff,
+    emissiveHex: 0x38bdf8,
+    emissiveIntensity: 0.9,
+    repeatX: 1.8,
+    repeatY: 0.28,
+    offsetY: 0.08,
   });
   const crystalRingMesh = new THREE.Mesh(
     createCrystalClusterRingGeometry(6, radius * 0.84, 4.35, 91827),
@@ -1583,12 +1680,10 @@ export function updateFusionIceThunderMesh(
   data.mistUnderlayMat.uniforms.uTime.value = life;
   data.mistUnderlayMat.uniforms.uDissolve.value = cad.dissolve;
 
-  data.crystalMat.uniforms.uTime.value = life;
-  data.crystalMat.uniforms.uDissolve.value = cad.dissolve;
-  data.crystalMat.uniforms.uPulse.value = cad.starburst + pulseBolt * 0.95;
+  data.crystalMat.emissiveIntensity = 0.85 + (cad.starburst + pulseBolt) * 1.35;
 
   // Ice crystals violently erupt upward out of the bluestone floor on punch!
-  const eruptY = Math.min(1, cad.scale);
+  const eruptY = Math.min(1, cad.scale) * Math.max(0.05, 1.0 - cad.dissolve);
   data.crystalRingMesh.scale.set(1.0, Math.max(0.08, eruptY), 1.0);
   data.crystalRingMesh.rotation.y += dt * 0.22;
 
@@ -1632,12 +1727,13 @@ export function buildFusionSwordIceMesh(radius = 4.6): THREE.Group {
     unitPlane(),
     new THREE.MeshBasicMaterial({
       map: getCachedSwordSealTexture('#67e8f9'),
-      color: 0xffffff,
+      color: 0x67e8f9,
       transparent: true,
       opacity: 0.82,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     })
   );
   starSeal.rotation.x = -Math.PI / 2;
@@ -1697,100 +1793,71 @@ export interface ReactionBurstUserData {
 }
 
 /**
- * Differentiated 3D Reaction Climax Meshes so each of the 6 elemental reactions
- * has an unmistakable silhouette in 0.2s (NOT just recolored spheres!):
- * - superconduct_shatter: Hexagonal electric prism + cyan-violet cage ring
- * - ice_shatter: 8 jagged crystal prism shards bursting radially upward
- * - vaporize_melt: Billowing warm-amber/white double steam cloud torus rings
- * - thunder_overload: Crimson-magenta implosion sphere + vertical lightning spike
- * - magma_quake: Glowing volcanic rock shards + molten ring cracks
- * - plague_detonate: Rising emerald spore pods + expanding venom miasma halo
+ * VFX-10 Anti-Primitive 3D Reaction Climax Meshes (<= 3 DrawCalls each, zero naked cones/tori/icosahedrons!):
+ * Every elemental reaction pairs a dark-ink Daoist scorch/seal ground underlay (NormalBlending)
+ * with a crisp painterly shader burst / sculpted shard cluster for unmistakable silhouette contrast.
  */
 export function buildReactionBurstV2Mesh(kind: ReactionVisualKind, radius = 4.2): THREE.Group {
   const group = new THREE.Group();
   const parts: THREE.Object3D[] = [];
   const mats: THREE.Material[] = [];
+  const plane = unitPlane();
 
-  if (kind === 'ice_shatter') {
-    const crystalMat = createWaterCrystalShaderMaterial(0xbaf4ff, 0x0284c7);
-    mats.push(crystalMat);
-    for (let i = 0; i < 8; i++) {
-      const ang = (i / 8) * Math.PI * 2;
-      const shard = new THREE.Mesh(new THREE.ConeGeometry(0.28, 1.9 + (i % 2) * 0.6, 4), crystalMat);
-      shard.position.set(Math.cos(ang) * 0.5, 0.9, Math.sin(ang) * 0.5);
-      shard.rotation.set(Math.sin(ang) * 0.9, 0, -Math.cos(ang) * 0.9);
-      shard.userData.dirX = Math.cos(ang);
-      shard.userData.dirZ = Math.sin(ang);
-      group.add(shard);
-      parts.push(shard);
-    }
-  } else if (kind === 'vaporize_melt') {
-    for (let i = 0; i < 3; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: i === 0 ? 0xfff8dc : 0xffd166,
-        transparent: true,
-        opacity: 0.52 - i * 0.1,
-        blending: THREE.NormalBlending,
-        depthWrite: false,
-      });
-      mats.push(mat);
-      const cloudRing = new THREE.Mesh(new THREE.TorusGeometry(radius * (0.35 + i * 0.22), 0.42 - i * 0.08, 8, 22), mat);
-      cloudRing.rotation.x = Math.PI / 2;
-      cloudRing.position.y = 0.5 + i * 0.95;
-      group.add(cloudRing);
-      parts.push(cloudRing);
-    }
-  } else if (kind === 'superconduct_shatter') {
-    const domeMat = createFresnelShieldShaderMaterial(0x67e8f9);
-    mats.push(domeMat);
-    const hexCage = new THREE.Mesh(new THREE.IcosahedronGeometry(radius * 0.52, 1), domeMat);
-    hexCage.position.y = 1.2;
-    group.add(hexCage);
-    parts.push(hexCage);
-  } else if (kind === 'thunder_overload') {
-    const coreMat = new THREE.MeshBasicMaterial({
-      color: 0xf472b6,
-      transparent: true,
-      opacity: 0.88,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    mats.push(coreMat);
-    const implosion = new THREE.Mesh(new THREE.IcosahedronGeometry(1.1, 1), coreMat);
-    implosion.position.y = 1.4;
-    group.add(implosion);
-    parts.push(implosion);
-  } else if (kind === 'magma_quake') {
-    const rockMat = createMagmaRockShaderMaterial(0x28140e, 0xf97316);
-    mats.push(rockMat);
-    for (let i = 0; i < 6; i++) {
-      const ang = (i / 6) * Math.PI * 2;
-      const spire = new THREE.Mesh(new THREE.ConeGeometry(0.42, 2.2, 5), rockMat);
-      spire.position.set(Math.cos(ang) * radius * 0.45, 0.2, Math.sin(ang) * radius * 0.45);
-      spire.rotation.set(Math.sin(ang) * 0.35, 0, -Math.cos(ang) * 0.35);
-      group.add(spire);
-      parts.push(spire);
-    }
-  } else {
-    // plague_detonate: Rising glowing emerald venom spore pods!
-    const sporeMat = new THREE.MeshBasicMaterial({
-      color: 0x4ade80,
-      transparent: true,
-      opacity: 0.86,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    mats.push(sporeMat);
-    for (let i = 0; i < 7; i++) {
-      const ang = (i / 7) * Math.PI * 2;
-      const pod = new THREE.Mesh(new THREE.IcosahedronGeometry(0.36 + (i % 2) * 0.14, 0), sporeMat);
-      pod.position.set(Math.cos(ang) * 0.8, 0.5, Math.sin(ang) * 0.8);
-      pod.userData.dirX = Math.cos(ang);
-      pod.userData.dirZ = Math.sin(ang);
-      group.add(pod);
-      parts.push(pod);
-    }
-  }
+  const palMap: Record<ReactionVisualKind, { darkHex: number; mineralHex: number; hotHex: number; accentHex: number; glyph: [0 | 1, 0 | 1] }> = {
+    ice_shatter: { darkHex: 0x061a26, mineralHex: 0x38bdf8, hotHex: 0xe0f8ff, accentHex: 0x7ef9ff, glyph: [0, 1] },
+    vaporize_melt: { darkHex: 0x241008, mineralHex: 0xfb923c, hotHex: 0xfff8dc, accentHex: 0xffd166, glyph: [1, 1] },
+    superconduct_shatter: { darkHex: 0x100826, mineralHex: 0x8b5cf6, hotHex: 0xe6f8ff, accentHex: 0x67e8f9, glyph: [0, 0] },
+    thunder_overload: { darkHex: 0x22081c, mineralHex: 0xf43f5e, hotHex: 0xfff0f6, accentHex: 0xf472b6, glyph: [0, 0] },
+    magma_quake: { darkHex: 0x1e0c06, mineralHex: 0xf97316, hotHex: 0xffe8a3, accentHex: 0xfbbf24, glyph: [1, 0] },
+    plague_detonate: { darkHex: 0x061e12, mineralHex: 0x22c55e, hotHex: 0xdcfce7, accentHex: 0x4ade80, glyph: [1, 1] },
+  };
+  const pal = palMap[kind];
+
+  // DC 1: Dark-Ink Ground Scorch + Carved Daoist Seal Underlay (NormalBlending — high contrast without Bloom!)
+  const scorchMat = createGroundScorchGlyphShaderMaterial(pal, {
+    glyphQuad: pal.glyph,
+    glyphIntensity: 1.15,
+    crackIntensity: 1.05,
+    opacity: 0.92,
+  });
+  mats.push(scorchMat);
+  const groundDisc = new THREE.Mesh(plane, scorchMat);
+  groundDisc.rotation.x = -Math.PI * 0.5;
+  groundDisc.position.y = 0.08;
+  groundDisc.scale.set(radius * 2.1, radius * 2.1, 1);
+  group.add(groundDisc);
+  parts.push(groundDisc);
+
+  // DC 2: 1-DC Sculpted Crystal Crown / Twisted Ink-Energy Spiral (zero primitive cones/tori/icosahedrons!)
+  const ribbonMat = createPainterlyErosionRibbonMaterial(pal, {
+    additive: kind !== 'vaporize_melt',
+    scrollSpeed: kind === 'thunder_overload' || kind === 'superconduct_shatter' ? 3.2 : 2.1,
+    opacity: kind === 'vaporize_melt' ? 0.78 : 0.94,
+    noiseScale: 1.8,
+    coreBoost: 1.45,
+  });
+  mats.push(ribbonMat);
+  const plumeGeo =
+    kind === 'ice_shatter' || kind === 'magma_quake'
+      ? createCrystalClusterRingGeometry(6, radius * 0.48, 1.9, kind === 'ice_shatter' ? 71021 : 51903)
+      : createTwistedRibbonSpiralGeometry({
+          bottomRadius: radius * 0.32,
+          topRadius: radius * 0.72,
+          height: 2.8,
+          stripCount: 4,
+          turns: 1.35,
+          ribbonWidth: 0.45,
+        });
+  const plumeMesh = new THREE.Mesh(plumeGeo, ribbonMat);
+  plumeMesh.position.y = 0.2;
+  group.add(plumeMesh);
+  parts.push(plumeMesh);
+
+  // DC 3: Blazing Starburst Climax Core Flare
+  const flare = createStarburstQuadMesh(pal.hotHex, radius * 0.95);
+  flare.position.y = 1.1;
+  group.add(flare);
+  parts.push(flare);
 
   group.renderOrder = 18;
   group.userData.vfx = { kind, parts, mats } satisfies ReactionBurstUserData;
@@ -1802,53 +1869,45 @@ export function updateReactionBurstV2Mesh(group: THREE.Group, life: number, maxL
   if (!data) return;
   const prog = Math.min(1, life / Math.max(0.08, maxLife));
   const ease = 1 - Math.pow(1 - prog, 2.4);
-  const fade = Math.max(0, 1 - Math.pow(prog, 1.8));
+  const fade = Math.max(0, 1 - Math.pow(prog, 1.75));
 
-  if (data.kind === 'ice_shatter') {
-    for (const p of data.parts) {
-      const dx = (p.userData.dirX as number) ?? 0;
-      const dz = (p.userData.dirZ as number) ?? 0;
-      p.position.set(dx * (0.5 + ease * 3.8), 0.8 + Math.sin(prog * Math.PI) * 2.2, dz * (0.5 + ease * 3.8));
-      p.scale.setScalar(1.0 - prog * 0.6);
+  const groundMat = data.mats[0] as THREE.ShaderMaterial | undefined;
+  if (groundMat?.uniforms?.uTime) {
+    groundMat.uniforms.uTime.value = life;
+    groundMat.uniforms.uOpacity.value = 0.92 * fade;
+  }
+  const groundDisc = data.parts[0];
+  if (groundDisc) {
+    const gs = 0.55 + ease * 0.65;
+    groundDisc.scale.setScalar(gs * (groundDisc.userData.baseScale ?? (groundDisc.userData.baseScale = groundDisc.scale.x)));
+    groundDisc.rotation.z = life * (data.kind === 'superconduct_shatter' ? 2.4 : -1.2);
+  }
+
+  const ribbonMat = data.mats[1] as THREE.ShaderMaterial | undefined;
+  if (ribbonMat?.uniforms?.uTime) {
+    ribbonMat.uniforms.uTime.value = life;
+    ribbonMat.uniforms.uOpacity.value = (data.kind === 'vaporize_melt' ? 0.78 : 0.94) * fade;
+  }
+  const plume = data.parts[1];
+  if (plume) {
+    const implode = data.kind === 'thunder_overload' && prog < 0.2 ? 1.25 - prog * 3.0 : 0.6 + ease * 1.15;
+    plume.scale.set(implode, 0.7 + ease * 0.9, implode);
+    plume.position.y = ease * (data.kind === 'vaporize_melt' || data.kind === 'plague_detonate' ? 1.45 : 0.65);
+    plume.rotation.y = life * 3.6;
+  }
+
+  const flare = data.parts[2] as THREE.Mesh | undefined;
+  if (flare) {
+    const flareVis = prog < 0.38;
+    flare.visible = flareVis;
+    if (flareVis) {
+      const ft = prog / 0.38;
+      flare.scale.setScalar(1.35 - ft * 0.65);
+      const fMat = flare.material as THREE.MeshBasicMaterial | undefined;
+      if (fMat && typeof fMat.opacity === 'number') {
+        fMat.opacity = Math.max(0, 1 - ft * ft);
+      }
     }
-    const sm = data.mats[0] as THREE.ShaderMaterial;
-    sm.uniforms.uTime.value = life;
-    sm.uniforms.uOpacity.value = 0.92 * fade;
-  } else if (data.kind === 'vaporize_melt') {
-    data.parts.forEach((ring, i) => {
-      ring.scale.setScalar(0.45 + ease * (1.3 + i * 0.25));
-      ring.position.y = 0.5 + i * 0.9 + ease * (1.6 + i * 0.5);
-      (data.mats[i] as THREE.MeshBasicMaterial).opacity = (0.55 - i * 0.1) * fade;
-    });
-  } else if (data.kind === 'superconduct_shatter') {
-    const sm = data.mats[0] as THREE.ShaderMaterial;
-    sm.uniforms.uTime.value = life;
-    sm.uniforms.uCrack.value = 0.9;
-    sm.uniforms.uOpacity.value = 0.92 * fade;
-    data.parts[0].scale.setScalar(0.35 + ease * 1.45);
-    data.parts[0].rotation.y = life * 3.2;
-  } else if (data.kind === 'thunder_overload') {
-    // Brief implosion snap -> violent outward expansion!
-    const s = prog < 0.22 ? 1.4 - (prog / 0.22) * 0.95 : 0.45 + ((prog - 0.22) / 0.78) * 2.6;
-    data.parts[0].scale.setScalar(s);
-    (data.mats[0] as THREE.MeshBasicMaterial).opacity = 0.88 * fade;
-  } else if (data.kind === 'magma_quake') {
-    const sm = data.mats[0] as THREE.ShaderMaterial;
-    sm.uniforms.uTime.value = life;
-    const sy = prog < 0.2 ? prog / 0.2 : Math.max(0.05, 1 - (prog - 0.2) / 0.8);
-    for (const spire of data.parts) {
-      spire.scale.set(1, sy, 1);
-      spire.position.y = sy * 0.95;
-    }
-  } else {
-    for (let i = 0; i < data.parts.length; i++) {
-      const pod = data.parts[i];
-      const dx = (pod.userData.dirX as number) ?? 0;
-      const dz = (pod.userData.dirZ as number) ?? 0;
-      pod.position.set(dx * (0.7 + ease * 3.2), 0.45 + ease * (3.1 + (i % 3) * 0.6), dz * (0.7 + ease * 3.2));
-      pod.scale.setScalar(0.75 + Math.sin(prog * Math.PI) * 0.75);
-    }
-    (data.mats[0] as THREE.MeshBasicMaterial).opacity = 0.86 * fade;
   }
 }
 
@@ -1860,7 +1919,7 @@ export interface PantianSealUserData {
   dustUnderlay: THREE.Mesh;
   dustMat: THREE.ShaderMaterial;
   sealMesh: THREE.Mesh;
-  sealMat: THREE.ShaderMaterial;
+  sealMat: THREE.MeshStandardMaterial;
   rockShatterMesh: THREE.Mesh;
   rockShatterMat: THREE.ShaderMaterial;
   starburst: THREE.Mesh;
@@ -1877,10 +1936,17 @@ export interface PantianSealUserData {
  *  4. 1-DC 4-corner obsidian rock shatter cluster erupting on impact
  *  5. 2-frame blazing white-gold impact starburst
  */
-export function buildPantianSealMesh(radius = 4.6): THREE.Group {
+export function buildPantianSealMesh(radius = 4.6, primaryHex?: number, secondaryHex?: number): THREE.Group {
   const group = new THREE.Group();
   const plane = unitPlane();
-  const triad = DAOIST_NAMED_PALETTES.bronze_seal;
+  const triad = primaryHex
+    ? {
+        darkHex: DAOIST_NAMED_PALETTES.bronze_seal.darkHex,
+        mineralHex: primaryHex,
+        hotHex: 0xfff8dc,
+        accentHex: secondaryHex ?? primaryHex,
+      }
+    : DAOIST_NAMED_PALETTES.bronze_seal;
 
   // DC 1: Obsidian crater & Han Nine-Fold Square Seal ground imprint (NormalBlending)
   const scorchMat = createGroundScorchGlyphShaderMaterial(triad, {
@@ -1907,22 +1973,21 @@ export function buildPantianSealMesh(radius = 4.6): THREE.Group {
   dustUnderlay.renderOrder = 12;
   group.add(dustUnderlay);
 
-  // DC 3: 1-DC Sculpted Shang-Zhou Bronze Square Seal (覆斗龙钮方印)
-  const sealMat = createSculptedMineralArtifactMaterial(triad, {
-    ornamentMode: 0,
-    grooveGlow: 1.35,
-    fresnelPower: 2.5,
-    uvRepeatX: 2.0,
-    opacity: 0.98,
+  // DC 3: 1-DC Sculpted Shang-Zhou Bronze Square Seal with Real PBR Taotie/Yunlei Normal Map + HDR IBL!
+  const sealMat = createBronzeRelicPbrMaterial({
+    tintHex: 0xdec8a4,
+    emissiveHex: secondaryHex ?? primaryHex ?? 0xffb84d,
+    emissiveIntensity: 1.35,
   });
   const sealMesh = new THREE.Mesh(createBronzeSealGeometry(radius * 0.96, radius * 0.84), sealMat);
   sealMesh.position.y = 13.5;
   sealMesh.renderOrder = 18;
   group.add(sealMesh);
+  attachOptionalGlbOverride('pantian_seal', group, sealMesh, { scale: radius * 0.45 });
 
-  // DC 4: 1-DC Obsidian Rock Shatter Spires erupting from the 4 seal corners on impact
+  // DC 4: 1-DC Obsidian Rock Shatter Spires erupting from the 4 seal corners on impact (element-tinted!)
   const rockShatterMat = createSculptedMineralArtifactMaterial(
-    { darkHex: 0x100d0a, mineralHex: 0x6b421c, hotHex: 0xffd670, accentHex: 0xd94e1f },
+    { darkHex: triad.darkHex, mineralHex: triad.mineralHex, hotHex: triad.hotHex, accentHex: triad.accentHex },
     { ornamentMode: 2, fresnelPower: 3.0 }
   );
   const rockShatterMesh = new THREE.Mesh(
@@ -1975,7 +2040,6 @@ export function updatePantianSealMesh(
 
   data.scorchMat.uniforms.uTime.value = life;
   data.dustMat.uniforms.uTime.value = life;
-  data.sealMat.uniforms.uTime.value = life;
   data.rockShatterMat.uniforms.uTime.value = life;
 
   if (life < slamTime) {
@@ -1999,11 +2063,11 @@ export function updatePantianSealMesh(
     const postT = life - slamTime;
     // Stage 2: 12% elastic squash-and-rebound impact punch!
     const squash = postT < 0.16 ? Math.sin((postT / 0.16) * Math.PI) * 0.16 : 0;
+    const shrinkFade = 1.0 - sealDissolve * 0.88;
     data.sealMesh.position.y = 0.02;
-    data.sealMesh.scale.set(1.0 + squash * 0.75, 1.0 - squash, 1.0 + squash * 0.75);
-    data.sealMat.uniforms.uPulse.value = postT < 0.22 ? 1.0 - postT / 0.22 : 0;
-    data.sealMat.uniforms.uDissolve.value = sealDissolve;
-    data.sealMesh.visible = sealDissolve < 0.99;
+    data.sealMesh.scale.set((1.0 + squash * 0.75) * shrinkFade, (1.0 - squash) * shrinkFade, (1.0 + squash * 0.75) * shrinkFade);
+    data.sealMat.emissiveIntensity = 1.35 + (postT < 0.24 ? (1.0 - postT / 0.24) * 2.1 : 0);
+    data.sealMesh.visible = sealDissolve < 0.98;
 
     // Ground scorch & nine-fold seal blazes molten gold then embers out cleanly
     data.scorchFloor.scale.setScalar(data.radius * 2.28);
@@ -2044,7 +2108,7 @@ export interface ArmillaryVoidUserData {
   abyssUnderlay: THREE.Mesh;
   abyssMat: THREE.ShaderMaterial;
   armillaryMesh: THREE.Mesh;
-  armillaryMat: THREE.ShaderMaterial;
+  armillaryMat: THREE.MeshStandardMaterial;
   starTracksMesh: THREE.Mesh;
   starTracksMat: THREE.ShaderMaterial;
   starburst: THREE.Mesh;
@@ -2084,18 +2148,17 @@ export function buildArmillaryVoidMesh(radius = 5.2): THREE.Group {
   abyssUnderlay.renderOrder = 10;
   group.add(abyssUnderlay);
 
-  // DC 3: 1-DC Flat Beveled Nested Bronze Armillary Rings with 28-Mansion astronomical ticks
-  const armillaryMat = createSculptedMineralArtifactMaterial(triad, {
-    ornamentMode: 1,
-    grooveGlow: 1.4,
-    fresnelPower: 2.6,
-    uvRepeatX: 3.0,
-    opacity: 0.98,
+  // DC 3: 1-DC Flat Beveled Nested Bronze Armillary Rings with Real PBR Metallic Normal Relief + HDR IBL!
+  const armillaryMat = createBronzeRelicPbrMaterial({
+    tintHex: 0xdccaa4,
+    emissiveHex: 0x818cf8,
+    emissiveIntensity: 1.35,
   });
   const armillaryMesh = new THREE.Mesh(createArmillaryRingsGeometry(radius * 0.56), armillaryMat);
   armillaryMesh.position.y = 2.05;
   armillaryMesh.renderOrder = 16;
   group.add(armillaryMesh);
+  attachOptionalGlbOverride('armillary_sphere', group, armillaryMesh, { scale: radius * 0.56, offsetY: 2.05 });
 
   // DC 4: 1-DC Logarithmic Inward-Spiral Indigo-Gold Star-Track Ribbons
   const starTracksMat = createPainterlyErosionRibbonMaterial(
@@ -2156,17 +2219,16 @@ export function updateArmillaryVoidMesh(
   if (!data) return;
 
   const cad = evalVfxCadence(life, maxLife, 0.16, 0.16, 0.24);
-  group.scale.setScalar(cad.scale * (empowered ? 1.18 : 1.0));
+  group.scale.setScalar(cad.scale * (empowered ? 1.45 : 1.0));
 
   data.abyssMat.uniforms.uTime.value = life;
   data.abyssMat.uniforms.uDissolve.value = cad.dissolve;
-  data.armillaryMat.uniforms.uTime.value = life;
-  data.armillaryMat.uniforms.uDissolve.value = cad.dissolve;
-  data.armillaryMat.uniforms.uPulse.value = cad.starburst + (empowered ? 0.65 : 0);
+  data.armillaryMat.emissiveIntensity = 1.25 + cad.starburst * 1.5 + (empowered ? 1.1 : 0);
+  data.armillaryMesh.scale.setScalar(Math.max(0.05, 1.0 - cad.dissolve * 0.88));
 
-  // Smoothly shift bronze ticks toward molten cinnabar-gold when empowered (Supernova synergy)
+  // Smoothly shift bronze relic inlay glow toward molten cinnabar-gold when empowered (Supernova synergy)
   if (empowered) {
-    data.armillaryMat.uniforms.uAccentColor.value.setHex(0xe04819);
+    data.armillaryMat.emissive.setHex(0xff5a1f);
     data.starTracksMat.uniforms.uMineralColor.value.setHex(0xe6a23c);
   }
 
@@ -2189,4 +2251,526 @@ export function updateArmillaryVoidMesh(
     data.starburst.rotation.y += dt * 4.5;
     (data.starburst.material as THREE.MeshBasicMaterial).opacity = burstAmp * 0.92;
   }
+}
+
+// ==================== 12. UPGRADED V2: 沧溟冰龙 · 连续雕塑龙躯 + 真 3D 盘旋俯冲轨迹 (5 DC!) ====================
+
+export type IceDragonFlightMode = 'leap_dive' | 'twin_helix' | 'coiling_sea';
+
+export interface IceDragonV2UserData {
+  headGroup: THREE.Group;
+  bodyController: ContinuousIceDragonBody;
+  bodyMesh: THREE.Mesh;
+  bodyMat: THREE.MeshStandardMaterial;
+  headMat: THREE.MeshStandardMaterial;
+  hornsMat: THREE.MeshStandardMaterial;
+  bodyAuraMat: THREE.ShaderMaterial;
+  mouthPearl: THREE.Mesh;
+  whiskersMesh: THREE.Mesh;
+  whiskersMat: THREE.ShaderMaterial;
+  starburst: THREE.Mesh;
+  mode: IceDragonFlightMode;
+  phaseOffset: number;
+  startX: number;
+  startZ: number;
+  lastSplashTime: number;
+  headPos: THREE.Vector3;
+  aheadPos: THREE.Vector3;
+  dirVec: THREE.Vector3;
+  rightVec: THREE.Vector3;
+  upVec: THREE.Vector3;
+  rotMat: THREE.Matrix4;
+  worldUp: THREE.Vector3;
+}
+
+export interface IceDragonV2StepResult {
+  headX: number;
+  headY: number;
+  headZ: number;
+  diveSplashNow: boolean;
+  finished: boolean;
+}
+
+function evalIceDragonPathPoint(
+  mode: IceDragonFlightMode,
+  t: number,
+  phaseOffset: number,
+  startX: number,
+  startZ: number,
+  out: THREE.Vector3
+): number {
+  const clampedT = Math.max(0, Math.min(1.04, t));
+  if (mode === 'leap_dive') {
+    // Stage 1: Skyward leap (0..0.26) -> Stage 2: Dramatic nose-down plunge to ground (0.26..0.52)
+    // -> Stage 3: Low sweeping glacial S-river (0.52..0.78) -> Stage 4: Dragon-Head Ascent (0.78..1.0)
+    const x = startX + clampedT * 17.8;
+    const z = startZ + Math.sin(clampedT * Math.PI * 2.4 + phaseOffset) * 3.15 * Math.sin(Math.min(1, clampedT * 1.15) * Math.PI);
+    let y: number;
+    if (clampedT < 0.28) {
+      const f = clampedT / 0.28;
+      y = 1.45 + Math.sin(f * Math.PI * 0.5) * 2.55; // Soars to y=4.0
+    } else if (clampedT < 0.52) {
+      const f = (clampedT - 0.28) / 0.24;
+      const diveEase = f * f * (3 - 2 * f);
+      y = 4.0 - diveEase * 3.38; // Plunges into bluestone plaza y=0.62!
+    } else if (clampedT < 0.78) {
+      const f = (clampedT - 0.52) / 0.26;
+      y = 0.68 + Math.sin(f * Math.PI) * 0.65; // Low skimming glacier sweep
+    } else {
+      const f = (clampedT - 0.78) / 0.22;
+      y = 0.75 + f * f * 3.75; // Soaring Dragon-Head Ascent (龙抬头)
+    }
+    out.set(x, y, z);
+    return -Math.cos(clampedT * Math.PI * 2.4 + phaseOffset) * 0.62;
+  }
+
+  if (mode === 'twin_helix') {
+    // True 3D DNA anti-phase corkscrew double-helix braiding over & under each other!
+    const x = startX + clampedT * 18.2;
+    const theta = clampedT * Math.PI * 3.15 + phaseOffset;
+    const env = Math.sin(Math.min(1, clampedT * 1.05) * Math.PI) * 0.82 + 0.28;
+    const z = Math.cos(theta) * 3.15 * env;
+    const y = 2.08 + Math.sin(theta) * 1.52 * (0.72 + 0.28 * env);
+    out.set(x, Math.max(0.55, y), z);
+    return -Math.sin(theta) * 0.72;
+  }
+
+  // 'coiling_sea' (Lv.5 沧溟冰海 · 盘龙镇海大回旋):
+  // Charge forward in diving braid (0..0.42) -> 270° tightening circular orbit around enemy core (3.2, 0)!
+  const centerX = 3.2;
+  const centerZ = 0.0;
+  if (clampedT < 0.42) {
+    const f = clampedT / 0.42;
+    const theta = f * Math.PI * 1.45 + phaseOffset;
+    const x = THREE.MathUtils.lerp(startX, centerX - Math.cos(phaseOffset) * 4.9, f);
+    const z = THREE.MathUtils.lerp(startZ, -Math.sin(phaseOffset) * 4.9, f) + Math.sin(theta) * 1.45;
+    const y = 2.15 + Math.sin(theta) * 1.45;
+    out.set(x, Math.max(0.58, y), z);
+    return -Math.cos(theta) * 0.68;
+  } else {
+    const f = (clampedT - 0.42) / 0.58;
+    const orbitAng = phaseOffset + Math.PI + f * Math.PI * 1.85;
+    const orbitRad = THREE.MathUtils.lerp(4.95, 2.25, Math.pow(f, 0.85));
+    const x = centerX + Math.cos(orbitAng) * orbitRad;
+    const z = centerZ + Math.sin(orbitAng) * orbitRad;
+    // Dramatic dive midway through coil then skyward ascent at finale!
+    const y = f < 0.72
+      ? 1.95 - Math.sin((f / 0.72) * Math.PI) * 1.32 + Math.cos(f * Math.PI * 3 + phaseOffset) * 0.45
+      : 1.95 + Math.pow((f - 0.72) / 0.28, 1.5) * 2.85;
+    out.set(x, Math.max(0.55, y), z);
+    return 0.58; // Steep inward bank toward the encircled demons!
+  }
+}
+
+/**
+ * UPGRADED V2 「🐉 沧溟冰龙 · 连续肌肉龙躯 + 真 3D 腾跃盘龙」 (`ice_dragon_v2`, strictly 5 DrawCalls!):
+ * Replaces 14-DC disconnected octahedron beads & flat plane whiskers with:
+ *  1. 1-DC Continuous real-time Frenet-deformed 22-ring dragon body + 19 dorsal ice fins + claws + swallowtail
+ *  2. 1-DC Sculpted Eastern Dragon Head with 3-prong branched deer-antler horns, brow ridge, fangs & mane
+ *  3. 1-DC Flowing 3D S-curved Painterly Ice-Silk Whiskers (zero flat airplane-wing planes!)
+ *  4. 1-DC Blazing Golden-Amber Slit Dragon Eyes
+ *  5. 1-DC 2-Frame Frost Starburst Flare on spawn & ground-dive splash
+ */
+export function buildIceDragonV2Mesh(options?: {
+  mode?: IceDragonFlightMode;
+  phaseOffset?: number;
+  startX?: number;
+  startZ?: number;
+  primaryHex?: number;
+  accentHex?: number;
+}): THREE.Group {
+  const mode = options?.mode ?? 'leap_dive';
+  const phaseOffset = options?.phaseOffset ?? 0;
+  const startX = options?.startX ?? -6.8;
+  const startZ = options?.startZ ?? 0;
+
+  const waterBase = DUNHUANG_ELEMENT_PALETTE.water;
+  // VFX-07: Warm/flame dragons (e.g., 「南明焚世炎龙」) use blazing crimson-gold scales instead of icy cyan!
+  const pHex = options?.primaryHex ?? waterBase.mineralHex;
+  const pR = (pHex >> 16) & 0xff;
+  const pB = pHex & 0xff;
+  const isWarmDragon = pR > pB + 48;
+  const triad = {
+    darkHex: isWarmDragon ? 0x260904 : waterBase.darkHex,
+    mineralHex: pHex,
+    hotHex: isWarmDragon ? 0xfff0b8 : 0xe6f8ff,
+    accentHex: options?.accentHex ?? (isWarmDragon ? 0xff7722 : 0x67e8f9),
+  };
+
+  // Root stays at world origin (0,0,0) so ContinuousIceDragonBody writes directly in world space!
+  const group = new THREE.Group();
+
+  // Fine Pointed AI-Painted Eastern Dragon Scales PBR (zero fat fish belly!)
+  const bodyMat = isWarmDragon
+    ? createBronzeRelicPbrMaterial({
+        tintHex: pHex,
+        emissiveHex: triad.accentHex,
+        emissiveIntensity: 1.05,
+      })
+    : createDragonCrystalPbrMaterial({
+        tintHex: 0xffffff,
+        emissiveHex: triad.accentHex,
+        emissiveIntensity: 0.78,
+        repeatX: 7.5,
+        repeatY: 1.0,
+      });
+  const headMat = isWarmDragon
+    ? createBronzeRelicPbrMaterial({
+        tintHex: pHex,
+        emissiveHex: triad.accentHex,
+        emissiveIntensity: 1.1,
+      })
+    : createDragonCrystalPbrMaterial({
+        tintHex: 0xffffff,
+        emissiveHex: triad.accentHex,
+        emissiveIntensity: 0.82,
+        repeatX: 1.8,
+        repeatY: 1.0,
+      });
+
+  // High-contrast Frost-Jade / Gilded-Ivory material for Antlers, Fangs, Brow Ridges & Royal Mane
+  const hornsMat = new THREE.MeshStandardMaterial({
+    color: isWarmDragon ? 0xfff0c4 : 0xeefbff,
+    emissive: new THREE.Color(isWarmDragon ? 0xffa62b : 0x7ef9ff),
+    emissiveIntensity: isWarmDragon ? 0.78 : 0.68,
+    roughness: 0.24,
+    metalness: isWarmDragon ? 0.42 : 0.16,
+  });
+
+  // DC 1: Lithe 20:1 Serpentine 44×14 Dragon Spine Body + 28 Blade Fins + 4 Full 3D Claws + 6 Phoenix Tail Plumes
+  const bodyController = new ContinuousIceDragonBody();
+  const initialPos = new THREE.Vector3();
+  evalIceDragonPathPoint(mode, 0, phaseOffset, startX, startZ, initialPos);
+  bodyController.seedInitialPath(initialPos.x, initialPos.y, initialPos.z, 1, 0);
+  const bodyMesh = new THREE.Mesh(bodyController.geometry, bodyMat);
+  bodyMesh.frustumCulled = false; // Vertices deform across the whole battlefield
+  bodyMesh.renderOrder = 16;
+  group.add(bodyMesh);
+
+  // DC 2: Coiled Billowing Calligraphy Frost-Wind / Flame-Gale Aura Ribbons wrapping the serpentine body!
+  const bodyAuraMat = createPainterlyErosionRibbonMaterial(triad, {
+    additive: true,
+    scrollSpeed: 1.9,
+    opacity: 0.64,
+    noiseScale: 1.8,
+    coreBoost: 1.25,
+  });
+  const bodyAuraMesh = new THREE.Mesh(bodyController.auraGeometry, bodyAuraMat);
+  bodyAuraMesh.frustumCulled = false;
+  bodyAuraMesh.renderOrder = 17;
+  group.add(bodyAuraMesh);
+
+  // Sculpted Dragon Head Assembly (moves & rotates via exact 3D Quaternion along Frenet tangent)
+  const headGroup = new THREE.Group();
+
+  // DC 3: Slender Angular Eastern Dragon Skull + Wide-Open Roaring Lower Jaw
+  const headMesh = new THREE.Mesh(createDragonHeadGeometry(), headMat);
+  headMesh.renderOrder = 18;
+  headGroup.add(headMesh);
+  attachOptionalGlbOverride('dragon_head', headGroup, headMesh, { scale: 1.0 });
+
+  // DC 4: Dedicated High-Contrast Jade-Ivory 4-Prong Deer Antlers, 8 Curved Fangs, Brow Fins & Swept Royal Mane!
+  const hornsMesh = new THREE.Mesh(createDragonHornAndCrestGeometry(), hornsMat);
+  hornsMesh.renderOrder = 18;
+  headGroup.add(hornsMesh);
+
+  // DC 5: Glowing Dragon Breath Pearl suspended cleanly inside the 30° roaring jaws!
+  const mouthPearl = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.24, 1),
+    new THREE.MeshBasicMaterial({
+      color: isWarmDragon ? 0xfff2a8 : 0xd8fbff,
+      transparent: true,
+      opacity: 0.94,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  mouthPearl.position.set(1.16, -0.24, 0);
+  mouthPearl.renderOrder = 20;
+  headGroup.add(mouthPearl);
+
+  // DC 6: Flowing 5.4m 3D S-Curved AI-Painted Calligraphy Ice-Silk Whiskers
+  const whiskersMat = createPainterlyErosionRibbonMaterial(triad, {
+    additive: true,
+    scrollSpeed: 2.4,
+    opacity: 0.92,
+    noiseScale: 1.6,
+    coreBoost: 1.45,
+  });
+  const whiskersMesh = new THREE.Mesh(createDragonWhiskersGeometry(), whiskersMat);
+  whiskersMesh.renderOrder = 19;
+  headGroup.add(whiskersMesh);
+
+  // DC 7: Blazing Golden-Amber Almond Dragon Eyes inset inside skull sockets
+  const eyesMat = new THREE.MeshBasicMaterial({ color: 0xffe484 });
+  const eyesMesh = new THREE.Mesh(createDragonEyesGeometry(), eyesMat);
+  eyesMesh.renderOrder = 20;
+  headGroup.add(eyesMesh);
+
+  headGroup.position.copy(initialPos);
+  group.add(headGroup);
+
+  // DC 8: 2-Frame Dive-Splash / Roar Starburst Flare
+  const starburst = createStarburstQuadMesh(triad.hotHex, 4.4);
+  starburst.position.copy(initialPos);
+  starburst.visible = false;
+  group.add(starburst);
+
+  group.renderOrder = 17;
+  group.userData.vfx = {
+    headGroup,
+    bodyController,
+    bodyMesh,
+    bodyMat,
+    headMat,
+    hornsMat,
+    bodyAuraMat,
+    mouthPearl,
+    whiskersMesh,
+    whiskersMat,
+    starburst,
+    mode,
+    phaseOffset,
+    startX,
+    startZ,
+    lastSplashTime: -1,
+    headPos: new THREE.Vector3(),
+    aheadPos: new THREE.Vector3(),
+    dirVec: new THREE.Vector3(),
+    rightVec: new THREE.Vector3(),
+    upVec: new THREE.Vector3(),
+    rotMat: new THREE.Matrix4(),
+    worldUp: new THREE.Vector3(0, 1, 0),
+  } satisfies IceDragonV2UserData;
+
+  return group;
+}
+
+export function updateIceDragonV2Mesh(
+  group: THREE.Group,
+  life: number,
+  maxLife: number,
+  dt: number
+): IceDragonV2StepResult {
+  const data = group.userData.vfx as IceDragonV2UserData | undefined;
+  if (!data) {
+    return { headX: 0, headY: 1, headZ: 0, diveSplashNow: false, finished: true };
+  }
+
+  const prog = Math.min(1, life / Math.max(0.2, maxLife));
+  const dissolve = prog > 0.82 ? (prog - 0.82) / 0.18 : 0;
+
+  // Evaluate exact 3D trajectory point & forward look-ahead tangent
+  const bankRoll = evalIceDragonPathPoint(
+    data.mode,
+    prog,
+    data.phaseOffset,
+    data.startX,
+    data.startZ,
+    data.headPos
+  );
+  evalIceDragonPathPoint(
+    data.mode,
+    prog + 0.016,
+    data.phaseOffset,
+    data.startX,
+    data.startZ,
+    data.aheadPos
+  );
+
+  // Compute exact gimbal-lock-free 3D Quaternion orientation (X = forward nose, Y = up crest, Z = right)
+  data.dirVec.subVectors(data.aheadPos, data.headPos);
+  if (data.dirVec.lengthSq() < 1e-6) data.dirVec.set(1, 0, 0);
+  else data.dirVec.normalize();
+
+  data.rightVec.crossVectors(data.dirVec, data.worldUp);
+  if (data.rightVec.lengthSq() < 1e-5) data.rightVec.set(0, 0, 1);
+  else data.rightVec.normalize();
+  data.upVec.crossVectors(data.rightVec, data.dirVec).normalize();
+
+  // Apply graceful aerodynamic banking roll around nose forward axis
+  const cr = Math.cos(bankRoll);
+  const sr = Math.sin(bankRoll);
+  const rx = data.rightVec.x * cr + data.upVec.x * sr;
+  const ry = data.rightVec.y * cr + data.upVec.y * sr;
+  const rz = data.rightVec.z * cr + data.upVec.z * sr;
+  const ux = -data.rightVec.x * sr + data.upVec.x * cr;
+  const uy = -data.rightVec.y * sr + data.upVec.y * cr;
+  const uz = -data.rightVec.z * sr + data.upVec.z * cr;
+
+  data.rightVec.set(rx, ry, rz);
+  data.upVec.set(ux, uy, uz);
+  data.rotMat.makeBasis(data.dirVec, data.upVec, data.rightVec);
+
+  data.headGroup.position.copy(data.headPos);
+  data.headGroup.quaternion.setFromRotationMatrix(data.rotMat);
+
+  // Deform the continuous 1-DC ribbed dragon spine smoothly along the head's real 3D history!
+  data.bodyController.updateFromHead(
+    data.headPos.x,
+    data.headPos.y,
+    data.headPos.z,
+    bankRoll,
+    life
+  );
+
+  // Whiskers ripple energetically in the frost wind
+  data.whiskersMesh.rotation.y = Math.sin(life * 13 + data.phaseOffset) * 0.14;
+  data.whiskersMesh.rotation.z = Math.cos(life * 10 + data.phaseOffset) * 0.08;
+
+  // Detect dramatic ground-graze dive splash (y dips < 0.88m with 0.48s cooldown)
+  let diveSplashNow = false;
+  if (data.headPos.y < 0.88 && life - data.lastSplashTime > 0.48 && prog > 0.12 && prog < 0.88) {
+    data.lastSplashTime = life;
+    diveSplashNow = true;
+  }
+
+  // Update PBR crystal scale emissive surge, jade horn gleam, coiled aura & smooth end-of-life fade
+  const splashPulse = Math.max(0, 1 - (life - data.lastSplashTime) / 0.22);
+  data.bodyMat.emissiveIntensity = 0.78 + splashPulse * 1.45;
+  data.headMat.emissiveIntensity = 0.85 + splashPulse * 1.65;
+  data.hornsMat.emissiveIntensity = 0.7 + splashPulse * 1.1;
+  data.mouthPearl.rotation.y += dt * 7.5;
+  data.mouthPearl.rotation.x += dt * 4.8;
+  data.mouthPearl.scale.setScalar(0.88 + Math.sin(life * 16) * 0.16 + splashPulse * 0.45);
+  data.bodyAuraMat.uniforms.uTime.value = life;
+  data.bodyAuraMat.uniforms.uDissolve.value = dissolve;
+  if (dissolve > 0.05) {
+    const sc = Math.max(0.05, 1.0 - dissolve * 0.85);
+    data.headGroup.scale.setScalar(sc);
+    if (!data.bodyMat.transparent) {
+      data.bodyMat.transparent = true;
+      data.bodyMat.forceSinglePass = true;
+      data.bodyMat.needsUpdate = true;
+    }
+    data.bodyMat.opacity = Math.max(0.02, 1.0 - dissolve);
+  } else {
+    data.headGroup.scale.setScalar(1.0);
+    if (data.bodyMat.transparent) {
+      data.bodyMat.transparent = false;
+      data.bodyMat.opacity = 1.0;
+      data.bodyMat.needsUpdate = true;
+    }
+  }
+  data.whiskersMat.uniforms.uTime.value = life;
+  data.whiskersMat.uniforms.uDissolve.value = dissolve;
+
+  // 2-frame starburst on initial summon or ground-dive splash!
+  const burstAmp = Math.max(life < 0.15 ? 1 - life / 0.15 : 0, splashPulse);
+  data.starburst.visible = burstAmp > 0.04;
+  if (data.starburst.visible) {
+    data.starburst.position.copy(data.headPos);
+    data.starburst.scale.setScalar(0.55 + burstAmp * 0.95);
+    data.starburst.rotation.y += dt * 6.5;
+    (data.starburst.material as THREE.MeshBasicMaterial).opacity = burstAmp * 0.94;
+  }
+
+  return {
+    headX: data.headPos.x,
+    headY: data.headPos.y,
+    headZ: data.headPos.z,
+    diveSplashNow,
+    finished: prog >= 1,
+  };
+}
+
+/**
+ * Real-combat driver for our 5-DC Sculpted Continuous 38×14 Ice Dragon V2 inside `Xianxia3DEngine`:
+ * Accepts live gameplay `(headX, headY, headZ)` & forward velocity `(dirX, dirY, dirZ)` so
+ * collision hitboxes stay 100% locked to gameplay physics while the dragon leaps, dives, banks,
+ * and snakes its smooth normal-mapped body in true 3D!
+ */
+export function updateCombatIceDragonV2Mesh(
+  group: THREE.Group,
+  headX: number,
+  headY: number,
+  headZ: number,
+  dirX: number,
+  dirY: number,
+  dirZ: number,
+  bankRoll: number,
+  life: number,
+  maxLife: number,
+  dt: number
+): boolean {
+  const data = group.userData.vfx as IceDragonV2UserData | undefined;
+  if (!data) return false;
+
+  const prog = Math.min(1, life / Math.max(0.2, maxLife));
+  const dissolve = prog > 0.84 ? (prog - 0.84) / 0.16 : 0;
+
+  data.headPos.set(headX, headY, headZ);
+  data.dirVec.set(dirX, dirY, dirZ);
+  if (data.dirVec.lengthSq() < 1e-6) data.dirVec.set(1, 0, 0);
+  else data.dirVec.normalize();
+
+  data.rightVec.crossVectors(data.dirVec, data.worldUp);
+  if (data.rightVec.lengthSq() < 1e-5) data.rightVec.set(0, 0, 1);
+  else data.rightVec.normalize();
+  data.upVec.crossVectors(data.rightVec, data.dirVec).normalize();
+
+  const cr = Math.cos(bankRoll);
+  const sr = Math.sin(bankRoll);
+  const rx = data.rightVec.x * cr + data.upVec.x * sr;
+  const ry = data.rightVec.y * cr + data.upVec.y * sr;
+  const rz = data.rightVec.z * cr + data.upVec.z * sr;
+  const ux = -data.rightVec.x * sr + data.upVec.x * cr;
+  const uy = -data.rightVec.y * sr + data.upVec.y * cr;
+  const uz = -data.rightVec.z * sr + data.upVec.z * cr;
+
+  data.rightVec.set(rx, ry, rz);
+  data.upVec.set(ux, uy, uz);
+  data.rotMat.makeBasis(data.dirVec, data.upVec, data.rightVec);
+
+  data.headGroup.position.copy(data.headPos);
+  data.headGroup.quaternion.setFromRotationMatrix(data.rotMat);
+
+  data.bodyController.updateFromHead(headX, headY, headZ, bankRoll, life);
+  data.whiskersMesh.rotation.y = Math.sin(life * 13 + data.phaseOffset) * 0.14;
+  data.whiskersMesh.rotation.z = Math.cos(life * 10 + data.phaseOffset) * 0.08;
+
+  let diveSplashNow = false;
+  if (headY < 0.88 && life - data.lastSplashTime > 0.52 && prog > 0.1 && prog < 0.88) {
+    data.lastSplashTime = life;
+    diveSplashNow = true;
+  }
+
+  const splashPulse = Math.max(0, 1 - (life - data.lastSplashTime) / 0.22);
+  data.bodyMat.emissiveIntensity = 0.78 + splashPulse * 1.45;
+  data.headMat.emissiveIntensity = 0.85 + splashPulse * 1.65;
+  data.hornsMat.emissiveIntensity = 0.7 + splashPulse * 1.1;
+  data.mouthPearl.rotation.y += dt * 7.5;
+  data.mouthPearl.rotation.x += dt * 4.8;
+  data.mouthPearl.scale.setScalar(0.88 + Math.sin(life * 16) * 0.16 + splashPulse * 0.45);
+  data.bodyAuraMat.uniforms.uTime.value = life;
+  data.bodyAuraMat.uniforms.uDissolve.value = dissolve;
+  if (dissolve > 0.05) {
+    data.headGroup.scale.setScalar(Math.max(0.05, 1.0 - dissolve * 0.85));
+    if (!data.bodyMat.transparent) {
+      data.bodyMat.transparent = true;
+      data.bodyMat.forceSinglePass = true;
+      data.bodyMat.needsUpdate = true;
+    }
+    data.bodyMat.opacity = Math.max(0.02, 1.0 - dissolve);
+  } else {
+    data.headGroup.scale.setScalar(1.0);
+    if (data.bodyMat.transparent) {
+      data.bodyMat.transparent = false;
+      data.bodyMat.opacity = 1.0;
+      data.bodyMat.needsUpdate = true;
+    }
+  }
+  data.whiskersMat.uniforms.uTime.value = life;
+  data.whiskersMat.uniforms.uDissolve.value = dissolve;
+
+  const burstAmp = Math.max(life < 0.14 ? 1 - life / 0.14 : 0, splashPulse);
+  data.starburst.visible = burstAmp > 0.04;
+  if (data.starburst.visible) {
+    data.starburst.position.copy(data.headPos);
+    data.starburst.scale.setScalar(0.55 + burstAmp * 0.95);
+    data.starburst.rotation.y += dt * 6.5;
+    (data.starburst.material as THREE.MeshBasicMaterial).opacity = burstAmp * 0.94;
+  }
+
+  return diveSplashNow;
 }

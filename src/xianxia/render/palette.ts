@@ -171,12 +171,23 @@ export interface VfxCadenceSample {
   breath: number;
 }
 
+const _cadenceScratch: VfxCadenceSample = {
+  progress: 0,
+  anticipation: 0,
+  scale: 1,
+  starburst: 0,
+  dissolve: 0,
+  opacity: 1,
+  breath: 0,
+};
+
 export function evalVfxCadence(
   life: number,
   maxLife: number,
   anticipationSec = 0.16,
   punchSec = 0.14,
-  dissolveRatio = 0.24
+  dissolveRatio = 0.24,
+  out: VfxCadenceSample = _cadenceScratch
 ): VfxCadenceSample {
   const safeMax = Math.max(0.25, maxLife);
   const progress = Math.max(0, Math.min(1, life / safeMax));
@@ -220,13 +231,12 @@ export function evalVfxCadence(
     opacity = Math.max(0, 1 - Math.pow(t, 1.35));
   }
 
-  return {
-    progress,
-    anticipation,
-    scale,
-    starburst,
-    dissolve,
-    opacity,
-    breath: Math.sin(life * 5.2),
-  };
+  out.progress = progress;
+  out.anticipation = anticipation;
+  out.scale = scale;
+  out.starburst = starburst;
+  out.dissolve = dissolve;
+  out.opacity = opacity;
+  out.breath = Math.sin(life * 5.2);
+  return out;
 }

@@ -128,3 +128,17 @@ tags: [vfx-design, combo-features, redesign, shaders, readability, preview-studi
 - **评审闭环流程**：[`.agents/skills/vfx-art-director/SKILL.md`](../.agents/skills/vfx-art-director/SKILL.md)（参考锚定 → 检阅台实机取证 → 6 维 100 分评审 & 8 大一票否决 → 外科手术式 Shader/贴图/几何返工 → 达 `≥ 88` 分放行）
 - **评分红线与 Three.js 反程序味配方**：[`.agents/skills/vfx-art-director/references/rubric.md`](../.agents/skills/vfx-art-director/references/rubric.md)（暗色水墨烟衬底、手绘噪声/星芒/溶解贴图、非对称多簇雕塑网格、2 帧打击星芒）
 - **参考图寻源与商业游戏对标表**：[`.agents/skills/vfx-art-director/references/reference_sources.md`](../.agents/skills/vfx-art-director/references/reference_sources.md)（RealTimeVFX / ArtStation / Riot VFX Style Guide / B站国风拆解 / 单技能商业游戏对标 / 内置 AI 生成 `concepts/vfx_refs/` 四阶段关键帧参考板）
+
+---
+
+## 七、 Round 19–21 实机定稿闭环台账（2026-12-15 回写）
+
+本轮已按 `vfx-art-director` 五步闭环完成全部高优先级外观痛点返工，所有新增/重绘资产均通过 `#0f172a` 暗底联系表逐项目视验收与双端生产构建门禁：
+
+| 升级项 | 旧版评审痛点（Veto Flags） | 定稿升级方案与落地源码 | 验收结论 |
+| :--- | :--- | :--- | :---: |
+| **🐉 沧溟冰龙 / 南明炎龙** | `SILHOUETTE_BIGHEAD_FISH`：龙头过宽（`rx=0.92`）、身躯短粗（`10.6m / r=0.88`，6:1 胖头鱼）、大圆鱼鳞贴图连角牙糊成一体、龙爪单面片隐形 | [vfxSculptedModels.ts](../src/xianxia/render/vfxSculptedModels.ts) + [vfxRedesigned.ts](../src/xianxia/render/vfxRedesigned.ts) + `bake-vfx-v2.py`：重构瘦削方吻鳄首（`rx=0.16–0.44`、30° 咆哮张口含旋转龙珠）、分离独立霜玉/鎏金 4 叉鹿角与 8 枚獠牙、躯干拉长至 `16.8m`（20:1 蛇龙）、4 只 3D 实心立体龙爪 + 1-DC 绕身狂草寒流气带 + 全新 AI 细密尖鳞 PBR | **PASS（零 Veto）** |
+| **⚔️ 全系仙剑（普攻 / 绕身 / 汉剑 / 巨剑）** | 英雄绕身剑仍为早期粗糙菱形片；普攻剑短肥；巨剑剑格塞圆球与糖葫芦环；旧剑贴图呈生硬金条纹 | [scene.ts](../src/xianxia/scene.ts) + [vfx.ts](../src/xianxia/render/vfx.ts) + [vfxSculptedModels.ts](../src/xianxia/render/vfxSculptedModels.ts)：12 把绕身剑升级单网格八面汉剑 PBR（省 75% DC）；拉长普攻剑至 `2.42m`、巨剑至 `7.4m`；删除圆球与圆环改雕八角饕餮护手座与双层龙翼；AI 重绘真实大马士革陨钢 + 云雷金丝 PBR | **PASS（零 Veto）** |
+| **⚡ 剑气尾迹 & 连锁天雷电弧** | `createEnergyRibbonShaderMaterial` 仅用纯数学 `sin()` 条纹；旧版 `vfx_ribbon_packed` / `vfx_scorch_packed` 笔触细碎且含洋红串色 | [shaders.ts](../src/xianxia/render/shaders.ts) + [assets.ts](../src/xianxia/render/assets.ts) + [bake-vfx-v2.py](../scripts/bake-vfx-v2.py)：AI 重绘黑白高对比狂草水墨飞白气浪、崩石熔隙裂地、无缝高压锯齿天雷电弧（`vfx_lightning_arc.webp`），全量接入飞剑丝带与 `DynamicBeamPool` | **PASS（零 Veto）** |
+| **🧊 剑域 / 冰潮 / 玄冰爆去原语化** | `NAKED_PRIMITIVE`：剑域 8 根光柱用 `CylinderGeometry` 且剑身漏开 `vertexColors`；冰潮与玄冰爆仍用裸 `ConeGeometry` 圆锥 | [vfx.ts](../src/xianxia/render/vfx.ts)：剑域 8 剑升级八面汉剑 PBR + 交叉狂草剑气光柱 + 墨底衬；冰潮与玄冰爆全部替换为非对称雕琢冰晶簇（`createCrystalClusterGeometry`）+ 暗渊寒雾底 + 2 帧冰白星芒 | **PASS（零 Veto）** |
+| **🌄 画面亮度与七柱场景氛围** | 初版暗调重度叠乘（暗地板底图 + 压低天光 + S 曲线 + 三重黑暗角）导致整体偏黑发闷 | [atmosphere.ts](../src/xianxia/render/atmosphere.ts) + [scene.ts](../src/xianxia/scene.ts) + [engine.ts](../src/xianxia/engine.ts)：地板与远山贴图曲线提亮 + 六界明朗仙山金晖光照 + 体积天光/云岚/灯火/结界/灵尘/落叶 + 去除压暗 S 曲线与减薄三重暗角 | **PASS（双端通透）** |

@@ -1,10 +1,12 @@
 import { analytics } from '../../platform/analytics';
 import { getLocalDateKey, platform } from '../../platform/minigame';
 import { AdMilestoneReward, DAILY_AD_MILESTONES } from '../../platform/monetizationConfig';
+import { computeUnifiedCombatPower } from '../core/balanceFormulas';
 import { CodexSpellEntry, spellCodex } from '../core/codex';
 import { sectMeta } from '../core/sectMeta';
 import { artifactStore } from './artifacts';
 import { BeastId, beastStore } from './beasts';
+import { resolveCultivationRealm } from './cultivationRealm';
 import { dungeonStore } from './dungeons';
 import { RuneAffixId, RuneItem, RuneSlotId, RuneTier, runeStore } from './runes';
 import { staminaPatrol } from './staminaPatrol';
@@ -27,6 +29,7 @@ export interface SevenDayRewardSpec {
     affix: RuneAffixId;
     label: string;
   };
+  guaranteedBeastId?: BeastId;
 }
 
 export interface SevenDayDayStatus {
@@ -54,6 +57,9 @@ export interface SevenDayClaimResult {
   starFragmentsGained: number;
   staminaGained: number;
   grantedRune?: RuneItem;
+  grantedBeastId?: BeastId;
+  beastNewlyUnlocked?: boolean;
+  beastShardsGained?: number;
 }
 
 export interface AdMilestoneTierStatus {
@@ -101,7 +107,7 @@ export interface AllMetaBonuses {
   towerDamageMult: number;
   moveSpeedMult: number;
   artifactPowerScore: number;
-  // 7 Rune qualitative combat affixes
+  // 12 Rune qualitative combat affixes
   gateShieldBlocks: number;
   causalInstakillChance: number;
   runeCooldownReduction: number;
@@ -109,6 +115,15 @@ export interface AllMetaBonuses {
   xpPickupBonus: number;
   startWithLightning: boolean;
   stoneGainBonus: number;
+  critPercentHp: number;
+  frostPercentHp: number;
+  runeBossShieldShred: number;
+  runeCounterAmp: number;
+  runeReactionCdrSec: number;
+  // Cultivation Realm Breakthrough (§7.1 #6)
+  cultivationRealmName: string;
+  cultivationRealmTier: number;
+  cultivationRealmMult: number;
   // Codex 本命神通 & star bonuses
   pinnedSpell: CodexSpellEntry | null;
   pinnedStarLevel: number;
@@ -146,13 +161,15 @@ export const SEVEN_DAY_REWARDS: readonly SevenDayRewardSpec[] = [
   },
   {
     day: 2,
-    title: '聚灵筑基礼',
-    subtitle: '道纹碎片与洗髓琼露补给',
+    title: '玄冰白虎礼',
+    subtitle: '次日直领天阶护法神兽【玄冰白虎】与灵石补给',
+    highlight: true,
     spiritStones: 180,
     runeShards: 25,
     reforgeDew: 2,
     starFragments: 2,
     stamina: 10,
+    guaranteedBeastId: 'ice_tiger',
   },
   {
     day: 3,
@@ -256,6 +273,14 @@ const DEFAULT_META_BONUS_SCRATCH: AllMetaBonuses = {
   xpPickupBonus: 0,
   startWithLightning: false,
   stoneGainBonus: 0,
+  critPercentHp: 0,
+  frostPercentHp: 0,
+  runeBossShieldShred: 0,
+  runeCounterAmp: 0,
+  runeReactionCdrSec: 0,
+  cultivationRealmName: '炼气期',
+  cultivationRealmTier: 0,
+  cultivationRealmMult: 1,
   pinnedSpell: null,
   pinnedStarLevel: 0,
   pinnedDamageMult: 1,
@@ -289,41 +314,48 @@ export function computeAllMetaBonuses(out: AllMetaBonuses = DEFAULT_META_BONUS_S
   const runes = runeStore.computeBonuses();
   const beasts = beastStore.computeBonuses();
   const codex = spellCodex.getCodexMetaBonuses();
-  const profile = sectMeta.getProfile();
+  const highestChapter = sectMeta.getHighestClearedChapter();
+  const realmState = resolveCultivationRealm(highestChapter);
+  const realm = realmState.current;
 
+  // ==================== 4 INDEPENDENT CONTROLLED MULTIPLIER BUCKETS (§2 Iron Rule 1) ====================
+  // Bucket 1: Attack Chassis = (1 + sectAtk + beastAtk + codexAtk) × artifactSwordMult × cultivationRealmMult (1.0x -> ~36.4x)
   const damageMult = Number(
     (
-      sect.damageMult *
+      (1 + sect.damageBonusPct + beasts.damageMultBonus + Math.min(0.2, codex.collectionDamageBonus)) *
       artifacts.damageMult *
-      (1 + codex.collectionDamageBonus + beasts.damageMultBonus)
+      realm.damageMult
     ).toFixed(4)
   );
+  // Bucket 2: Cooldown / Attack Speed = clamp >= 0.55x (1.0x -> 1.82x attack speed)
   const cooldownMult = Math.max(0.55, Number((sect.cooldownMult * (1 - runes.cooldownReduction)).toFixed(4)));
-  const reactionDamageMult = Number((sect.reactionDamageMult * artifacts.reactionDamageMult).toFixed(4));
+  // Bucket 3: Crit Expectation = 1 + critChance * (0.5 + critDmgBonus) (1.0x -> ~2.06x)
+  const critChanceBonus = Number(Math.min(0.65, artifacts.critChanceBonus + beasts.critChanceBonus).toFixed(4));
+  const critDamageBonus = artifacts.critDamageBonus;
+  const critExpectation = 1 + critChanceBonus * (0.5 + critDamageBonus);
+  // Bucket 4: Reaction Multiplier = additive within bucket: 1 + sectReaction + crownReaction (1.0x -> 4.20x)
+  const reactionDamageMult = Number((1 + sect.reactionBonusPct + artifacts.reactionBonusPct).toFixed(4));
 
-  // Calculate unified combat power index (purely informational for Lobby & BI tracking)
-  let totalTalentLevels = 0;
-  const talents = profile.talents;
-  totalTalentLevels +=
-    talents.sword_body +
-    talents.gate_ward +
-    talents.qi_flow +
-    talents.element_mastery +
-    talents.tower_craft +
-    talents.dao_insight;
+  const bonusMaxHp = sect.bonusMaxHp + artifacts.bonusMaxHp + realm.bonusGateHp;
+  const totalGateMaxHp = 100 + bonusMaxHp;
 
-  const combatPower = Math.round(
-    100 +
-      totalTalentLevels * 48 +
-      artifacts.powerScore +
-      runes.powerScore +
-      beasts.powerScore +
-      codex.totalStars * 36 +
-      (codex.pinnedSpell ? 65 : 0)
-  );
+  // Effective DPS anchored to exact same ^1.45 power scale as Stage RecPower(c) = 100 * M_hp(c)^1.45!
+  const effectiveReactionLift = 1 + 0.42 * (reactionDamageMult - 1);
+  const runeMechanismFactor =
+    1 +
+    runes.critPercentHp * 1.6 +
+    runes.frostPercentHp * 1.1 +
+    runes.counterAmp * 0.18 +
+    runes.bossShieldShred * 0.08 +
+    runes.causalInstakillChance * 0.6 +
+    beasts.shieldBreakBonus * 0.08 +
+    (codex.pinnedSpell ? 0.02 + codex.pinnedStarLevel * 0.008 : 0);
+  const effectiveDpsMult =
+    damageMult * (1 / cooldownMult) * critExpectation * effectiveReactionLift * runeMechanismFactor;
+  const combatPower = computeUnifiedCombatPower(effectiveDpsMult, totalGateMaxHp);
 
   out.damageMult = damageMult;
-  out.bonusMaxHp = sect.bonusMaxHp + artifacts.bonusMaxHp;
+  out.bonusMaxHp = bonusMaxHp;
   out.cooldownMult = cooldownMult;
   out.reactionDamageMult = reactionDamageMult;
   out.bonusTowerCharges = sect.bonusTowerCharges;
@@ -331,8 +363,8 @@ export function computeAllMetaBonuses(out: AllMetaBonuses = DEFAULT_META_BONUS_S
   out.bonusFreeForges = sect.bonusFreeForges;
   out.bonusFreeRerolls = sect.bonusFreeRerolls;
 
-  out.critChanceBonus = Number((artifacts.critChanceBonus + beasts.critChanceBonus).toFixed(4));
-  out.critDamageBonus = artifacts.critDamageBonus;
+  out.critChanceBonus = critChanceBonus;
+  out.critDamageBonus = critDamageBonus;
   out.towerDamageMult = artifacts.towerDamageMult;
   out.moveSpeedMult = artifacts.moveSpeedMult;
   out.artifactPowerScore = artifacts.powerScore;
@@ -344,6 +376,15 @@ export function computeAllMetaBonuses(out: AllMetaBonuses = DEFAULT_META_BONUS_S
   out.xpPickupBonus = Number((runes.xpPickupBonus + beasts.xpPickupBonus).toFixed(4));
   out.startWithLightning = runes.startWithLightning;
   out.stoneGainBonus = runes.stoneGainBonus;
+  out.critPercentHp = runes.critPercentHp;
+  out.frostPercentHp = runes.frostPercentHp;
+  out.runeBossShieldShred = runes.bossShieldShred;
+  out.runeCounterAmp = runes.counterAmp;
+  out.runeReactionCdrSec = runes.reactionCdrSec;
+
+  out.cultivationRealmName = realm.name;
+  out.cultivationRealmTier = realm.tier;
+  out.cultivationRealmMult = realm.damageMult;
 
   out.pinnedSpell = codex.pinnedSpell;
   out.pinnedStarLevel = codex.pinnedStarLevel;
@@ -531,6 +572,15 @@ class CommercialProgressionStore {
         true
       );
     }
+    let grantedBeastId: BeastId | undefined;
+    let beastNewlyUnlocked: boolean | undefined;
+    let beastShardsGained: number | undefined;
+    if (spec.guaranteedBeastId) {
+      const br = beastStore.grantBeast(spec.guaranteedBeastId);
+      grantedBeastId = spec.guaranteedBeastId;
+      beastNewlyUnlocked = br.newlyUnlocked;
+      beastShardsGained = br.shardsGained;
+    }
 
     this.save();
     const powerAfter = computeAllMetaBonuses().combatPower;
@@ -552,6 +602,9 @@ class CommercialProgressionStore {
       starFragmentsGained: spec.starFragments,
       staminaGained: spec.stamina,
       grantedRune,
+      grantedBeastId,
+      beastNewlyUnlocked,
+      beastShardsGained,
     };
   }
 

@@ -195,7 +195,7 @@ export function computeZeigarnikGoals(ctx?: ZeigarnikContext): ZeigarnikGoal[] {
 
   // F. Patrol Offline Rewards Ready
   const profile = sectMeta.getProfile();
-  const patrol = staminaPatrol.getPatrolSnapshot(Math.max(1, profile.clearedStageIds.length));
+  const patrol = staminaPatrol.getPatrolSnapshot(Math.max(1, sectMeta.getHighestClearedChapter()));
   if (patrol.canClaim && patrol.pendingStones >= 12) {
     scored.push({
       priority: 76,
@@ -366,10 +366,9 @@ export function computeDefeatDiagnosis(input: DefeatDiagnosisInput): DefeatDiagn
     counterTip = `【${bossSpec.name}】惧怕 ${weakMeta.icon}${weakMeta.label}系（三倍破盾）：${bossSpec.traitHint}`;
   }
 
-  const profile = sectMeta.getProfile();
   const runeSnap = runeStore.getSnapshot();
   const mergeable = runeStore.getMergeableGroups().length > 0;
-  const patrol = staminaPatrol.getPatrolSnapshot(Math.max(1, profile.clearedStageIds.length));
+  const patrol = staminaPatrol.getPatrolSnapshot(Math.max(1, sectMeta.getHighestClearedChapter()));
   const sectAffordable = canAffordAnySectTalent(input.spiritStones);
   const artifactSnap = artifactStore.getSnapshot();
   const canUpgradeArtifact = artifactSnap.slots.some((s) => s.canReinforce || s.canAscend);

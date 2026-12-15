@@ -288,3 +288,99 @@
   - 落地全部 5 条五行相生链路（**木生火·焚灵助燃 / 火生土·熔岩凝石 / 土生金·砥砺剑锋 / 金生水·寒泉剑涌 / 水生木·灵泉催生**），全部自动写入图鉴 `causalCounts` 支持首次收录领 `💎+10` 灵石。
 - **☯ 丹田周天 · 轻量因果回路 (`dantianCircuit.ts` + `engine.ts` + `ui.ts` + `style.css` + `main.ts`)**：
   - 落地 4 套可一键热切换周天回路（**焚天剑火周天 / 冰雷极导周天 / 五行相生大周天 / 归墟镇岳周天**），连入多跳因果衰减（`0.68 → 0.84`）、剑火/冰雷增伤、相生减调息与蓄满 100% 触发「大周天圆满」爆发；实机核验图鉴「灵脉因果」4 卡装配与战中左上角 `#hud-dantian-pill` 一键轮切（`相生周天 -> 归墟周天`）横竖屏均清晰零遮挡。
+
+
+---
+
+## 十二、Round 17 四维质检 Agent 体系建立与首轮全维度排雷实测台账
+
+> 评审模式：外部精选 16 个游戏/Three.js 专家 Skill 安装 + 本项目 5 人质检委员会（`minigame-qa-director` / `gameplay-feel-auditor` / `vfx-art-director` / `perf-minigame-auditor` / `game-ui-ux-auditor`）四路并行深审 → 全量靶向落地 28+ 项 P0/P1/P2 核心修复 → 构建分包与无头 Chromium 双端（`1280×720` & `390×844`）回归核验 PASS。
+
+### 1. 构建、包体瘦身与运行态门禁（100% PASS）
+| 核验项 | Round 16 基线 | Round 17 实测 | 结论 |
+|---|---:|---:|---|
+| TypeScript 编译 (`tsc --noEmit`) | 0 报错 | **0 报错**（74 modules，2.64s） | ✅ PASS |
+| Vite 分包与资源告警 | 0 条 | **0 条**（`vendor-three` 664.4 KB / `index` 616.3 KB / `game-vfx` 210.2 KB / `game-meta` 186.6 KB） | ✅ PASS |
+| `dist-minigame/` 主包体积 | 2,351.58 KB (57.41%) | **2,367.29 KB（2.31 MB / 占 4 MB 上限 57.80%，低于 2.80 MB 软红线）** | ✅ 余量 1.69 MB |
+| `subpackages/vfx_pbr/` 分包与入口 | 1,660.26 KB（缺 `game.js` 且运行期 404） | **1,314.11 KB（-346.15 KB / -20.85%）+ 自动生成 `game.js` + `loadSubpackage` 贯通** | ✅ 彻底打通 |
+| 竖屏高画质实时渲染 (`390×844`) | 116–117 DC | **108 DC · 均帧 3.2 ms · 14.0k 三角面 · 0 泄漏** | ✅ 阴影双 Pass 清除 |
+| 横竖屏报错 / 404 / 破图 / 溢出 / 英文缩写 | 存在隐藏漏网项 | **横竖屏全程 0 / 0 / 0 / `overflowX: false` / `engLeaks: []`** | ✅ 全部清零 |
+
+### 2. 四维靶向修复交付清单
+- **性能与小游戏分包专项 (`perf-minigame-auditor`)**：
+  - 修复 `applyQualitySettings()` 遍历全部平行光误开次级补光 `demonGlow` 实时阴影（每帧省去整套冗余阴影 Pass）；
+  - 修复 Boss 阵亡/清场与灵塔过期/顶替/封阵/清场仅 `scene.remove` 未调用 `disposeVfxObject()` 的显存泄漏，并缓存 `scene.ts` 法阵与光点 `THREE.CanvasTexture`，释放 `RoomEnvironment` 与 `envRT`；
+  - 贯通微信/抖音 `vfx_pbr` 分包：`build-minigame.mjs` 排除仅预览的 `mat_floor_*` 并生成 `subpackages/vfx_pbr/game.js`，`minigame.ts` 新增 `loadSubpackage` / `resolveVfxAssetUrl`，`assets.ts` 全量接入并加加载失败非黑兜底；
+  - 实例化合批重型技能：`buildMyriadSwordArrayMesh`（21 DC → 4 DC + 共享 PBR 材质 + 墨底淡出）与 `buildSkySwordRainMesh`（34 DC → 5 DC + 暗底防过曝）；
+  - 消除热路径 GC 与回流：`findNearestEnemy` 零分配复用、`evalVfxCadence` 复用 scratch、`updateBlackHoleV2Mesh` 静态色常量、`SwordRibbonSystem` 空闲零上传（省 ~215 KB/帧），以及 `ui.ts` 替换 `void comboEl.offsetWidth` 为 Web Animations API 彻底消除强制同步回流。
+- **特效与资产专项 (`vfx-art-director`)**：
+  - 删除 `public/assets/vfx/` 零引用的 `vfx_ink_ribbon.webp` 与 `vfx_ground_scorch.webp` 并将 `mat_floor_*` 改为仅检阅台懒加载（立省 **346 KB 下载 + ~6.7 MB VRAM**）；
+  - 修复 `shaders.ts` 中 `createSculptedMineralArtifactMaterial` 世界/视图空间混算 Fresnel 缺陷与 `createInkSmokeUnderlayShaderMaterial` / `createBlackHoleAccretionShaderMaterial` 极坐标 `atan()` 径向硬缝；
+  - 为 `instancedPools.ts` 全部 5 个自定义片元着色器补齐 `#include <tonemapping_fragment>` 与 `#include <colorspace_fragment>` 统一省电直出色调；
+  - 为 `engine.ts` 7 类重型特效补齐 `VfxBudgetDirector` L2/L3 降级与同屏上限控制、粒子数按 `particleScale` 缩放；补齐 `IceDragonV2` 躯干随溶解平滑淡出与缓存 GLB 共享标记。
+- **玩法与防漏洞专项 (`gameplay-feel-auditor`)**：
+  - 封堵两大 P0 漏洞：玉简真言码导入新增持久化去重、自码拦截、每日 3 次功德领奖上限与试玩拓印防分解刷残页；移除 1 号槽剑诀手动施放无视冷却漏洞并在 `onKeyDown` 拦截 `e.repeat`；
+  - 修复天劫复活后 `feelTelemetry` 冻结、同局双发 `stage_end` 与双重领保底/周赛奖励漏洞；
+  - 修复多跳因果链双重衰减（`causalScheduler.ts` 接入 `decayGamma` 参数），使归墟镇岳周天 84% 留存真实生效；补齐 4 套丹田周天大圆满实战爆发、剑火回能与冰雷延易伤被动、五行相生「土生金/木生火」小怪伤害结算；
+  - 修复「乾坤折跃门」双附魔反向阻断场域附魔问题；取消「临阵借法」永久写入藏经阁杜绝越级神通跨局泄漏；修复「妖王试炼/灵脉矿洞」修士阵亡吞次数改为按已打成绩结算；妖王试炼开局开放剑诀 Lv.3 大道分歧；补齐同帧多弹窗排队、护法灵兽战报输出归因、`太极分光镜` 雷链三色折射与局中退出心流埋点。
+- **界面、双端适配与纯中文专项 (`game-ui-ux-auditor`)**：
+  - 全量清零玩家可见英文缩写残留（`Lv` / `0ms` / `MVP` / 天机数据英文键 / `DPR` / `PNG` / `k` / `vs` / `1x/2x`）；
+  - 修复竖屏 `.wave-pill` 省略裁切、去除 `.hud-layer`+`.hud-top` 双重左右内边距、修复 `.vfx-guard-pill` 竖屏规则被后置基础规则覆盖缺陷（实测竖屏 `124px` 生效）；
+  - 将 `.toast-banner` 迁至底部安全带远离动态顶栏、降低 `.hud-skill-tooltip` 至 `z-index: 20` 并在弹窗开启时自动隐藏、修正模拟广告键盘锁 `.ad-sim-overlay` → `.ad-sim-backdrop`；
+  - 竖屏灵兽/丹田胶囊改纵向堆叠保名称完整可读，仙阁商道关闭键 `✕` 钉死右上角且 10 标签改单行横向玉简滚动条，灵气补给弹窗改增量文本刷新防丢点击，放大移动触控热区至 `38–40px`，修正「四大奇门灵塔」文案、共享激励视频标题对齐与试炼启动消除主界面闪回。
+
+---
+
+## 十三、Round 18 剑与龙专属 PBR 贴图与技能贴图三轮实机迭代台账
+
+> 评审模式：`vfx-art-director` 3D 实机逐帧审图（`vfx-preview.html` 实机 WebGL 截图 v2 → v3 抗过曝调校）+ Hybrid AI 底纹提取与 UV 解剖级 PBR 烘焙管线（`scripts/bake-sword-dragon-pbr.py`）+ `npm run build:minigame` 与双端无头 Chromium 回归核验 PASS。
+
+### 1. 核心贴图与材质升级成果
+- **专属玄铁大马士革仙剑 PBR 四件套（`mat_sword_{albedo,normal,roughness,emissive}`，合计 `223.70 KB`）**：
+  - 彻底废止旧版 `createSwordPbrMaterial()` 误复用棕色商周饕餮青铜鼎贴图的问题，精准锁死 `buildFacetedJianBlade` 八面汉剑 UV（`repeatX = 1`）：`u = 0 / 0.5` 为深暗玄铁凹陷血槽并镶嵌从原始 AI 青铜母版提取的商周云雷鎏金剑纹与四芒星芒，`u = 0.25 / 0.75` 为细波浪烧刃纹（Hamon）与霜寒锋刃，斜切剑脊铺设 44 层冷钢大马士革折锻纹理。
+  - **v2 → v3 3D 实机审图迭代**：首轮 3D 截图暴露出汉剑护手与水平剑身因 `envMapIntensity: 1.9` + `clearcoat: 0.85` + 高白锋刃触发 Bloom 泛白；v3 压深玄铁剑基、拉高粗糙度区间（`0.16–0.78`）并下调 `clearcoat: 0.24 / envMapIntensity: 1.12 / emissiveIntensity: 1.05`，实机审图护手云翼、血槽鎏金云雷纹与冷钢刃口层次清晰、零泛白。
+- **解剖级 UV 对齐东方沧溟冰龙 PBR 四件套（`mat_dragon_{albedo,normal,roughness,emissive}`，合计 `217.23 KB`）**：
+  - 彻底修复旧版 `mat_dragon_albedo.jpg` 鳞片旋转 90° 朝向错误、黑边接缝与缺龙腹甲问题，严格贴合 `ContinuousIceDragonBody` 与 `createDragonHeadGeometry` 周向 UV（`repeatY = 1`）：`v = 0 / 1` 为收束发光龙脊灵脉，`v ∈ [0.06, 0.39] ∪ [0.61, 0.94]` 为严格由龙首指向龙尾（`+U`）的弧肩尖峰晶鳞（融合旋转后的原始 AI 雕纹与深鸦青鳞隙投影），`v ∈ [0.40, 0.60]` 为错咬锯齿接缝的月白青玉分节龙腹甲。
+  - **v2 → v3 3D 实机审图迭代**：压深鳞隙暗靛基底并收束 `emissiveIntensity: 0.85–0.88`、`clearcoat: 0.65`、`envMapIntensity: 1.18`，龙头 `repeatX` 微调至 `2.2` 对齐颈部鳞密度；为合道技 `buildFusionIceThunderMesh` 晶簇新增 `offsetY: 0.08 / repeatY: 0.28` 限定采样纯蓝宝石晶鳞带，杜绝冰晶柱出现腹甲纹理。
+- **通用技能贴图升级与全链路着色校准**：
+  - `vfx_ribbon_packed.webp`（`138.62 KB`）：基于原始 AI 书法飞白母版做轮廓锐化与核心墨骨提纯，剑气双翼与龙须飞白更凌厉；
+  - `vfx_daoist_seal.webp`（`175.95 KB`）：去色转中性银白亮度母版，并同步校准 `buildGrandSwordMesh` / `buildSwordDomainMesh` / `buildTriTowerArrayMesh` / `buildQiNodeMesh` / `buildTreasureChestMesh` / `buildPantianSealMesh` / `buildFusionSwordIceMesh` 与检阅台地面法阵的 `color` 染色参数，支持七系纯正着色且不发灰。
+  - 原始 AI 母版归档于 `scripts/source_plates/`（不进 `public/`，0 KB 包体开销）。
+
+### 2. 构建、包体与双端回归门禁（100% PASS）
+| 核验项 | Round 17 基线 | Round 18 实测 | 结论 |
+|---|---:|---:|---|
+| TypeScript 编译 (`tsc --noEmit`) | 0 报错 | **0 报错**（74 modules，2.58s） | ✅ PASS |
+| `dist-minigame/` 主包体积 | 2,367.29 KB (57.80%) | **2,367.78 KB（2.31 MB / 占 4 MB 上限 57.81%）** | ✅ 主包零膨胀 |
+| `subpackages/vfx_pbr/` 分包体积 | 1,314.11 KB | **1,390.85 KB（1.36 MB，含全新 4 张专属剑贴图）** | ✅ 远低于 2 MB 舒适线 |
+| 横竖屏报错 / 404 / 破图 / 溢出 / 英文 | 0 / 0 / 0 / false / [] | **横竖屏全程 0 / 0 / 0 / `overflowX: false` / `engLeaks: []`** | ✅ 100% PASS |
+| 竖屏高画质实机指标 (`390×844`) | 108 DC · 3.2 ms | **108 DC · 2.9 ms · 14.05k 三角面** | ✅ 零性能回退 |
+
+---
+
+## 十四、Round 19–21 里程碑封板台账（路线 A 站桩转型 + 9:16 零 DOM 原生 + Wave 1 全量视觉 + 七柱清朗氛围 + 苍龙/神剑/贴图 v2，2026-12-15）
+
+### 1. 四大核心里程碑交付清单
+1. **Wave-0「路线 A 站桩镇山」核心交互转型 + 9:16 原生零 DOM 落地**：
+   - `src/xianxia/engine.ts` + `src/xianxia/scene.ts`：仙尊镇守山门八卦高台（`routeAHeroX = -15.0`）、镜头锁定防晕屏、单血条「⛩️ 护山气血」、经验晶核 `0.35s` 全局磁吸、单手射线点选奇遇/3D 金色集火准星/长按 3D 灵塔虚影拖拽落子、定点「⚡ 剑意破招」书法剑波与 6s 金色法相虚影；
+   - `src/main-minigame.ts` + `src/xianxia/uiCanvas/*` + `minigame-preview.html`：完成 9:16 原生零 DOM 全 Canvas UI（严格避让胶囊与安全区），与 Web 端保持 100% 交互与美术对齐。
+2. **Wave 1 全量 AI 视觉资产与国潮 UI 图集（14 张 AI 母版 + Python 楷体金箔 Logo + 9-Slice 图集）**：
+   - `scripts/bake-wave1-part2.py` + `scripts/pack-ui-atlas.py`：完成 4 颗 256² MatCap 球（`18.2 KB` 注入 `liteMaterialMode`）、3 张 2D 战斗水墨笔触/受击粒子图集、v2 剑仙立绘、补绘 `crimson_brute` 小怪、`hero_dharma_avatar.png`、`boss_warning_banner.webp`、`title_logo_wanfa.webp`（`simkai.ttf` 零错笔）、9:16 阅后即焚闪屏 `splash_keyart_9x16.webp` 及 `ui_core_atlas.webp`（`66.8 KB` 9-Slice + 8 无框图标），16/16 项通过 `#0f172a` 暗底目视 QA。
+3. **7 柱 GPU 氛围导演引擎 + 全链路去黑化明朗光照校准**：
+   - 新增 `src/xianxia/render/atmosphere.ts`：六界清朗仙山金晖色盘、1-DC 体积仙光、1-DC 桥栏山崖云岚、2-DC 6 盏宫灯动态火舌与 54 颗螺旋火星、六边形道纹护山结界、185 颗境界灵尘 + 42 片飘零落叶、Boss/大招/低血实时氛围导演及 Web `GuochaoFilmicGradeShader`；
+   - 针对初版暗调偏黑反馈，完成地面青石板 `mat_floor_albedo.jpg`（均亮 `0.20 → 0.43`）与水墨天际线 `env_horizon_ink_vista.jpg`（`toneMapped: false`）曲线提亮，天光/日光/曝光全面抬升（Web `1.26` / Native `1.34` + 无 IBL 自动补亮），移除压暗 S 曲线并大幅减薄地板/后处理/HUD/大厅三重暗角。
+4. **苍龙重构（彻底告别胖头鱼）+ 剑系全线升维 + 技能贴图 v2 与残余裸几何清零**：
+   - `scripts/bake-vfx-v2.py` + 5 张新 AI 底图（暗底 QA 8/8 PASS）：重绘细密冰玉尖鳞 PBR（彻底去鱼鳞/白鱼肚）、真实折叠大马士革玄铁剑钢 PBR、黑白高对比狂草水墨飞白气浪、崩石熔隙裂地、以及全新无缝高压锯齿天雷电弧 `vfx_lightning_arc.webp`；
+   - `vfxSculptedModels.ts` + `vfxRedesigned.ts`：重构瘦削方吻鳄首（半宽 `0.92 → 0.16–0.44`，30° 咆哮含旋转龙珠）、分离独立霜玉/鎏金 4 叉鹿角与 8 枚獠牙、龙躯拉长至 `16.8m`（20:1 蛇龙）、4 只 3D 实心立体龙爪 + 1-DC 绕身寒流气带；
+   - `scene.ts` + `vfx.ts` + `shaders.ts`：英雄 12 把绕身剑升级单网格八面汉剑 PBR（绕身剑 DC 降 75%）、拉长普攻剑与巨剑并清除球体/糖葫芦环、剑气尾迹与 `DynamicBeamPool` 全面接入狂草飞白与手绘电弧、剑域/冰潮/玄冰爆清零全部裸 `CylinderGeometry` 与 `ConeGeometry`。
+
+### 2. 最新构建、仿真与三包包体合规门禁（v0.19.0 · 100% PASS）
+| 核验项 | Round 18 基线 | v0.19.0 实测 | 结论 |
+|---|---:|---:|---|
+| TypeScript 编译 (`npx tsc --noEmit`) | 0 报错 | **0 报错** | ✅ PASS |
+| 数值闭环仿真 (`sim:balance:v1`) | — | **6/6 模块全部通过（0 异常）** | ✅ PASS |
+| Web 生产构建 (`npm run build`) | 2.58s | **3.32s（83 modules，0 warnings）** | ✅ PASS |
+| 9:16 零 DOM 小程序构建 (`build:minigame`) | 2.31 MB（旧 Web 壳） | **2.63s，Pure-IAA 12 规则扫描 PASS（0 违规）** | ✅ PASS |
+| `dist-minigame/` 主包体积（快开目标 `<= 2.00 MB`） | 2,367.78 KB (57.81%) | **1,990.94 KB（1.94 MB / 占 4 MB 上限 48.61%）** | ✅ 达成快开目标 |
+| `subpackages/vfx_pbr/` 分包体积（`< 2.00 MB`） | 1,390.85 KB | **1,720.72 KB（1.68 MB，含全部 AI PBR + MatCap + 电弧）** | ✅ 安全达标 |
+| `subpackages/meta_art/` 分包体积（`< 2.00 MB`） | — | **402.92 KB（0.39 MB，含高阶大妖/灵兽/法相/预警条）** | ✅ 安全达标 |

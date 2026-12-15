@@ -3,8 +3,11 @@ id: kb-08-meta-commercial-ui-platform
 title: 08 · 局外养成、商业化配置、UI、音效与小游戏平台模块
 module: meta-commercial-platform
 sources:
+  - src/main-minigame.ts
   - src/xianxia/meta/runes.ts
   - src/xianxia/meta/artifacts.ts
+  - src/xianxia/meta/beasts.ts
+  - src/xianxia/meta/cultivationRealm.ts
   - src/xianxia/meta/dungeons.ts
   - src/xianxia/meta/retentionHooks.ts
   - src/xianxia/meta/staminaPatrol.ts
@@ -15,12 +18,21 @@ sources:
   - src/platform/monetizationConfig.ts
   - src/platform/analytics.ts
   - src/platform/minigame.ts
+  - src/platform/wxAdapter.ts
   - src/xianxia/ui.ts
   - src/xianxia/uiCommercial.ts
+  - src/xianxia/ui/uiAtlasManifest.ts
+  - src/xianxia/ui/uiAtlasLoader.ts
+  - src/xianxia/uiCanvas/CanvasUiManager.ts
+  - src/xianxia/uiCanvas/modals.ts
+  - src/xianxia/uiCanvas/primitives.ts
+  - src/xianxia/uiCanvas/layout.ts
   - src/xianxia/audio.ts
   - scripts/build-minigame.mjs
-version: 0.12.5
-tags: [meta, runes, artifacts, dungeons, retention-hooks, feel-telemetry, patrol, monetization, iaa, bi-analytics, minigame, ui, audio]
+  - scripts/pack-ui-atlas.py
+version: 0.19.0
+updated: 2026-12-15
+tags: [meta, runes, artifacts, beasts, dungeons, retention-hooks, feel-telemetry, patrol, monetization, iaa, bi-analytics, minigame, native-zero-dom, ui-atlas, audio]
 ---
 
 # 08 · 局外养成、商业化配置、UI、音效与小游戏平台模块
@@ -67,13 +79,22 @@ tags: [meta, runes, artifacts, dungeons, retention-hooks, feel-telemetry, patrol
 | `monetizationConfig.ts` (310 L) | 编译期锁定 `MONETIZATION_MODE = 'iaa_only'`（0 内购）；10 大激励点位日上限（Round 13 调优：`fast_patrol 2→3`、`free_rune_chest 4→5`）；默认 `assumedEcpmCny = 42` |
 | `analytics.ts` (328 L) | **32 条标准漏斗 BI 事件**（`__XIANXIA_BI__`）；Round 13 为 `meta_upgrade.system` 补齐 `'artifact' | 'dungeon'` 精准归因 |
 | `feelTelemetry.ts` (847 L) | **18 项爽点心流诊断 SDK**（`__XIANXIA_FEEL__`，4 组指标 + 综合评分 `甲上/甲等/乙等/待调`）+ 全项目唯一 `stage_end` 汇总发射器 |
-| `minigame.ts` (611 L) | 自动识别 `tt > wx > web`；激励视频/震动/分享/低内存降 `eco` 封装；*注：`AD_UNIT_IDS` 仍待替换真实线上下发 ID* |
-| `scripts/build-minigame.mjs` (117 L) | 输出 `dist-minigame/` 并校验 2.80 MB 软红线 / 4.00 MB 硬上限；**Round 12 实测首包 `1,831.92 KB (1.79 MB / 44.72%)`，余量 `2.21 MB`** |
+| `minigame.ts` + `wxAdapter.ts` | 自动识别 `tt > wx > web`；支持 `loadSubpackage('vfx_pbr' | 'meta_art')`、`resolveVfxAssetUrl`、`resolveMetaArtAssetUrl`、`createOffscreenCanvas`、激励视频/震动/分享/低内存自动切 `eco`；*上线前仅需替换真实 `AD_UNIT_IDS`* |
+| `scripts/build-minigame.mjs` | 输出零 DOM 原生 `dist-minigame/` 并执行 **12 规则 Pure-IAA 合规扫描** + 3 包自动拆分；**v0.19.0 实测主包 `1,990.94 KB (1.94 MB <= 2.00 MB 快开目标，占 4 MB 上限 48.61%)`**、`subpackages/vfx_pbr` **`1.68 MB`**、`subpackages/meta_art` **`0.39 MB`** |
 
 ---
 
-## 三、 UI 控制器与程序化音效（`ui.ts`, 3,899 L · `uiCommercial.ts`, 1,829 L · `audio.ts`, 516 L）
+## 三、 双端 UI 架构（Web DOM + 9:16 原生零 DOM Canvas UI）与品牌视觉资产
 
-- 完整 DOM/CSS 驱动（`style.css` + `commercial.css` 1,441 L），含 6 重秘境实景选关、6 标签迷雾图鉴、AI 悟道台（30 条隐世真言通告 + 三向炼化）、本命法宝/矿洞/剑塔商业仙阁、18 项爽点诊断面板与 9:16 竖屏单手零溢出适配（`scrollWidth === 390px`）。
-- **真机去 DOM 路线（对齐 `docs/00–03` M1 门禁）**：上线微信/抖音原生 `wx.createCanvas()` 仍需将 UI 迁出 DOM（推荐方案 A：复用 Three.js + Canvas/Pixi UI 壳），纯 TS `core/content/meta/ai/platform` 逻辑零重写复用。
-- **`audio.ts`**：0 音频包体占用的纯 Web Audio API 五声音阶程序化合成器，内置 5 轨节流。
+1. **9:16 原生零 DOM Canvas UI（已全量落地：`src/main-minigame.ts` + `src/xianxia/uiCanvas/`）**：
+   - `CanvasUiManager.ts` / `modals.ts` / `primitives.ts` / `layout.ts` 完整实现微信/抖音 9:16 竖屏单手 UI：0 DOM 依赖，在离屏 2D 画布按脏标记重绘后 1-DC 正交叠加到 WebGL，严格避让右上角小游戏胶囊（`menuButtonRight`）与底部安全区；
+   - **Wave 1 品牌与国潮 9-Slice UI 图集（`scripts/pack-ui-atlas.py`）**：
+     - `public/assets/ui/ui_core_atlas.webp`（`66.8 KB`，1024×512）：含 `frame_jade_modal` / `frame_gold_card` / `btn_cinnabar_pill` / `ring_lotus_btn` 9-Slice 宫格面板与 8 枚无框核心图标（`icon_ad_seal` 替代 `📺`、`icon_spirit_stone` 等），由自动生成的 `uiAtlasManifest.ts` + `uiAtlasLoader.ts` 零配置渲染；
+     - `public/assets/ui/title_logo_wanfa.webp`（`39.2 KB`）：Python + 系统楷体 `simkai.ttf` 精准合成金箔书法主标题 + 朱砂「仙」篆印（零 AI 错笔乱字）；
+     - `public/assets/ui/splash_keyart_9x16.webp`（`32.2 KB`）：9:16 竖屏闪屏主视觉，退场即调用 `disposeSplashKeyartImage()` 立刻释放显存；
+     - `public/assets/sprites/boss_warning_banner.webp`（`13.7 KB`）与 `hero_dharma_avatar.png`（`35.5 KB`）：自动拆入 `subpackages/meta_art/`；
+   - **路线 A 战斗 HUD 对齐**：统一「⛩️ 护山气血」单血条、支持长按拖拽 3D 灵塔虚影落子、3 枚金色圆环操作区（破招 / 灵塔 / 剑心大招），移除摇杆与托管键；战斗与大厅顶底遮罩减薄至 `0.36/0.32` 保持 3D 战场清朗通透。
+   - **本地竖屏调试入口**：`npm run dev` 访问 `http://localhost:5173/minigame-preview.html` 即可 1:1 实时联调零 DOM 小程序版。
+2. **Web 完整版 DOM UI（`ui.ts` + `uiCommercial.ts` + `uiDaoPavilion.ts` + `style.css` + `styles/`）**：
+   - 与原生版共享全部 Wave 1 书法 Logo、Boss 预警横幅、路线 A 单血条与拖拽放塔交互，同时提供 30 章秘境选关、万法参悟台（残卷寻道 BD）、6 标签迷雾图鉴与 18 项爽点遥测面板。
+3. **`audio.ts`**：0 音频包体占用的纯 Web Audio API 五声音阶程序化合成器，内置 5 轨节流。

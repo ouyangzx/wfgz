@@ -166,10 +166,10 @@ export function resolveDominantFieldElement(
 }
 
 /**
- * 3-Track reaction damage calculator (DOC-05 §6.3):
- * - `amplifying`: multiplies triggering hit's raw damage (rewards heavy finishers).
- * - `transformative`: realm-scaled fixed base damage × causal mastery (rewards high-freq multi-hit).
- * - `seed_bloom`:青木灵丹 hyperbloom / burgeon detonation formula.
+ * 3-Track reaction damage calculator (Level & Numerical Architecture §4.3):
+ * - `amplifying`: multiplies triggering hit's raw damage, converging meta reaction weight to 0.65 (prevents 112x quadratic explosion).
+ * - `transformative`: anchored to `metaAtkBase × sqrt(inRunGlobalMult)` × realm base × causal mastery (keeps Superconduct/Overload 1:1 competitive Ch.1 -> Ch.30!).
+ * - `seed_bloom`: 青木灵丹 hyperbloom / burgeon detonation anchored to `metaAtkBase × sqrt(inRunGlobalMult)`.
  */
 export function computeTrackReactionDamage(opts: {
   track: GaugeReactionTrack;
@@ -178,21 +178,29 @@ export function computeTrackReactionDamage(opts: {
   realmLevel: number;
   causalCombo: number;
   sectReactionMult: number;
+  /** Out-of-run player attack chassis multiplier (sect × artifact × beast/codex × cultivation realm). */
+  metaAtkBase?: number;
+  /** In-run global damage multiplier (roguelike buffs/oaths/ult), square-root coupled for transformative & bloom. */
+  inRunGlobalMult?: number;
 }): number {
   const lv = Math.max(1, opts.realmLevel);
   const sectMult = Math.max(1, opts.sectReactionMult);
+  const metaAtk = Math.max(1, opts.metaAtkBase ?? 1);
+  const inRunRoot = Math.sqrt(Math.max(1, opts.inRunGlobalMult ?? 1));
+
   if (opts.track === 'amplifying') {
-    return Math.round(Math.max(12, opts.rawHitDamage) * opts.reactionMult * sectMult);
+    const convergedReactMult = 1 + 0.65 * (sectMult - 1);
+    return Math.round(Math.max(12, opts.rawHitDamage) * opts.reactionMult * convergedReactMult);
   }
   if (opts.track === 'seed_bloom') {
-    const base = 64 + lv * 28;
+    const base = 48 + lv * 22;
     const mastery = 1 + Math.min(50, Math.max(0, opts.causalCombo)) * 0.02;
-    return Math.round(base * opts.reactionMult * mastery * sectMult);
+    return Math.round(base * metaAtk * inRunRoot * opts.reactionMult * mastery * sectMult);
   }
-  // transformative
-  const base = 48 + lv * 24;
+  // transformative (极寒超导 / 雷火天劫 / 业火毒爆)
+  const base = 38 + lv * 18;
   const mastery = 1 + Math.min(50, Math.max(0, opts.causalCombo)) * 0.025;
-  return Math.round(base * opts.reactionMult * mastery * sectMult);
+  return Math.round(base * metaAtk * inRunRoot * opts.reactionMult * mastery * sectMult);
 }
 
 /**

@@ -1,5 +1,7 @@
 import { analytics } from '../../platform/analytics';
 import { getLocalDateKey, platform } from '../../platform/minigame';
+import { BOSS_SEQUENCE } from '../content/enemies';
+import { computeTowerFloorHpMult } from '../core/balanceFormulas';
 import { sectMeta } from '../core/sectMeta';
 import { hashStringSeed } from '../core/seedCodec';
 import { artifactStore } from './artifacts';
@@ -12,7 +14,7 @@ export const MINE_DURATION_SEC = 90;
 export const MINE_FREE_DAILY_LIMIT = 2;
 export const MINE_AD_DAILY_LIMIT = 1;
 
-export const TOWER_MAX_FLOOR = 50;
+export const TOWER_MAX_FLOOR = 100;
 export const TOWER_FLOOR_DURATION_SEC = 60;
 export const TOWER_FREE_SWEEP_DAILY = 1;
 export const TOWER_AD_SWEEP_DAILY = 1;
@@ -24,7 +26,15 @@ export const BOSS_TRIAL_AD_DAILY_LIMIT = 1;
 export const WEEKLY_TRIAL_DURATION_SEC = 150;
 export const WEEKLY_REWARD_DAILY_CAP = 3;
 
-export type BossTrialRankTier = '凡阶' | '玄阶' | '地阶' | '天阶' | '天尊榜';
+export type BossTrialRankTier =
+  | '凡阶'
+  | '玄阶'
+  | '地阶'
+  | '天阶'
+  | '化神'
+  | '仙尊'
+  | '鸿蒙'
+  | '混沌榜';
 
 export interface BossTrialRankSpec {
   tier: BossTrialRankTier;
@@ -36,12 +46,16 @@ export interface BossTrialRankSpec {
   talismans: number;
 }
 
+/** 8-Tier Logarithmic Boss Trial Ladder covering D1 -> D30+ combat power (§3.2). */
 export const BOSS_TRIAL_RANKS: readonly BossTrialRankSpec[] = [
   { tier: '凡阶', minDamage: 0, color: '#94a3b8', stones: 65, blueprints: 2, reforgeDew: 1, talismans: 1 },
-  { tier: '玄阶', minDamage: 15000, color: '#38bdf8', stones: 115, blueprints: 4, reforgeDew: 1, talismans: 1 },
-  { tier: '地阶', minDamage: 45000, color: '#c084fc', stones: 185, blueprints: 6, reforgeDew: 2, talismans: 2 },
-  { tier: '天阶', minDamage: 120000, color: '#fb923c', stones: 280, blueprints: 9, reforgeDew: 3, talismans: 3 },
-  { tier: '天尊榜', minDamage: 260000, color: '#facc15', stones: 420, blueprints: 12, reforgeDew: 4, talismans: 4 },
+  { tier: '玄阶', minDamage: 20_000, color: '#38bdf8', stones: 120, blueprints: 4, reforgeDew: 1, talismans: 1 },
+  { tier: '地阶', minDamage: 80_000, color: '#c084fc', stones: 195, blueprints: 6, reforgeDew: 2, talismans: 2 },
+  { tier: '天阶', minDamage: 250_000, color: '#fb923c', stones: 300, blueprints: 9, reforgeDew: 3, talismans: 3 },
+  { tier: '化神', minDamage: 800_000, color: '#f472b6', stones: 440, blueprints: 13, reforgeDew: 4, talismans: 4 },
+  { tier: '仙尊', minDamage: 2_500_000, color: '#f87171', stones: 620, blueprints: 18, reforgeDew: 5, talismans: 5 },
+  { tier: '鸿蒙', minDamage: 8_000_000, color: '#fbbf24', stones: 860, blueprints: 24, reforgeDew: 7, talismans: 6 },
+  { tier: '混沌榜', minDamage: 25_000_000, color: '#fde047', stones: 1200, blueprints: 32, reforgeDew: 10, talismans: 8 },
 ];
 
 export interface WeeklyAffixSpec {
@@ -140,14 +154,6 @@ export interface WeeklyTrialSpec extends WeeklySeedInfo {
   combinedPlayerCooldownMult: number;
   combinedCausalBonusMult: number;
 }
-
-const TOWER_MILESTONE_BOSSES: readonly string[] = [
-  'flame_lord',
-  'ancient_treant',
-  'iron_golem',
-  'abyss_dragon',
-  'sword_fiend',
-];
 
 export interface TowerFloorSpec {
   floor: number;
@@ -358,21 +364,29 @@ export function getTowerFloorSpec(floor: number): TowerFloorSpec {
   const f = Math.max(1, Math.min(TOWER_MAX_FLOOR, Math.floor(floor)));
   const isMilestoneFloor = f % 5 === 0;
   const bossId = isMilestoneFloor
-    ? TOWER_MILESTONE_BOSSES[Math.floor((f / 5 - 1) % TOWER_MILESTONE_BOSSES.length)]
+    ? BOSS_SEQUENCE[Math.floor((f / 5 - 1) % BOSS_SEQUENCE.length)]
     : null;
-  const milestoneRuneTier: RuneTier | null = isMilestoneFloor ? (f >= 25 ? 'orange' : 'purple') : null;
+  const milestoneRuneTier: RuneTier | null = isMilestoneFloor
+    ? f >= 90
+      ? 'supreme'
+      : f >= 55
+        ? 'red'
+        : f >= 25
+          ? 'orange'
+          : 'purple'
+    : null;
 
   return {
     floor: f,
     title: isMilestoneFloor ? `通天剑塔 · 第 ${f} 层（镇塔大妖）` : `通天剑塔 · 第 ${f} 层`,
     durationSec: TOWER_FLOOR_DURATION_SEC,
-    enemyHpMult: Number((1 + (f - 1) * 0.16 + Math.pow(f - 1, 1.22) * 0.04).toFixed(2)),
-    enemySpeedMult: Number(Math.min(1.55, 1 + (f - 1) * 0.015).toFixed(2)),
-    eliteCount: Math.min(8, 2 + Math.floor(f / 3)),
+    enemyHpMult: computeTowerFloorHpMult(f),
+    enemySpeedMult: Number(Math.min(1.52, 1 + (f - 1) * 0.008).toFixed(2)),
+    eliteCount: Math.min(10, 2 + Math.floor(f / 5)),
     bossId,
     isMilestoneFloor,
-    clearStones: Math.round(55 + f * 18 + (isMilestoneFloor ? 80 : 0)),
-    clearBlueprints: Math.max(2, Math.floor(2 + f * 0.45 + (isMilestoneFloor ? 4 : 0))),
+    clearStones: Math.round(55 + f * 22 + (isMilestoneFloor ? 110 : 0)),
+    clearBlueprints: Math.max(2, Math.floor(2 + f * 0.42 + (isMilestoneFloor ? 4 : 0))),
     milestoneRuneTier,
   };
 }
@@ -558,7 +572,7 @@ class DailyDungeonStore {
 
   public recordMineCompletion(kills: number, highestClearedStage?: number): MineCompletionResult {
     const safeKills = Math.max(0, Math.floor(kills));
-    const stageC = Math.max(1, highestClearedStage ?? sectMeta.getProfile().clearedStageIds.length);
+    const stageC = Math.max(1, highestClearedStage ?? sectMeta.getHighestClearedChapter());
     const isNewBest = safeKills > this.state.mineBestKills;
     if (isNewBest) this.state.mineBestKills = safeKills;
     this.state.mineRunsTotal += 1;

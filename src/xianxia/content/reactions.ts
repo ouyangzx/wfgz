@@ -207,7 +207,7 @@ export const CAUSAL_SYNERGY_CODEX: CausalSynergyCodexEntry[] = [
     archetype: 'causal_chain',
     color: '#c084fc',
     effect: '拉出橙紫吞噬能量束吞并火龙卷，进化为巨大「星炎超新星」爆发巨额清屏伤害！',
-    tip: 'AI 悟道台锻造虚空黑洞后，搭配八卦火域同屏释放自动触发！',
+    tip: '万法参悟台锻造虚空黑洞后，搭配八卦火域同屏释放自动触发！',
   },
   {
     id: 'tower_assist',
@@ -217,7 +217,7 @@ export const CAUSAL_SYNERGY_CODEX: CausalSynergyCodexEntry[] = [
     archetype: 'tower_array',
     color: '#a855f7',
     effect: '多塔光栅切割为妖魔挂上导电引印，主角法术命中时最近灵塔立刻射出高能协击雷束补刀！',
-    tip: '按 E 连放 2 座灵塔拉出 3D 激光光栅，站阵前补刀即可触发高频协击！',
+    tip: '按 E 连放 2 座灵塔拉出立体激光光栅，站阵前补刀即可触发高频协击！',
   },
   {
     id: 'tri_tower_array',
@@ -237,7 +237,7 @@ export const CAUSAL_SYNERGY_CODEX: CausalSynergyCodexEntry[] = [
     archetype: 'causal_chain',
     color: '#fde047',
     effect: '阵眼拉出金芒共鸣，35% 基础概率（升级后必发）额外回响一轮副飞剑或副雷链！',
-    tip: 'AI 悟道首选「八卦剑域」，站定阵眼内配合 47% 攻速加成触发机关枪式回响！',
+    tip: '万法参悟首选「八卦剑域」，站定阵眼内配合 47% 攻速加成触发机关枪式回响！',
   },
   {
     id: 'domino_corpse',

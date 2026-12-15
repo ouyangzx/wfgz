@@ -7,11 +7,12 @@ import {
 } from '../content/swordArchetype';
 import { sfx } from '../audio';
 import {
+  AnySkillBranchId,
   CombatContext,
   ElementType,
   FusionRecipeId,
-  SkillBranchId,
   SpellCarrier,
+  SpellModifier,
   SpellSpec,
   SpellTrigger,
 } from './types';
@@ -59,6 +60,20 @@ function resolveTriggers(
 export function executeSpellSpec(spec: SpellSpec, level: number, ctx: CombatContext): void {
   const exec = CARRIER_REGISTRY.get(spec.carrier);
   if (!exec) return;
+
+  // L2/L4 视觉闭环签名：秘传神通起手在脚下投射副元素道家法阵 + 鸿蒙/创世双环光印（0 额外 DC！）
+  if (spec.isCustom && ctx.spawnDaoRankSignature) {
+    const secEl = resolveSecondaryElement(spec, ctx);
+    ctx.spawnDaoRankSignature(
+      ctx.heroX,
+      ctx.heroZ,
+      Math.max(3.6, Math.min(6.4, scaledRadius(spec, level, ctx) * 0.82)),
+      ELEMENT_META[spec.primary].colorHex,
+      ELEMENT_META[secEl].colorHex,
+      spec.rank
+    );
+  }
+
   exec(spec, level, ctx);
 
   // Lv.4 因果铸印 · 自创神通「双脉同涂」: secondary element paints 288-cell Spirit Field!
@@ -74,7 +89,7 @@ export function computeScaledCooldown(
   level: number,
   inDomainBuff = false,
   realmCdMult = 1.0,
-  branch?: SkillBranchId,
+  branch?: AnySkillBranchId,
   ascendStacks = 0
 ): number {
   const rapidFactor = spec.modifiers.includes('rapid') ? 0.82 : 1;
@@ -86,7 +101,13 @@ export function computeScaledCooldown(
         ? 1.15
         : branch === 'vortex_furnace'
           ? 1.22
-          : 1.0;
+          : branch === 'dao_sword_domain_b' || branch === 'dao_qinglian_rain_b'
+            ? 1.12
+            : branch === 'dao_pantian_seal_b'
+              ? 1.14
+              : branch === 'dao_armillary_void_b' || branch === 'dao_flame_dragon_a'
+                ? 1.1
+                : 1.0;
   const transcendCdMult = computeTranscensionStats(level, ascendStacks).cooldownMult;
   return Math.max(
     0.22,
@@ -331,6 +352,8 @@ registerSpellCarrier('sword_fan', (spec, level, ctx) => {
               ? pMeta.colorHex
               : sMeta.colorHex,
       trajectory: effTrajectory,
+      secondaryElement: secEl,
+      modifiers: spec.modifiers,
       triggers: effTriggers,
       icdGroup: spec.icdGroup ?? 'standard_3hit',
       gaugeUnits: spec.gaugeUnits ?? 0.35,
@@ -428,18 +451,29 @@ registerSpellCarrier('sword_fan', (spec, level, ctx) => {
 });
 
 registerSpellCarrier('sword_rain', (spec, level, ctx) => {
+  const branch = ctx.branch;
+  const isFireBoomerang = branch === 'dao_qinglian_rain_a';
+  const isGrandBlade = branch === 'dao_qinglian_rain_b';
   const transcend = computeTranscensionStats(level, ctx.ascendStacks ?? 0);
   const count = Math.min(
     20,
-    Math.max(12, spec.baseCount + (Math.min(5, level) - 1) * 2 + (level >= 5 ? 2 : 0) + transcend.extraCount)
+    Math.max(
+      10,
+      spec.baseCount +
+        (Math.min(5, level) - 1) * 2 +
+        (level >= 5 ? 2 : 0) +
+        (isFireBoomerang ? 4 : 0) +
+        transcend.extraCount
+    )
   );
-  const dmg = scaledDamage(spec, level, ctx);
-  const secEl = resolveSecondaryElement(spec, ctx);
+  const dmg = Math.round(scaledDamage(spec, level, ctx) * (isFireBoomerang ? 0.92 : 1.0));
+  const secEl = resolveSecondaryElement(spec, ctx, isFireBoomerang ? 'fire' : undefined);
   const effTriggers = resolveTriggers(spec, ctx);
   const pMeta = ELEMENT_META[spec.primary];
   const sMeta = ELEMENT_META[secEl];
   const target = ctx.getBossPosition() ?? ctx.findDensestCluster();
   const baseAngle = Math.atan2(target.z - ctx.heroZ, target.x - ctx.heroX);
+  const effTraj = isFireBoomerang ? 'boomerang' : spec.trajectory;
 
   ctx.spawnCastSlash?.(ctx.heroX + 0.6, ctx.heroZ, baseAngle, pMeta.colorHex, 3.9);
 
@@ -451,8 +485,11 @@ registerSpellCarrier('sword_rain', (spec, level, ctx) => {
       count,
       damage: Math.round(dmg * 1.65),
       element: spec.primary,
+      secondaryElement: secEl,
       primaryHex: pMeta.colorHex,
       secondaryHex: sMeta.colorHex,
+      trajectory: effTraj,
+      modifiers: spec.modifiers,
       triggers: effTriggers,
     });
   } else {
@@ -466,24 +503,28 @@ registerSpellCarrier('sword_rain', (spec, level, ctx) => {
         vz: Math.sin(ang) * 33,
         damage: dmg,
         element: i % 2 === 0 ? spec.primary : secEl,
+        secondaryElement: secEl,
         pierce: Math.max(3, spec.pierce + (level >= 2 ? 1 : 0) + (spec.modifiers.includes('pierce') ? 3 : 1)),
         scale: 1.2 + Math.min(0.3, (level - 1) * 0.08),
         colorHex: i % 2 === 0 ? pMeta.colorHex : sMeta.colorHex,
-        trajectory: spec.trajectory === 'straight' ? 'homing' : spec.trajectory,
+        trajectory: effTraj === 'straight' ? 'homing' : effTraj,
+        modifiers: spec.modifiers,
         triggers: effTriggers,
       });
     }
   }
 
-  if (level >= 3 && ctx.spawnGrandSword) {
+  if ((level >= 3 || isGrandBlade) && ctx.spawnGrandSword) {
     ctx.spawnGrandSword({
       x: ctx.heroX + Math.cos(baseAngle) * 1.2,
       z: ctx.heroZ + Math.sin(baseAngle) * 1.2,
       angle: baseAngle,
-      speed: 35,
-      damage: Math.round(dmg * 2.0),
+      speed: isGrandBlade ? 38 : 35,
+      damage: Math.round(dmg * (isGrandBlade ? 2.45 : 2.0)),
       element: spec.primary,
+      secondaryElement: secEl,
       primaryHex: pMeta.colorHex,
+      modifiers: isGrandBlade ? [...spec.modifiers, 'shatter'] : spec.modifiers,
       triggers: effTriggers,
     });
   }
@@ -492,32 +533,48 @@ registerSpellCarrier('sword_rain', (spec, level, ctx) => {
 
 registerSpellCarrier('ice_dragon', (spec, level, ctx) => {
   const branch = ctx.branch;
-  const isTwin = branch === 'ice_twin';
-  const isMeteor = branch === 'ice_meteor';
+  const isTwin = branch === 'ice_twin' || branch === 'dao_double_ice_dragon_a';
+  const isWideTrail = isTwin || branch === 'dao_flame_dragon_a';
+  const isMeteor = branch === 'ice_meteor' || branch === 'dao_double_ice_dragon_b';
+  const isFlameSplit = branch === 'dao_flame_dragon_b';
   const fusionIceThunder = hasFusion(ctx, 'fusion_ice_thunder');
 
   const baseDmg = scaledDamage(spec, level, ctx);
   const dmg = isTwin
-    ? Math.round(baseDmg * (level >= 5 ? 0.88 : 0.78))
+    ? Math.round(baseDmg * (level >= 5 ? 0.92 : 0.84))
     : isMeteor
-      ? Math.round(baseDmg * (level >= 5 ? 1.58 : 1.35))
-      : baseDmg;
+      ? Math.round(baseDmg * (level >= 5 ? 1.55 : 1.35))
+      : branch === 'dao_flame_dragon_a'
+        ? Math.round(baseDmg * 1.38)
+        : baseDmg;
   const radius = Math.max(
     3.4,
     (scaledRadius(spec, level, ctx) + (level >= 2 ? 0.55 : 0)) *
-      (isTwin ? (level >= 5 ? 1.28 : 1.18) : isMeteor ? 0.88 : 1.0) *
+      (isWideTrail ? (level >= 5 ? 1.28 : 1.18) : isMeteor ? 0.92 : 1.0) *
       (fusionIceThunder ? 1.12 : 1.0)
   );
   const secEl = resolveSecondaryElement(spec, ctx, fusionIceThunder ? 'thunder' : undefined);
   const pMeta = ELEMENT_META[spec.primary];
   const sMeta = ELEMENT_META[secEl];
 
-  // Branch A 「双龙冰原」-> Lv5 「沧溟冰海」; Branch B 「玄冰陨笋」-> Lv5 「绝对零度」
-  const count = isMeteor ? 1 : isTwin || level >= 3 || spec.modifiers.includes('split') ? 2 : 1;
+  const count =
+    branch === 'ice_meteor' || branch === 'dao_flame_dragon_a'
+      ? 1
+      : isTwin || isFlameSplit || branch === 'dao_double_ice_dragon_b' || level >= 3 || spec.modifiers.includes('split')
+        ? 2
+        : 1;
   const frostDuration =
-    (isTwin ? (level >= 5 ? 7.5 : 6.5) : isMeteor ? 2.5 : level >= 2 ? 5.5 : 4.5) +
+    (isTwin ? (level >= 5 ? 7.5 : 6.5) : isMeteor ? 3.0 : level >= 2 ? 5.5 : 4.5) +
     (fusionIceThunder ? 1.2 : 0);
-  const triggers = resolveTriggers(spec, ctx, level >= 5 ? ['on_expire_nova'] : undefined);
+  const triggers = resolveTriggers(
+    spec,
+    ctx,
+    level >= 5 || branch === 'dao_double_ice_dragon_a'
+      ? ['on_expire_nova']
+      : isFlameSplit
+        ? ['on_hit_split']
+        : undefined
+  );
 
   ctx.spawnShockwave(
     ctx.heroX + 0.9,
@@ -526,7 +583,6 @@ registerSpellCarrier('ice_dragon', (spec, level, ctx) => {
     fusionIceThunder ? 0x67e8f9 : pMeta.colorHex
   );
 
-  // Fusion 「九霄极导天狱」: imbue launch ice river with superconductive thunder charge!
   if (fusionIceThunder && ctx.paintField) {
     ctx.paintField('thunder', ctx.heroX + 2.8, ctx.heroZ, 3.6, 0.8);
   }
@@ -539,8 +595,10 @@ registerSpellCarrier('ice_dragon', (spec, level, ctx) => {
       radius,
       damage: dmg,
       element: spec.primary,
+      secondaryElement: secEl,
       primaryHex: pMeta.colorHex,
       secondaryHex: sMeta.colorHex,
+      modifiers: spec.modifiers,
       triggers,
       level,
       phaseOffset: count === 2 ? i * Math.PI : 0,
@@ -548,45 +606,72 @@ registerSpellCarrier('ice_dragon', (spec, level, ctx) => {
       branch,
     });
   }
-  sfx.playIceShatter(true);
+  if (spec.primary === 'fire') sfx.playFireIgnite();
+  else sfx.playIceShatter(true);
 });
 
 registerSpellCarrier('sword_domain', (spec, level, ctx) => {
-  const dmg = Math.round(scaledDamage(spec, level, ctx) * 0.75);
-  const radius = Math.max(5.8, scaledRadius(spec, level, ctx) + 1.2 + (level >= 2 ? 0.8 : 0));
+  const branch = ctx.branch;
+  const isEchoA = branch === 'dao_sword_domain_a';
+  const isThunderB = branch === 'dao_sword_domain_b';
+  const dmg = Math.round(scaledDamage(spec, level, ctx) * (isEchoA ? 0.82 : 0.78));
+  const radius = Math.max(
+    5.4,
+    (scaledRadius(spec, level, ctx) + 1.1 + (level >= 2 ? 0.7 : 0)) * (isEchoA ? 0.9 : 1.0)
+  );
+  const secEl = resolveSecondaryElement(spec, ctx, isThunderB ? 'thunder' : undefined);
   const pMeta = ELEMENT_META[spec.primary];
-  const effTriggers = resolveTriggers(spec, ctx);
+  const sMeta = ELEMENT_META[secEl];
+  const effTriggers = resolveTriggers(
+    spec,
+    ctx,
+    isEchoA ? ['on_hit_split', 'on_expire_nova'] : isThunderB ? ['on_crit_lightning'] : undefined
+  );
 
   ctx.spawnSwordDomain({
     x: ctx.heroX + 2.5,
     z: ctx.heroZ,
     radius,
     damage: dmg,
-    duration: 5.5 + level * 0.55,
+    duration: 5.5 + level * 0.55 + (isThunderB ? 1.8 : 0),
     element: spec.primary,
+    secondaryElement: secEl,
     primaryHex: pMeta.colorHex,
+    secondaryHex: sMeta.colorHex,
+    modifiers: spec.modifiers,
     triggers: effTriggers,
     level,
+    branch,
   });
   sfx.playBreakthrough();
 });
 
 registerSpellCarrier('frost_wave', (spec, level, ctx) => {
-  const dmg = scaledDamage(spec, level, ctx);
-  const radius = scaledRadius(spec, level, ctx);
+  const branch = ctx.branch;
+  const isReturnA = branch === 'dao_frost_tsunami_a';
+  const isShatterB = branch === 'dao_frost_tsunami_b';
+  const dmg = Math.round(scaledDamage(spec, level, ctx) * (isShatterB ? 1.18 : 1.0));
+  const radius = scaledRadius(spec, level, ctx) * (isShatterB ? 0.88 : 1.0);
+  const secEl = resolveSecondaryElement(spec, ctx);
   const pMeta = ELEMENT_META[spec.primary];
-  const effTriggers = resolveTriggers(spec, ctx);
+  const sMeta = ELEMENT_META[secEl];
+  const effTriggers = resolveTriggers(spec, ctx, isShatterB ? ['on_expire_nova'] : undefined);
   const waves = level >= 3 || spec.modifiers.includes('split') ? 2 : 1;
+  const effTraj = isReturnA ? 'boomerang' : spec.trajectory;
 
   for (let w = 0; w < waves; w++) {
     ctx.spawnFrostWave({
       x: ctx.heroX + 1.4 - w * 2.6,
       z: ctx.heroZ + (w === 1 ? (Math.random() - 0.5) * 4 : 0),
-      speed: 21,
+      speed: isReturnA ? 18 : 21,
       radius,
       damage: dmg,
       element: spec.primary,
+      secondaryElement: secEl,
       colorHex: pMeta.colorHex,
+      secondaryHex: sMeta.colorHex,
+      trajectory: effTraj,
+      modifiers: isShatterB ? [...spec.modifiers, 'shatter'] : spec.modifiers,
       triggers: effTriggers,
     });
   }
@@ -595,8 +680,8 @@ registerSpellCarrier('frost_wave', (spec, level, ctx) => {
 
 registerSpellCarrier('chain_nova', (spec, level, ctx) => {
   const branch = ctx.branch;
-  const isPillar = branch === 'thunder_pillar';
-  const isGrid = branch === 'thunder_grid';
+  const isPillar = branch === 'thunder_pillar' || branch === 'dao_zixiao_pillar_a';
+  const isGrid = branch === 'thunder_grid' || branch === 'dao_zixiao_pillar_b';
   const transcend = computeTranscensionStats(level, ctx.ascendStacks ?? 0);
   const fusionIceThunder = hasFusion(ctx, 'fusion_ice_thunder');
 
@@ -609,7 +694,7 @@ registerSpellCarrier('chain_nova', (spec, level, ctx) => {
     lv5Extra +
     transcend.extraCount * 2 +
     (spec.modifiers.includes('split') ? 6 : 0);
-  if (isPillar) maxTargets = Math.max(4, Math.round(maxTargets * 0.6));
+  if (isPillar) maxTargets = Math.max(4, Math.round(maxTargets * 0.65));
   else if (isGrid) maxTargets = Math.round(maxTargets * (level >= 5 ? 1.85 : 1.65));
 
   const branchCount =
@@ -629,12 +714,12 @@ registerSpellCarrier('chain_nova', (spec, level, ctx) => {
 
   const baseDmg = scaledDamage(spec, level, ctx);
   const dmg = isGrid
-    ? Math.round(baseDmg * (level >= 5 ? 0.9 : 0.8))
+    ? Math.round(baseDmg * (level >= 5 ? 0.9 : 0.85))
     : isPillar
-      ? Math.round(baseDmg * (level >= 5 ? 1.45 : 1.25))
+      ? Math.round(baseDmg * (level >= 5 ? 1.45 : 1.28))
       : baseDmg;
   const secEl = resolveSecondaryElement(spec, ctx);
-  const effTriggers = resolveTriggers(spec, ctx);
+  const effTriggers = resolveTriggers(spec, ctx, isGrid ? ['on_hit_split'] : undefined);
   const pMeta = ELEMENT_META[spec.primary];
   const sMeta = ELEMENT_META[secEl];
 
@@ -648,8 +733,10 @@ registerSpellCarrier('chain_nova', (spec, level, ctx) => {
     maxTargets,
     damage: dmg,
     element: spec.primary,
+    secondaryElement: secEl,
     colorHex: isGrid || fusionIceThunder ? 0x67e8f9 : pMeta.colorHex,
     range: baseRange + (fusionIceThunder ? 5 : 0),
+    modifiers: spec.modifiers,
     triggers: effTriggers,
     level,
     branchCount,
@@ -665,33 +752,36 @@ registerSpellCarrier('chain_nova', (spec, level, ctx) => {
 
 registerSpellCarrier('flame_vortex', (spec, level, ctx) => {
   const branch = ctx.branch;
-  const isFurnace = branch === 'vortex_furnace';
-  const isTwin = branch === 'vortex_twin';
+  const isFurnace =
+    branch === 'vortex_furnace' || branch === 'dao_lotus_furnace_a' || branch === 'dao_wood_venom_furnace_a';
+  const isTwin = branch === 'vortex_twin' || branch === 'dao_lotus_furnace_b';
+  const isVenomFire = branch === 'dao_wood_venom_furnace_b';
   const fusionFire = hasFusion(ctx, 'fusion_sword_fire');
 
-  // Lv5 Branch A 「红莲业火阵」 vs Lv5 Branch B 「焚天火海」
-  const dmgMult = isFurnace ? (level >= 5 ? 1.02 : 0.86) : isTwin && level >= 5 ? 0.86 : 0.74;
+  const dmgMult = isFurnace ? (level >= 5 ? 1.02 : 0.88) : isTwin && level >= 5 ? 0.86 : 0.78;
   const dmg = Math.round(scaledDamage(spec, level, ctx) * dmgMult);
-  const baseRadius = scaledRadius(spec, level, ctx) + (level >= 2 ? 1.15 : 0);
+  const baseRadius = scaledRadius(spec, level, ctx) + (level >= 2 ? 1.05 : 0);
   const radius = isFurnace
-    ? baseRadius * (level >= 5 ? 1.62 : 1.48)
+    ? baseRadius * (branch === 'dao_wood_venom_furnace_a' ? 1.3 : level >= 5 ? 1.56 : 1.42)
     : isTwin
-      ? baseRadius * 0.78
+      ? baseRadius * 0.8
       : baseRadius;
-  const secEl = resolveSecondaryElement(spec, ctx);
+  const secEl = resolveSecondaryElement(spec, ctx, isVenomFire ? 'fire' : undefined);
   const pMeta = ELEMENT_META[spec.primary];
   const sMeta = ELEMENT_META[secEl];
 
   const count = isFurnace ? 1 : isTwin || level >= 3 || spec.modifiers.includes('split') ? 2 : 1;
-  const duration = isFurnace
-    ? (level >= 5 ? 6.7 : 5.5) + level * 0.35
-    : isTwin
-      ? (level >= 5 ? 4.6 : 3.5) + level * 0.25
-      : 4.1 + level * 0.38;
+  const duration = isVenomFire
+    ? 3.6 + level * 0.3
+    : isFurnace
+      ? (level >= 5 ? 6.4 : 5.3) + level * 0.35
+      : isTwin
+        ? (level >= 5 ? 4.6 : 3.6) + level * 0.25
+        : 4.1 + level * 0.38;
   const triggers = resolveTriggers(
     spec,
     ctx,
-    isTwin ? (level >= 5 ? ['on_kill_explode', 'on_expire_nova'] : ['on_kill_explode']) : undefined
+    isTwin || isVenomFire ? ['on_kill_explode', 'on_expire_nova'] : undefined
   );
 
   for (let i = 0; i < count; i++) {
@@ -705,21 +795,22 @@ registerSpellCarrier('flame_vortex', (spec, level, ctx) => {
       kind: 'vortex',
       x: vxPos,
       z: vzPos,
-      vx: isFurnace ? 0 : isTwin ? 4.8 : 3.6,
+      vx: isFurnace ? 0 : isTwin ? 4.8 : 3.4,
       vz: isFurnace ? 0 : (Math.random() - 0.5) * 1.4,
       radius,
       damage: dmg,
       duration,
       element: spec.primary,
+      secondaryElement: secEl,
       primaryHex: pMeta.colorHex,
       secondaryHex: sMeta.colorHex,
+      modifiers: spec.modifiers,
       triggers,
       level,
       branch,
     });
 
-    // Fusion 「焚天诛仙剑阵」: erupt 6 fiery flying blades radially from the vortex eye on cast!
-    if (fusionFire) {
+    if (fusionFire || branch === 'dao_lotus_furnace_b') {
       for (let b = 0; b < 6; b++) {
         const ang = (b / 6) * Math.PI * 2;
         ctx.spawnProjectile({
@@ -727,12 +818,14 @@ registerSpellCarrier('flame_vortex', (spec, level, ctx) => {
           z: vzPos,
           vx: Math.cos(ang) * 28,
           vz: Math.sin(ang) * 28,
-          damage: Math.round(dmg * 1.15),
+          damage: Math.round(dmg * 1.1),
           element: 'fire',
+          secondaryElement: secEl,
           pierce: 4,
-          scale: 1.18,
+          scale: 1.12,
           colorHex: 0xfb923c,
           trajectory: 'homing',
+          modifiers: spec.modifiers,
           triggers,
           isChild: true,
         });
@@ -743,13 +836,20 @@ registerSpellCarrier('flame_vortex', (spec, level, ctx) => {
 });
 
 registerSpellCarrier('black_hole', (spec, level, ctx) => {
-  const dmg = scaledDamage(spec, level, ctx);
-  const radius = Math.max(5.8, scaledRadius(spec, level, ctx) + (level >= 2 ? 0.9 : 0));
-  const secEl = resolveSecondaryElement(spec, ctx);
-  const effTriggers = resolveTriggers(spec, ctx);
+  const branch = ctx.branch;
+  const isNovaA = branch === 'dao_armillary_void_a';
+  const isRingB = branch === 'dao_armillary_void_b';
+  const dmg = Math.round(scaledDamage(spec, level, ctx) * (isNovaA ? 1.32 : 1.0));
+  const radius = Math.max(5.8, (scaledRadius(spec, level, ctx) + (level >= 2 ? 0.9 : 0)) * (isNovaA ? 1.25 : 1.0));
+  const secEl = resolveSecondaryElement(spec, ctx, isNovaA ? 'fire' : undefined);
+  const effTriggers = resolveTriggers(spec, ctx, isRingB ? ['on_expire_nova', 'on_crit_lightning'] : undefined);
   const pMeta = ELEMENT_META[spec.primary];
   const sMeta = ELEMENT_META[secEl];
   const target = ctx.getBossPosition() ?? ctx.findDensestCluster();
+
+  if (isNovaA && ctx.paintField) {
+    ctx.paintField('fire', target.x, target.z, radius * 0.72, 0.9);
+  }
 
   ctx.spawnVortex({
     kind: 'black_hole',
@@ -759,27 +859,56 @@ registerSpellCarrier('black_hole', (spec, level, ctx) => {
     vz: 0,
     radius,
     damage: dmg,
-    duration: 2.95 + (level - 1) * 0.25,
+    duration: (isNovaA ? 2.45 : isRingB ? 4.1 : 2.95) + (level - 1) * 0.25,
     element: spec.primary,
+    secondaryElement: secEl,
     primaryHex: pMeta.colorHex,
     secondaryHex: sMeta.colorHex,
+    modifiers: spec.modifiers,
     triggers: effTriggers,
     level,
+    branch,
   });
   sfx.playThunder();
 });
 
 registerSpellCarrier('meteor_slam', (spec, level, ctx) => {
-  const dmg = Math.round(scaledDamage(spec, level, ctx) * 1.4);
-  const radius = Math.max(5.0, scaledRadius(spec, level, ctx));
+  const branch = ctx.branch;
+  const isExecA = branch === 'dao_pantian_seal_a';
+  const isFiveB = branch === 'dao_pantian_seal_b';
+  const isVoidPullA = branch === 'dao_void_sword_meteor_a';
+  const isVoidRainB = branch === 'dao_void_sword_meteor_b';
+  const dmg = Math.round(
+    scaledDamage(spec, level, ctx) * (isExecA ? 1.55 : isVoidRainB ? 1.25 : 1.4)
+  );
+  const radius = Math.max(5.0, scaledRadius(spec, level, ctx) * (isVoidPullA ? 1.28 : 1.0));
   const transcend = computeTranscensionStats(level, ctx.ascendStacks ?? 0);
   const lvDrops = (level >= 2 ? 1 : 0) + (level >= 3 ? 1 : 0) + (level >= 5 ? 2 : 0);
-  const drops = Math.max(
-    3,
-    spec.baseCount + lvDrops + transcend.extraCount + (spec.modifiers.includes('split') ? 2 : 0)
-  );
+  const drops = isExecA
+    ? 3
+    : Math.max(
+        3,
+        spec.baseCount +
+          lvDrops +
+          (isFiveB ? 2 : 0) +
+          transcend.extraCount +
+          (spec.modifiers.includes('split') ? 2 : 0)
+      );
   const secEl = resolveSecondaryElement(spec, ctx);
-  const effTriggers = resolveTriggers(spec, ctx);
+  const effTriggers = resolveTriggers(
+    spec,
+    ctx,
+    isExecA || isVoidRainB
+      ? ['on_expire_nova', 'on_hit_split']
+      : isFiveB
+        ? ['on_crit_lightning']
+        : undefined
+  );
+  const effMods: SpellModifier[] = isVoidPullA
+    ? [...spec.modifiers, 'vortex']
+    : isExecA
+      ? [...spec.modifiers, 'shatter']
+      : spec.modifiers;
   const pMeta = ELEMENT_META[spec.primary];
   const sMeta = ELEMENT_META[secEl];
   const target = ctx.getBossPosition() ?? ctx.findDensestCluster();
@@ -790,12 +919,14 @@ registerSpellCarrier('meteor_slam', (spec, level, ctx) => {
     ctx.spawnMeteorDrop({
       x: tx,
       z: tz,
-      delay: 0.38 + i * 0.14,
+      delay: (isVoidPullA ? 0.52 : 0.38) + i * 0.14,
       radius,
       damage: dmg,
       element: spec.primary,
+      secondaryElement: secEl,
       primaryHex: pMeta.colorHex,
       secondaryHex: sMeta.colorHex,
+      modifiers: effMods,
       triggers: effTriggers,
     });
   }
@@ -803,6 +934,9 @@ registerSpellCarrier('meteor_slam', (spec, level, ctx) => {
 });
 
 registerSpellCarrier('deploy_turret', (spec, level, ctx) => {
+  const branch = ctx.branch;
+  const isDualA = branch === 'dao_thunder_pagoda_a';
+  const isSniperB = branch === 'dao_thunder_pagoda_b';
   const kind =
     spec.towerKind ??
     (spec.primary === 'water'
@@ -810,8 +944,18 @@ registerSpellCarrier('deploy_turret', (spec, level, ctx) => {
       : spec.primary === 'metal'
         ? 'sword_monolith'
         : 'thunder_pagoda');
-  ctx.deployTower(kind, ctx.heroX + 2.4, ctx.heroZ);
-  if (level >= 3) {
-    ctx.deployTower(kind, ctx.heroX + 5.2, ctx.heroZ + (ctx.heroZ <= 0 ? 5.5 : -5.5));
+  const secEl = resolveSecondaryElement(spec, ctx);
+  const customMeta = {
+    damage: Math.round(scaledDamage(spec, level, ctx) * (isSniperB ? 1.42 : 1.05)),
+    element: spec.primary,
+    secondaryElement: secEl,
+    triggers: resolveTriggers(spec, ctx, isSniperB ? ['on_crit_lightning', 'on_hit_split'] : undefined),
+    modifiers: isSniperB ? ([...spec.modifiers, 'shatter'] as SpellModifier[]) : spec.modifiers,
+    rangeMult: isSniperB ? 1.45 : 1.0,
+    durationMult: isDualA ? 0.85 : 1.0,
+  };
+  ctx.deployTower(kind, ctx.heroX + 2.4, ctx.heroZ, customMeta);
+  if ((level >= 3 && !isSniperB) || isDualA) {
+    ctx.deployTower(kind, ctx.heroX + 5.2, ctx.heroZ + (ctx.heroZ <= 0 ? 5.5 : -5.5), customMeta);
   }
 });

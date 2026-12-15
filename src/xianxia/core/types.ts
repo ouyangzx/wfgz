@@ -60,7 +60,17 @@ export type StatusEffectType =
 
 export type TowerKind = 'thunder_pagoda' | 'frost_altar' | 'sword_monolith' | 'prism_mirror';
 
-export type BeastId = 'ice_tiger' | 'thunder_roc' | 'flame_phoenix' | 'wood_tortoise';
+export type BeastId =
+  | 'ice_tiger'
+  | 'thunder_roc'
+  | 'flame_phoenix'
+  | 'wood_tortoise'
+  | 'gold_qilin'
+  | 'void_kunpeng'
+  | 'earth_xuanwu'
+  | 'azure_dragon';
+
+export type RealmId = 'qingyun' | 'magma' | 'glacier' | 'venom' | 'swordtomb' | 'chaos';
 
 export interface ActiveBeastHud {
   id: BeastId;
@@ -74,6 +84,7 @@ export interface ActiveBeastHud {
 export type QualityPreset = 'high' | 'medium' | 'eco';
 
 export type CoreSlotKey = 'sword' | 'ice' | 'lightning' | 'vortex';
+export type BranchSlotKey = CoreSlotKey | 'custom';
 
 export type SkillBranchId =
   | 'sword_giant'
@@ -85,6 +96,9 @@ export type SkillBranchId =
   | 'thunder_grid'
   | 'vortex_furnace'
   | 'vortex_twin';
+
+export type DaoBranchId = `dao_${string}`;
+export type AnySkillBranchId = SkillBranchId | DaoBranchId;
 
 export type CursedOathId = 'blood_sword' | 'lone_blade' | 'heavy_cast' | 'last_stand';
 
@@ -173,8 +187,8 @@ export interface CausalTierSpec {
 }
 
 export interface SkillBranchSpec {
-  id: SkillBranchId;
-  slotKey: CoreSlotKey;
+  id: AnySkillBranchId;
+  slotKey: BranchSlotKey;
   side: 'A' | 'B' | 'C';
   name: string;
   subtitle: string;
@@ -329,12 +343,22 @@ export interface VictorySummaryInfo {
 export interface StageSpec {
   id: string;
   index: number;
+  /** 1-based Mainline Chapter number (1..30) */
+  chapter: number;
+  realmId: RealmId;
+  /** 0-based Realm region index (0..5) */
+  realmIndex: number;
+  realmName: string;
   name: string;
   subtitle: string;
   themeTag: string;
   totalWaves: number;
   enemyHpMult: number;
   enemySpeedMult: number;
+  /** Scales minion & Boss gate damage alongside player gateMaxHp (100 -> 2400) */
+  gateDamageMult: number;
+  /** Recommended combat power = round(100 * enemyHpMult^1.45) */
+  recCombatPower: number;
   rewardMult: number;
   firstClearStones: number;
   firstClearBlueprints?: number;
@@ -345,6 +369,16 @@ export interface StageSpec {
   terrainTitle: string;
   terrainDesc: string;
   teaserText?: string;
+  /** True for key checkpoint / milestone chapters (Ch.4/6/10/14/18/20/22/25/30) */
+  isMilestone?: boolean;
+  /** Dual-Boss pressure in Wave 5 (Ch.10 / Ch.30) */
+  dualBossWave5?: boolean;
+  /** Optional secondary Boss spawned in dual-Boss Wave 5 */
+  vanguardBossId?: string;
+  /** Biome ecosystem affix label */
+  biomeAffix?: string;
+  /** Per-archetype weight multipliers for 6-realm ecological identity */
+  archetypeWeightOverride?: Partial<Record<string, number>>;
 }
 
 export interface FieldEventHud {
@@ -469,6 +503,15 @@ export interface SpellSpec {
   isCustom?: boolean;
   mantra?: string;
   secretMantraId?: string;
+  /** Handcrafted Dao BD recipe ID (from src/xianxia/dao/daoRecipes.ts). */
+  recipeId?: string;
+  /** Optional Lv.3 evolution branches for custom/secret Dao spells. */
+  customBranches?: [SkillBranchSpec, SkillBranchSpec];
+  /** Tracks whether baseDamage is normalized to Lv.1 scale (prevents cross-run inflation). */
+  budgetVersion?: number;
+  /** Optional battle inscription recorded in Codex after high-performing runs. */
+  bestRunDamage?: number;
+  bestRunKills?: number;
   rank?: SpellRank;
   stars?: number;
   devourCount?: number;
@@ -499,7 +542,7 @@ export interface EquippedSpellSlot {
   cooldownLeft: number;
   maxCooldown: number;
   unlocked: boolean;
-  branch?: SkillBranchId;
+  branch?: AnySkillBranchId;
   infusedCore?: SoulCoreInfusion;
   ascendStacks?: number;
 }
@@ -517,7 +560,15 @@ export interface TowerSpec {
   description: string;
 }
 
-export type MinionBehaviorTag = 'ember_dive' | 'frost_mist' | 'thunder_blink' | 'rock_shell';
+export type MinionBehaviorTag =
+  | 'ember_dive'
+  | 'frost_mist'
+  | 'thunder_blink'
+  | 'rock_shell'
+  | 'heal_pulse'
+  | 'void_phase';
+
+export type MinionRole = 'fodder' | 'rusher' | 'heavy' | 'tactical';
 
 export interface EnemyArchetype {
   id: string;
@@ -531,6 +582,10 @@ export interface EnemyArchetype {
   gateDamage: number;
   element: ElementType;
   weight: number;
+  /** Tactical role used by Wave 1-5 composition curves */
+  role?: MinionRole;
+  /** Minimum 1-based chapter required before spawning */
+  minChapter?: number;
   /** 4x2 minions_atlas.png column (0..3) and row (0..1) */
   atlasCol?: number;
   atlasRow?: number;
@@ -594,7 +649,7 @@ export interface UpgradeBuildState {
   bossWeakness: ElementType | null;
   causalCount: number;
   unlockedSlots: string[];
-  branches: Record<string, SkillBranchId | undefined>;
+  branches: Record<string, AnySkillBranchId | undefined>;
   towerSealed: boolean;
   activeOaths: string[];
   /** Optional v1.0 progression state (backward compatible with pre-Wave-2 callers). */
@@ -694,6 +749,9 @@ export interface SpellSlotHud {
 export interface GameHudSnapshot {
   stageId: string;
   stageName: string;
+  chapter?: number;
+  recCombatPower?: number;
+  playerCombatPower?: number;
   totalWaves: number;
   endlessMode: boolean;
   realmName: string;
@@ -783,7 +841,7 @@ export interface CombatContext {
   level: number;
   globalDamageMult: number;
   inDomainBuff: boolean;
-  branch?: SkillBranchId;
+  branch?: AnySkillBranchId;
   radiusMult?: number;
   isUltimateActive?: boolean;
   infusedCore?: SoulCoreInfusion;
@@ -801,10 +859,12 @@ export interface CombatContext {
     vz: number;
     damage: number;
     element: ElementType;
+    secondaryElement?: ElementType;
     pierce: number;
     scale: number;
     colorHex: number;
     trajectory?: TrajectoryBehavior;
+    modifiers?: SpellModifier[];
     triggers?: SpellTrigger[];
     isChild?: boolean;
     isMega?: boolean;
@@ -846,7 +906,11 @@ export interface CombatContext {
     radius: number;
     damage: number;
     element: ElementType;
+    secondaryElement?: ElementType;
     colorHex: number;
+    secondaryHex?: number;
+    trajectory?: TrajectoryBehavior;
+    modifiers?: SpellModifier[];
     triggers?: SpellTrigger[];
   }) => void;
   spawnIceDragon: (opts: {
@@ -856,13 +920,15 @@ export interface CombatContext {
     radius: number;
     damage: number;
     element: ElementType;
+    secondaryElement?: ElementType;
     primaryHex: number;
     secondaryHex: number;
+    modifiers?: SpellModifier[];
     triggers?: SpellTrigger[];
     level?: number;
     phaseOffset?: number;
     frostDuration?: number;
-    branch?: SkillBranchId;
+    branch?: AnySkillBranchId;
   }) => void;
   spawnSwordDomain: (opts: {
     x: number;
@@ -871,9 +937,13 @@ export interface CombatContext {
     damage: number;
     duration: number;
     element: ElementType;
+    secondaryElement?: ElementType;
     primaryHex: number;
+    secondaryHex?: number;
+    modifiers?: SpellModifier[];
     triggers?: SpellTrigger[];
     level?: number;
+    branch?: AnySkillBranchId;
   }) => void;
   spawnVortex: (opts: {
     kind: 'vortex' | 'black_hole';
@@ -885,11 +955,13 @@ export interface CombatContext {
     damage: number;
     duration: number;
     element: ElementType;
+    secondaryElement?: ElementType;
     primaryHex: number;
     secondaryHex: number;
+    modifiers?: SpellModifier[];
     triggers?: SpellTrigger[];
     level?: number;
-    branch?: SkillBranchId;
+    branch?: AnySkillBranchId;
   }) => void;
   spawnMeteorDrop: (opts: {
     x: number;
@@ -898,8 +970,10 @@ export interface CombatContext {
     radius: number;
     damage: number;
     element: ElementType;
+    secondaryElement?: ElementType;
     primaryHex: number;
     secondaryHex: number;
+    modifiers?: SpellModifier[];
     triggers?: SpellTrigger[];
   }) => void;
   castLightningChain: (opts: {
@@ -908,16 +982,33 @@ export interface CombatContext {
     maxTargets: number;
     damage: number;
     element: ElementType;
+    secondaryElement?: ElementType;
     colorHex: number;
     range: number;
+    modifiers?: SpellModifier[];
     triggers?: SpellTrigger[];
     level?: number;
     branchCount?: number;
-    branch?: SkillBranchId;
+    branch?: AnySkillBranchId;
   }) => number;
-  deployTower: (kind: TowerKind, x: number, z: number) => boolean;
+  deployTower: (
+    kind: TowerKind,
+    x: number,
+    z: number,
+    customMeta?: {
+      damage: number;
+      element: ElementType;
+      secondaryElement: ElementType;
+      triggers: SpellTrigger[];
+      modifiers: SpellModifier[];
+      rangeMult?: number;
+      durationMult?: number;
+    }
+  ) => boolean;
   spawnShockwave: (x: number, z: number, radius: number, colorHex: number) => void;
   spawnCastSlash?: (x: number, z: number, angle: number, colorHex: number, scale?: number) => void;
+  /** L2/L4 zero-GC VFX signature: casts secondary-element Daoist seal + Hongmeng/Genesis twin aura rings. */
+  spawnDaoRankSignature?: (x: number, z: number, radius: number, primaryHex: number, secondaryHex: number, rank?: SpellRank) => void;
   spawnGrandSword?: (opts: {
     x: number;
     z: number;
@@ -925,7 +1016,9 @@ export interface CombatContext {
     speed: number;
     damage: number;
     element: ElementType;
+    secondaryElement?: ElementType;
     primaryHex: number;
+    modifiers?: SpellModifier[];
     triggers?: SpellTrigger[];
   }) => void;
   spawnSkySwordRain?: (opts: {
@@ -935,8 +1028,11 @@ export interface CombatContext {
     count: number;
     damage: number;
     element: ElementType;
+    secondaryElement?: ElementType;
     primaryHex: number;
     secondaryHex: number;
+    trajectory?: TrajectoryBehavior;
+    modifiers?: SpellModifier[];
     triggers?: SpellTrigger[];
   }) => void;
   addPop: (x: number, y: number, z: number, text: string, color: string, scale?: number) => void;
@@ -988,6 +1084,25 @@ export const ARCHETYPE_LABELS: Record<
   tower_array: { label: '灵塔奇门', icon: '⛩️', color: '#c084fc' },
   universal: { label: '大道升华', icon: '☯️', color: '#facc15' },
 };
+
+export type DamageSourceKey =
+  | 'sword'
+  | 'ice'
+  | 'lightning'
+  | 'vortex'
+  | 'custom'
+  | 'tower'
+  | 'reaction'
+  | 'beast';
+
+export interface DamageBreakdownEntry {
+  key: DamageSourceKey;
+  label: string;
+  icon: string;
+  color: string;
+  damage: number;
+  pct: number;
+}
 
 export const REALM_NAMES = [
   '炼气一层',

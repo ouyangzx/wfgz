@@ -1643,8 +1643,19 @@
   }
 
   .comm-header {
+    position: relative;
     gap: 6px;
+    padding-right: 46px;
     padding-bottom: 8px;
+  }
+
+  #comm-hub-close,
+  #comm-stamina-close {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 40px;
+    height: 40px;
   }
 
   .comm-title-block h2 {
@@ -1660,15 +1671,29 @@
     font-size: 11px;
   }
 
+  /* Single-row horizontal scrollable jade-scroll tab bar in portrait (+85px vertical viewport for content!) */
   .comm-tab-bar {
-    gap: 5px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 6px;
+    padding-bottom: 2px;
+  }
+
+  .comm-tab-bar::-webkit-scrollbar {
+    display: none;
   }
 
   .comm-tab-btn {
-    padding: 5px 7px;
-    font-size: 11px;
+    flex: 0 0 auto;
+    min-height: 38px;
+    padding: 6px 10px;
+    font-size: 11.5px;
     gap: 4px;
-    border-radius: 8px;
+    border-radius: 10px;
+    white-space: nowrap;
   }
 
   .comm-dot {

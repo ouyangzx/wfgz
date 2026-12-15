@@ -1,16 +1,16 @@
 ---
 id: kb-index
 title: 《万法归宗》本地分模块知识库总索引
-version: 0.12.5
-updated: 2026-12-14
+version: 0.19.0
+updated: 2026-12-15
 scope: whole-repository
-tags: [index, architecture, knowledge-base, wanfa-guizong, round12, round13]
+tags: [index, architecture, knowledge-base, wanfa-guizong, route-a, native-zero-dom, wave1-art, atmosphere, vfx-v2, stages30]
 ---
 
 # 《万法归宗》本地分模块知识库（Local Modular Knowledge Base）
 
-> **定位**：面向开发者与 AI 协作代理的 **代码事实单一真理源（Code-Verified Single Source of Truth，已同步至 Round 12 封板 + Round 13 加固）**。  
-> 与 [`docs/`](../docs/) 的区别：`docs/` 存放商业化战略、M0→M5 路线图与前瞻策划案；本 `knowledge/` 知识库严格以 **当前 `src/` 实机源码** 为基准，融合全部并行会话文档（`docs/00–06` 与概念画册），按业务与技术边界拆分为 **8 大实机模块 + 2 份技能特效与修仙文化设计圣经（`05` / `09`）**，并显式标注「已实装代码」与「未实装前瞻」的边界，杜绝改错文件或误用过期接口。
+> **定位**：面向开发者与 AI 协作代理的 **代码事实单一真理源（Code-Verified Single Source of Truth，已同步至 v0.19.0：路线 A 站桩镇山 + 9:16 原生零 DOM + Wave 1 全量 AI 视觉资产 + 7 柱清朗氛围 + 苍龙/神剑/电弧 v2 重构）**。  
+> 与 [`docs/`](../docs/) 的区别：`docs/` 存放商业化战略、M0→M5 路线图与前瞻策划案；本 `knowledge/` 知识库严格以 **当前 `src/` 实机源码** 为基准，按业务与技术边界拆分为 **8 大实机模块 + 2 份技能特效与修仙文化设计圣经（`05` / `09`）**，并显式标注「已实装代码」与「未实装前瞻」的边界，杜绝改错文件或误用过期接口。
 
 ---
 
@@ -18,15 +18,15 @@ tags: [index, architecture, knowledge-base, wanfa-guizong, round12, round13]
 
 | 模块文档 | 覆盖源码路径 | 核心职责与速查场景 | 状态 |
 | :--- | :--- | :--- | :---: |
-| [**01 · 核心架构与主循环**](./01_architecture_core.md) | `src/main.ts` · `engine.ts` · `core/{types,eventBus,spatialGrid,autoPilot,vfxBudgetDirector,feelTelemetry}.ts` | 60FPS 主循环、三运行模式、紧致零 GC 池、L0–L3 稳帧导演、AI 托管走位、18 项爽点 SDK | Round 13 同步 |
-| [**02 · 技能体系与四层晋升**](./02_skills_and_evolution.md) | `content/{spells,swordArchetype,fusions,upgrades}.ts` · `core/spellRegistry.ts` | 10 载体、4 定位标签、**9 大 Lv.3 分支（含万剑归宗）**、**5 大合道超武**、38 张升级卡、DOC-04 前瞻对齐 | Round 13 同步 |
-| [**03 · 五行灵脉与因果引擎**](./03_causality_and_elements.md) | `content/{elements,reactions}.ts` · `core/{elementalField,elementalGauge,causalScheduler}.ts` | 288 格灵脉场、**因果 2.0（两档 ICD / 三轨 7 反应青木灵丹 / 4 大元素共鸣 / 双权重破盾 / 64 槽多跳聚变调度器）** | Round 13 同步 |
-| [**04 · 3D 渲染管线、着色器与特效池**](./04_vfx_and_shaders.md) | `render/{shaders,textures,vfx,instancedPools,vfxRedesigned}.ts` · `scene.ts` | ACES + 半分辨 Bloom、15 着色器、**8 大单 DC 实例化特效池（`instancedPools.ts` 省 78 DC）**、116–123 DC 实测基准 | Round 13 同步 |
-| [**05 · 技能特效规划、组合特征与重设计**](./05_skill_vfx_and_combo_design.md) | `render/vfxRedesigned.ts` · `vfx-preview.html` · `.agents/skills/vfx-art-director/` | 视觉分级语法、7 元素基因、组合视觉特征矩阵、8 项重设计、3D 检阅台与 **特效美术总监评审体系 + 参考寻源库** | 持续演进 |
-| [**06 · AI 悟道创法与 UGC 风控**](./06_ai_forge_and_ugc.md) | `ai/{spellProvider,secretMantras,ugcGuard}.ts` · `core/codex.ts` | 双模创法、L2 防保底投毒缓存、10/50 保底、三向炼化、**30 条隐世真言彩蛋库**与藏经阁 | Round 13 同步 |
-| [**07 · 敌怪生态、灵塔阵法与秘境**](./07_enemies_towers_and_stages.md) | `content/{enemies,encounters,towers}.ts` | 4 小怪、5 大妖 + **5 条隐藏破局彩蛋**、**6 重秘境双刃地形机关**、**8 动态奇遇 + W2→3 分岔口**、3 类灵塔与三塔大阵 | Round 13 同步 |
-| [**08 · 局外养成、商业化、UI 与平台**](./08_meta_commercial_ui_platform.md) | `meta/{runes,artifacts,dungeons,retentionHooks,staminaPatrol,progression}.ts` · `core/{sectMeta,compendium,feelTelemetry}.ts` · `platform/*` · `ui*.ts` | **本命法宝 6 槽 30 重**、道纹 5 合 1、**矿洞+50 层剑塔**、蔡加尼克/天胡/复仇钩子、6 页迷雾图鉴、纯 IAA 锁与 1.79 MB 首包 | Round 13 同步 |
-| [**09 · 修仙文化技能体系与特效创意圣经**](./09_xianxia_culture_and_skill_vfx_codex.md) | `knowledge/05` · `docs/04–06` · `ai/secretMantras.ts` · `render/{textures,shaders,vfxGeometry}.ts` | 典籍/标杆采集地图、敦煌三段色板、**37 项全生态（Batch 1+2+Round11/12）总监评审蓝图**、DOC-04 去重合并、**30 真言→10 文化母题映射**、T0–T4 × L0–L3 混战法则、6+1 张 0 KB 纹理与 P0–P2 路线 | **总监审定 v2.0** |
+| [**01 · 核心架构与主循环**](./01_architecture_core.md) | `src/{main,main-minigame}.ts` · `engine.ts` · `core/{types,eventBus,spatialGrid,vfxBudgetDirector,feelTelemetry,balanceFormulas}.ts` | **双端入口（Web + 9:16 原生零 DOM）**、**Wave-0 路线 A 站桩镇山单手交互**、紧致零 GC 池、L0–L3 稳帧导演、18 项爽点 SDK | **v0.19.0 同步** |
+| [**02 · 技能体系与四层晋升**](./02_skills_and_evolution.md) | `content/{spells,swordArchetype,fusions,upgrades}.ts` · `core/spellRegistry.ts` | 10 载体、4 定位标签、**9 大 Lv.3 分支（含万剑归宗）**、**5 大合道超武**、38 张升级卡 | 已实装同步 |
+| [**03 · 五行灵脉与因果引擎**](./03_causality_and_elements.md) | `content/{elements,reactions}.ts` · `core/{elementalField,elementalGauge,causalScheduler,dantianCircuit}.ts` | **288 格七行双 `DataTexture` 灵脉场 2.0**、丹田周天回路、因果 2.0（两档 ICD / 三轨 7 反应 / 4 共鸣 / 64 槽多跳聚变） | 已实装同步 |
+| [**04 · 3D 渲染管线、氛围与 PBR 特效**](./04_vfx_and_shaders.md) | `render/{atmosphere,assets,shaders,textures,vfx,instancedPools,vfxGeometry,vfxSculptedModels,vfxRedesigned}.ts` · `scene.ts` | **7 柱 GPU 氛围与清朗光照**、19 套着色器、4 颗 MatCap、**AI 龙鳞/大马士革剑钢/狂草飞白/裂地/电弧 PBR 管线**、20:1 东方苍龙与全系汉剑雕塑 | **v0.19.0 同步** |
+| [**05 · 技能特效规划、组合特征与重设计**](./05_skill_vfx_and_combo_design.md) | `render/{vfxSculptedModels,vfxRedesigned}.ts` · `vfx-preview.html` · `.agents/skills/vfx-art-director/` | 视觉分级语法、7 元素基因、组合视觉特征矩阵、8 项重设计、3D 检阅台与 **Round 19–21 苍龙/神剑/电弧/去原语化定稿台账** | **v0.19.0 同步** |
+| [**06 · 万法参悟台 · 残卷寻道 BD**](./06_ai_forge_and_ugc.md) | `dao/{daoRecipes,daoBalance,daoEngine}.ts` · `uiDaoPavilion.ts` · `core/codex.ts` | 三槽印记参悟、冷热罗盘、12 秘传配方 × 24 Lv.3 分支、Lv.1 DPS 预算守恒与藏经阁玉简 | 已实装同步 |
+| [**07 · 敌怪生态、30 章数值与百层剑塔**](./07_enemies_towers_and_stages.md) | `core/balanceFormulas.ts` · `content/{stages30,enemies,elements}.ts` · `meta/{cultivationRealm,dungeons}.ts` · `scripts/sim-balance.ts` | **7×7 完整克制**、**三轨反应攻击底盘**、**6 大秘境×5 章=30 章（含 v1_lite 前 10 章校验）**、100 层剑塔、9 大山海经 Boss 与 `npm run sim:balance` | 已实装同步 |
+| [**08 · 局外养成、商业化、双端 UI 与平台**](./08_meta_commercial_ui_platform.md) | `meta/*` · `platform/*` · `ui*.ts` · `uiCanvas/*` · `ui/uiAtlas*.ts` · `scripts/build-minigame.mjs` | **9:16 原生零 DOM Canvas UI + 9-Slice 图集 + 楷体金箔 Logo**、纯 IAA 12 规则合规锁与 **1.94 MB 主包 + 2 分包实测** | **v0.19.0 同步** |
+| [**09 · 修仙文化技能体系与特效创意圣经**](./09_xianxia_culture_and_skill_vfx_codex.md) | `knowledge/05` · `docs/04–06` · `ai/secretMantras.ts` · `render/{textures,shaders,vfxGeometry}.ts` | 典籍/标杆采集地图、敦煌三段色板、37 项总监评审蓝图、30 真言→10 文化母题映射与 T0–T4 混战法则 | 总监审定 v2.0 |
 
 ---
 
@@ -70,23 +70,26 @@ flowchart TD
 
 ---
 
-## 四、 全项目不可突破的 5 条工程铁律（Invariants）
+## 四、 全项目不可突破的 6 条工程铁律（Invariants）
 
-1. **热路径零 GC（Zero-GC Scratch Objects）**：`elementalField.sampleAt()`、`elementalField.tryTriggerFieldReaction()`、`autoPilot.solve()`、`computeAllMetaBonuses()` 均返回**模块级复用对象**，调用方必须当帧读取/浅拷贝，严禁长期持有引用。
-2. **微信/抖音首包红线**：`dist-minigame/` 软红线 **2.80 MB**、平台硬上限 **4.00 MB**（`scripts/build-minigame.mjs` 自动检测）。预览页 `vfx-preview.html` 仅通过 Vite Dev 挂载，**零字节污染正式小游戏包**。
-3. **防白屏过曝（Bloom 阈值 0.85）**：地面大面积场域、冰浪与蒸汽云**严禁使用 `AdditiveBlending`**，必须走 `NormalBlending` 复合，仅让核心剑锋、雷芯、高光粒子触达 Bloom 阈值。
-4. **纯 TS 与 DOM 边界隔离**：`platform/*`、`core/*`、`content/*`、`ai/*`、`meta/*`（除 `elementalField.ts` 持有 `THREE.DataTexture` 外）均为零 DOM 纯 TS；DOM 仅存在于 `main.ts`、`ui.ts`、`uiCommercial.ts` 与 `render/textures.ts`（`document.createElement('canvas')`）。
-5. **合规与公平锁**：版号落地前 `MONETIZATION_MODE` 锁定 `'iaa_only'`（隐藏全部 IAP SKU）；`take_all_upgrades` 在 Lv.3 分道弹窗及含禁忌誓约的升级弹窗中强制禁用；第一章首局（`runsPlayed === 0`）无条件免体力。
+1. **热路径零 GC（Zero-GC Scratch Objects）**：`elementalField.sampleAt()`、`elementalField.tryTriggerFieldReaction()`、`screenToBattlefield()`、`computeAllMetaBonuses()` 均返回或复用**模块级对象**，严禁在 60FPS 热循环里产生堆分配。
+2. **微信/抖音三包包体红线**：`dist-minigame/` 主包严控 **`<= 2.00 MB` 快开目标**（平台硬上限 4.00 MB，当前实测 **`1.94 MB`**），`subpackages/vfx_pbr`（`1.68 MB`）与 `subpackages/meta_art`（`0.39 MB`）均 **`< 2.00 MB`**；所有新增重型贴图必须入分包，严禁塞入主包。
+3. **Three.js r187 WebGL2 铁律**：所有 `transparent + DoubleSide` 材质必须加 `forceSinglePass: true`；GLSL `pow()` 底数必须用 `max(0.0001, ...)` 防 NaN；异步贴图由 4×4 占位升级高分辨率前必须先 `tex.dispose()` 释放不可变 `texStorage2D`。
+4. **原生零 DOM 与纯中文边界**：`src/main-minigame.ts` 与 `src/xianxia/uiCanvas/*` 严禁任何 DOM 引用，且严禁对 `mainCanvas` 调用 `getContext('2d')`；全部用户可见文案保持 100% 纯中文国潮语境。
+5. **纯 IAA 合规与公平锁**：`__IAA_ONLY__ = true`，`build-minigame.mjs` 12 规则扫描确保主包 0 内购违禁词；`take_all_upgrades` 在 Lv.3 分道与禁忌誓约弹窗强制禁用；首章首局无条件免体力。
+6. **资产目视 QA 纪律**：任何 AI 生成或烘焙贴图在挂载前，必须输出 `#0f172a` 暗底联系表逐项验收；中文字体主标题/篆印严禁 AI 自由手绘，必须走 Python 系统楷体（`simkai.ttf`）精准渲染。
 
 ---
 
-## 五、 代码实装 vs 前瞻策划文档差异速查（Anti-Drift Table · Round 13 同步）
+## 五、 代码实装 vs 前瞻规划状态总表（Anti-Drift Table · v0.19.0）
 
-| 能力项 | 策划文档归属 | 当前源码（Round 12 封板 / Round 13 加固）真实状态 |
+| 能力项 | 策划/计划归属 | 当前源码（v0.19.0）真实状态 |
 | :--- | :--- | :--- |
-| Lv.3 分道 + Lv.4 因果铸印 + Lv.5 分支圆满 + Lv.6+ 化境 + 4 合道 + AI 三向炼化 + 4 档因果异象 | `docs/04` v1.0 | ✅ **Round 10 已实装** |
-| 纯 IAA/Hybrid 双轨、32 条 BI 埋点、UGC 风控与 10/50 保底、自动托管、道纹 5 合 1、闭关挂机、7 日签到 | `docs/02` / `03` | ✅ **Round 10 已实装，Round 13 防刷加固**（原生去 DOM 与云后端待 M1+） |
-| **4 大实例化特效池（省 78 DC）、`VfxBudgetDirector` L0–L3、因果 2.0（两档 ICD / 7 反应青木灵丹 / 4 共鸣 / 64 槽多跳聚变）、`sword_myriad` 万剑归宗三分支 & 第 5 合道** | `docs/05` Pack A/B/C | ✅ **Round 11 已全量实装**（横屏 116–123 DC / 竖屏 105–116 DC） |
-| **6 重秘境双刃地形机关、8 动态奇遇 + W2→3 分岔口、5 大妖隐藏破局、6 页迷雾图鉴、30 条隐世真言、本命法宝 6 槽 30 重、矿洞+50 层剑塔、蔡加尼克/天胡/复仇钩子、18 项爽点 SDK** | `docs/06` + `docs/02` | ✅ **Round 12 已实装，Round 13 修复剑塔软锁/缓存投毒/天胡扫牌联调**（首包 1.79 MB） |
-| **37 项修仙文化技能特效总监评审圣经（敦煌三段色板 + 6+1 张 0 KB 纹理 + `vfxGeometry.ts` + 30 真言→10 文化母题 + T0–T4 法则）& 首批 4 张参考板** | `knowledge/09` + `vfx-art-director` | 🎯 **立项评审已闭环，待启动 P0 实机底座与 Round-2 视觉换血**（`vfx-preview.html` 已就绪） |
-| 288 格七行双 `DataTexture` 场域（`FieldTexB`）、其余 4 条五行相生链 & 4 二阶反应、丹田周天 2 线回路、`DOC-04` 空间拓扑/时间逆转/活体器灵、原生微信去 DOM 与双人实时联机 | `docs/04` v1.1–v2.0 + `docs/01` M1–M4 | ⏳ **前瞻规划中**（创意视觉蓝图已在 `knowledge/09` 完成去重合并） |
+| 30 章 6 秘境数值、7×7 克制、9 大山海经 Boss、百层剑塔、8 灵兽、6 槽 60 重法宝、万法参悟台残卷 BD | `docs/02` / `06` / `knowledge/07` | ✅ **全量实装并通过 `sim:balance` & `sim:balance:v1` 6/6 校验** |
+| **9:16 原生零 DOM 微信/抖音小游戏引擎**（`main-minigame.ts` + `uiCanvas/*` + `wxAdapter.ts` + 双分包 + Pure-IAA 扫描） | `docs/03` M1 门禁 | ✅ **已全量落地（主包 1.94 MB <= 2.00 MB）** |
+| **Wave-0「路线 A 站桩镇山」核心交互**（单血条护山气血、全球经验磁吸、射线点奇遇/集火准星/3D 拖拽放塔、剑意破招） | `ai_visual_asset_upgrade_plan` Wave-0 | ✅ **Web + 9:16 原生双端已全量实装** |
+| **Wave 1 全量 AI 视觉资产与 UI 门面**（14 张 AI 母版 + `ui_core_atlas.webp` 9-Slice/图标 + 楷体金箔 Logo + 9:16 闪屏 + 4 颗 MatCap + 战斗水墨笔触 + 法相虚影 + Boss 预警条） | `ai_visual_asset_upgrade_plan` Wave 1 | ✅ **100% 烘焙验收并双端挂载** |
+| **7 柱 GPU 动态氛围引擎 + 明朗仙山光照提亮校准**（`atmosphere.ts`：体积天光/云岚/灯火/护山结界/灵尘/落叶/去黑化调色） | 视觉与氛围专项 | ✅ **Web + 9:16 原生双端已全量实装** |
+| **苍龙（告别胖头鱼）+ 剑系全线升维 + 技能贴图 v2（龙鳞/大马士革钢/狂草飞白/裂地/电弧）+ 残余裸几何清零** | `vfx-art-director` 专项 | ✅ **已全量落地并通过暗底 QA 与双端构建门禁** |
+| **Wave 2 商店宣发外置物料**（1024² App 图标、16:9/9:16 横幅、宣传截图、分享卡片 — 不入小游戏包）与 **Phase 3 `.glb` 外部高模替换** | `ai_visual_asset_upgrade_plan` Wave 2 / Phase 3 | ⏳ **可选待推进（6 处 `.glb` 槽位代码已就绪）** |
+| 真机云后端排行榜、真实广告位 `AD_UNIT_IDS` 替换与双人实时联机 | `docs/01` M2–M4 | ⏳ **待接入真机开发者工具与线上环境** |

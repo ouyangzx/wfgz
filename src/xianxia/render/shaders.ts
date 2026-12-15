@@ -1,11 +1,10 @@
 import * as THREE from 'three';
 import type { DunhuangTriad } from './palette';
+import { getVfxPbrTexturePack } from './assets';
 import {
   getBronzeOrnamentStripTexture,
   getDaoistGlyphAtlasTexture,
-  getInkScorchGroundTexture,
   getVfxNoiseFlowTexture,
-  getXianxiaBrushRibbonTexture,
 } from './textures';
 
 /**
@@ -171,8 +170,8 @@ export function createFresnelShieldShaderMaterial(colorHex: number): THREE.Shade
       void main() {
         vec3 N = normalize(vNormal);
         vec3 V = normalize(vViewDir);
-        float ndotv = abs(dot(N, V));
-        float fresnel = pow(1.0 - ndotv, 2.2);
+        float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
+        float fresnel = pow(max(0.0001, 1.0 - ndotv), 2.2);
 
         // Seamless spherical-like projection for crisp crystalline hex facets
         vec3 dir = normalize(vLocalPos + vec3(0.0001));
@@ -363,11 +362,15 @@ export function createFlipbookMaterial(flipbookTex: THREE.Texture): THREE.Shader
  * Cross-width incandescent white-hot core -> saturated elemental glow -> zero-edge feathering,
  * smooth along-tail dissolve + flowing qi shimmer ripples (eliminates hard-edged polygonal strips!).
  */
-export function createEnergyRibbonShaderMaterial(): THREE.ShaderMaterial {
+export function createEnergyRibbonShaderMaterial(mode: 'sword' | 'lightning' = 'sword'): THREE.ShaderMaterial {
+  const pack = getVfxPbrTexturePack();
+  const isLightning = mode === 'lightning';
   return new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
-      uOpacity: { value: 0.88 },
+      uOpacity: { value: isLightning ? 0.96 : 0.92 },
+      uMap: { value: isLightning ? pack.lightningArc : pack.ribbonPacked },
+      uIsLightning: { value: isLightning ? 1.0 : 0.0 },
     },
     vertexShader: `
       attribute vec3 aColor;
@@ -387,6 +390,8 @@ export function createEnergyRibbonShaderMaterial(): THREE.ShaderMaterial {
     fragmentShader: `
       uniform float uTime;
       uniform float uOpacity;
+      uniform sampler2D uMap;
+      uniform float uIsLightning;
 
       varying vec2 vUv;
       varying vec3 vColor;
@@ -397,22 +402,46 @@ export function createEnergyRibbonShaderMaterial(): THREE.ShaderMaterial {
 
         // Cross-width coordinate: 0 at ribbon spine -> 1 at outer feathered edges
         float dist = abs(vUv.y - 0.5) * 2.0;
-        float edgeFeather = pow(clamp(1.0 - dist, 0.0, 1.0), 1.85);
-        float fineCore = exp(-dist * dist * 16.0);
+        float fineCore = exp(-dist * dist * 18.0);
 
-        // Along-tail coordinate: u=0 at sword hilt -> u=1 at tail tip
-        float headJoin = smoothstep(0.0, 0.06, vUv.x);
-        float tailFade = pow(clamp(1.0 - vUv.x, 0.0, 1.0), 1.35);
+        if (uIsLightning > 0.5) {
+          // Hand-painted crackling fractal heavenly thunder bolt (dual scrolling jagged arc + crisp plasma spine!)
+          float flickerStep = floor(uTime * 18.0);
+          float uScrollA = fract(vUv.x * 2.4 - uTime * 3.4 + flickerStep * 0.37);
+          float uScrollB = fract(vUv.x * 3.1 + uTime * 2.6 + flickerStep * 0.61);
+          vec4 arcA = texture2D(uMap, vec2(uScrollA, vUv.y));
+          vec4 arcB = texture2D(uMap, vec2(uScrollB, 1.0 - vUv.y));
+          float bolt = max(arcA.r, arcB.r * 0.62);
+          float vFeather = smoothstep(0.0, 0.08, vUv.y) * smoothstep(1.0, 0.92, vUv.y);
+          float shape = clamp(bolt * 1.18 + fineCore * 0.32, 0.0, 1.0) * vFeather;
+          float alpha = shape * vAlpha * uOpacity;
+          if (alpha <= 0.015) discard;
 
-        // Flowing celestial qi wave shimmer gliding down the trail
-        float ripple = 0.84 + 0.16 * sin(vUv.x * 16.0 - uTime * 14.0 + dist * 2.6);
+          vec3 hotCore = vec3(1.25, 1.24, 1.32);
+          float hotMask = pow(max(0.0001, bolt), 1.65);
+          vec3 col = mix(vColor * 1.12, hotCore, clamp(hotMask * 0.82 + fineCore * 0.25, 0.0, 1.0));
+          gl_FragColor = vec4(col, alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+          return;
+        }
 
-        float alpha = edgeFeather * headJoin * tailFade * ripple * vAlpha * uOpacity;
-        if (alpha <= 0.01) discard;
+        // Sword-Qi / Spirit Trail: samples AI-painted calligraphy flying-white ribbon (u=1 at sword hilt -> u=0 frayed tail)
+        float uBrush = clamp(1.0 - vUv.x, 0.0, 1.0);
+        vec4 brush = texture2D(uMap, vec2(uBrush, vUv.y));
+        float edgeFeather = pow(max(0.0001, clamp(1.0 - dist, 0.0, 1.0)), 1.45);
+        float headJoin = smoothstep(0.0, 0.05, vUv.x);
+        float tailFade = pow(max(0.0001, clamp(1.0 - vUv.x, 0.0, 1.0)), 1.15);
+        float ripple = 0.86 + 0.14 * sin(vUv.x * 16.0 - uTime * 14.0 + dist * 2.4);
 
-        // White-hot fine spine core blending cleanly into saturated elemental outer aura
-        vec3 hotCore = vec3(1.16, 1.18, 1.22);
-        vec3 col = mix(vColor * 1.05, hotCore, fineCore * 0.68 * tailFade);
+        // Blend hand-painted dry-brush strands with guaranteed razor spine core so fast swords never blink out!
+        float paintedMask = clamp(brush.r * 0.88 + fineCore * 0.42 * tailFade + brush.b * 0.24, 0.0, 1.0);
+        float alpha = paintedMask * edgeFeather * headJoin * tailFade * ripple * vAlpha * uOpacity;
+        if (alpha <= 0.012) discard;
+
+        vec3 hotCore = vec3(1.2, 1.18, 1.1);
+        float coreWeight = clamp((brush.g * 0.72 + fineCore * 0.62) * tailFade, 0.0, 1.0);
+        vec3 col = mix(vColor * 1.08, hotCore, coreWeight);
 
         gl_FragColor = vec4(col, alpha);
         #include <tonemapping_fragment>
@@ -423,6 +452,7 @@ export function createEnergyRibbonShaderMaterial(): THREE.ShaderMaterial {
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
   });
 }
 
@@ -472,8 +502,8 @@ export function createWaterCrystalShaderMaterial(
       void main() {
         vec3 N = normalize(vNormal);
         vec3 V = normalize(vViewDir);
-        float ndotv = abs(dot(N, V));
-        float fresnel = pow(1.0 - ndotv, 2.0);
+        float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
+        float fresnel = pow(max(0.0001, 1.0 - ndotv), 2.0);
 
         // Directional top-left sunlit facet highlight
         vec3 lightDir = normalize(vec3(-0.45, 0.82, 0.36));
@@ -489,7 +519,7 @@ export function createWaterCrystalShaderMaterial(
         vec3 deepIce = mix(uSecondary * 0.22, vec3(0.02, 0.14, 0.34), 0.58);
         vec3 bodyCol = mix(deepIce, uPrimary * 0.92, 0.18 + pow(ndotl, 1.35) * 0.74);
         bodyCol += vec3(0.32, 0.78, 0.96) * caustic * 0.42;
-        float tightRim = pow(1.0 - ndotv, 2.35);
+        float tightRim = pow(max(0.0001, 1.0 - ndotv), 2.35);
         vec3 rimCol = vec3(0.95, 1.15, 1.26);
         vec3 col = mix(bodyCol, rimCol, clamp(tightRim * 0.84, 0.0, 0.86));
 
@@ -569,7 +599,7 @@ export function createTidalWaveShaderMaterial(colorHex: number): THREE.ShaderMat
 
         vec3 N = normalize(vNormal);
         vec3 V = normalize(vViewDir);
-        float fresnel = pow(1.0 - abs(dot(N, V)), 1.9);
+        float fresnel = pow(max(0.0001, 1.0 - clamp(abs(dot(N, V)), 0.0, 1.0)), 1.9);
 
         // Side & bottom feathering so the tidal wall blends cleanly with the stone bridge (NormalBlending, zero whiteout!)
         float sideFade = smoothstep(0.0, 0.14, vUv.x) * smoothstep(1.0, 0.86, vUv.x);
@@ -764,9 +794,9 @@ export function createElementalFieldGroundShaderMaterial(
           smoothstep(0.0, 0.055, fieldUv.y) *
           smoothstep(1.0, 0.945, fieldUv.y);
 
-        // Multi-scale tiled glacial crack sampling (zero circular stamp repeat!)
-        vec2 fUvA = fract(vWorldPos.xz * 0.145);
-        vec2 fUvB = fract(vec2(vWorldPos.x * 0.11 + vWorldPos.z * 0.09, vWorldPos.z * 0.12 - vWorldPos.x * 0.08));
+        // Multi-scale tiled glacial crack sampling via hardware RepeatWrapping (zero fract() mip-seam artifacts!)
+        vec2 fUvA = vWorldPos.xz * 0.145;
+        vec2 fUvB = vec2(vWorldPos.x * 0.11 + vWorldPos.z * 0.09, vWorldPos.z * 0.12 - vWorldPos.x * 0.08);
         vec4 frostA = texture2D(uFrostMap, fUvA);
         vec4 frostB = texture2D(uFrostMap, fUvB);
         float crackTex = clamp(max(frostA.a * 0.95, frostB.a * 0.65), 0.0, 1.0);
@@ -979,8 +1009,14 @@ export function createBlackHoleAccretionShaderMaterial(
         float spiralA = angle * 3.0 + log(r + 0.06) * 8.5 - spin;
         float spiralB = angle * 5.0 + log(r + 0.08) * 12.0 - spin * 1.35;
 
-        float armA = 0.5 + 0.5 * sin(spiralA + vnoise(vec2(angle * 2.0, r * 6.0 - uTime * 2.2)) * 2.4);
-        float armB = 0.5 + 0.5 * sin(spiralB - vnoise(vec2(angle * 3.0, r * 9.0 - uTime * 3.0)) * 2.0);
+        // Seamless 2D periodic trig swirl (eliminates atan branch cut seam along -X!)
+        vec2 pNorm = p / max(r, 0.001);
+        float c2 = pNorm.x * pNorm.x - pNorm.y * pNorm.y;
+        float s2 = 2.0 * pNorm.x * pNorm.y;
+        float nA = vnoise(vec2(c2 * 1.4 + s2 * 1.4 + r * 2.5, r * 6.0 - uTime * 2.2));
+        float nB = vnoise(vec2(pNorm.x * 2.1 - pNorm.y * 2.1, r * 9.0 - uTime * 3.0));
+        float armA = 0.5 + 0.5 * sin(spiralA + nA * 2.4);
+        float armB = 0.5 + 0.5 * sin(spiralB - nB * 2.0);
         float arms = pow(armA * 0.62 + armB * 0.38, 1.55);
 
         // Razor bright Einstein photon ring hugging r ~ 0.30 (leaves event horizon pitch black!)
@@ -1245,7 +1281,7 @@ export function createMagmaRockShaderMaterial(
         vec3 V = normalize(vViewDir);
         vec3 L = normalize(vec3(-0.4, 0.85, 0.35));
         float ndotl = clamp(dot(N, L) * 0.5 + 0.5, 0.0, 1.0);
-        float fresnel = pow(1.0 - abs(dot(N, V)), 2.2);
+        float fresnel = pow(max(0.0001, 1.0 - clamp(abs(dot(N, V)), 0.0, 1.0)), 2.2);
 
         // Ridge noise produces crisp glowing tectonic magma fissures across the boulder
         float n1 = noise3(vLocalPos * 2.1 + vec3(0.0, uTime * 0.45, 0.0));
@@ -1305,8 +1341,8 @@ export function createChakramDiscShaderMaterial(
 
         float ang = atan(p.y, p.x);
         // 3 sweeping curved blade trails rotating rapidly
-        float phase = mod(ang * 3.0 - uTime * 16.0 - r * 3.2, 6.2831853) / 6.2831853;
-        float streak = smoothstep(0.0, 0.08, phase) * pow(1.0 - phase, 1.45);
+        float phase = clamp(mod(ang * 3.0 - uTime * 16.0 - r * 3.2, 6.2831853) / 6.2831853, 0.0, 1.0);
+        float streak = smoothstep(0.0, 0.08, phase) * pow(max(0.0001, 1.0 - phase), 1.45);
         float outerEdge = exp(-pow((r - 0.86) * 18.0, 2.0));
         float band = smoothstep(0.28, 0.58, r) * smoothstep(1.0, 0.84, r);
 
@@ -1387,9 +1423,12 @@ export function createInkSmokeUnderlayShaderMaterial(
           vec2 p = vUv * 2.0 - 1.0;
           float r = length(p);
           if (r > 1.0) discard;
-          float ang = atan(p.y, p.x);
-          float swirl = ang / 6.2831853 + r * 0.42 - uTime * uScrollSpeed * 0.35;
-          flowUv = vec2(swirl * 2.0, r * 1.35 - uTime * uScrollSpeed * 0.28);
+          // Seamless 2D Cartesian swirl rotation (eliminates polar atan branch cut & mipmap seam!)
+          float swirlAng = r * 2.45 - uTime * uScrollSpeed * 1.15;
+          float cs = cos(swirlAng);
+          float sn = sin(swirlAng);
+          vec2 rotP = vec2(cs * p.x - sn * p.y, sn * p.x + cs * p.y);
+          flowUv = rotP * 0.85 + 0.5 + vec2(0.0, -uTime * uScrollSpeed * 0.14);
           mask = smoothstep(1.0, 0.34, r);
         }
 
@@ -1432,7 +1471,7 @@ export function createPainterlyErosionRibbonMaterial(
     coreBoost?: number;
   }
 ): THREE.ShaderMaterial {
-  const brushTex = getXianxiaBrushRibbonTexture();
+  const brushTex = getVfxPbrTexturePack().ribbonPacked;
   const noiseTex = getVfxNoiseFlowTexture();
   const additive = options?.additive ?? false;
 
@@ -1555,10 +1594,10 @@ export function createSculptedMineralArtifactMaterial(
       void main() {
         vUv = uv;
         vLocalY = uv.y;
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-        vViewPos = -mvPos.xyz;
+        vec4 worldPos = modelMatrix * vec4(position, 1.0);
+        vViewPos = cameraPosition - worldPos.xyz;
         vNormalW = normalize(mat3(modelMatrix) * normal);
-        gl_Position = projectionMatrix * mvPos;
+        gl_Position = projectionMatrix * viewMatrix * worldPos;
       }
     `,
     fragmentShader: `
@@ -1656,7 +1695,7 @@ export function createGroundScorchGlyphShaderMaterial(
     opacity?: number;
   }
 ): THREE.ShaderMaterial {
-  const scorchTex = getInkScorchGroundTexture();
+  const scorchTex = getVfxPbrTexturePack().scorchPacked;
   const glyphTex = getDaoistGlyphAtlasTexture();
   const q = options?.glyphQuad ?? null;
 

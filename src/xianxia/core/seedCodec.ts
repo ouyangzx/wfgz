@@ -482,7 +482,12 @@ export function parseLaunchSpellShare(
   const normalized = normalizeRawCode(rawSpell);
   if (!normalized) return null;
   const inviterRaw = query.inviter ?? query.inviterOpenId ?? query.from;
-  const inviter = inviterRaw ? String(inviterRaw).trim().slice(0, 32) : undefined;
+  const inviter = inviterRaw
+    ? String(inviterRaw)
+        .trim()
+        .replace(/[^a-zA-Z0-9_\u4e00-\u9fa5-]/g, '')
+        .slice(0, 16)
+    : undefined;
   return {
     code: formatCode12(normalized),
     ...(inviter ? { inviter } : {}),

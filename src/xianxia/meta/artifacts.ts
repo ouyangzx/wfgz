@@ -49,6 +49,8 @@ export interface ArtifactCombatBonuses {
   critDamageBonus: number;
   towerDamageMult: number;
   moveSpeedMult: number;
+  /** Additive reaction bonus pct (0 -> 2.00 at Lv.60 Chaos, paired additively with Sect Reaction!). */
+  reactionBonusPct: number;
   reactionDamageMult: number;
   totalLevels: number;
   totalQualityRank: number;
@@ -86,7 +88,7 @@ export interface ArtifactUpgradeResult {
   remainingBlueprints: number;
 }
 
-export const ARTIFACT_MAX_LEVEL = 30;
+export const ARTIFACT_MAX_LEVEL = 60;
 export const ARTIFACT_QUALITY_ORDER: readonly ArtifactQualityId[] = [
   'mortal',
   'spirit',
@@ -118,7 +120,7 @@ export const ARTIFACT_QUALITIES: Record<ArtifactQualityId, ArtifactQualitySpec> 
     color: '#4ade80',
     bgTint: 'rgba(74, 222, 128, 0.16)',
     multiplier: 1.2,
-    requiredLevel: 5,
+    requiredLevel: 6,
     ascendStones: 90,
     ascendBlueprints: 6,
   },
@@ -130,7 +132,7 @@ export const ARTIFACT_QUALITIES: Record<ArtifactQualityId, ArtifactQualitySpec> 
     color: '#38bdf8',
     bgTint: 'rgba(56, 189, 248, 0.18)',
     multiplier: 1.44,
-    requiredLevel: 10,
+    requiredLevel: 12,
     ascendStones: 180,
     ascendBlueprints: 12,
   },
@@ -142,8 +144,8 @@ export const ARTIFACT_QUALITIES: Record<ArtifactQualityId, ArtifactQualitySpec> 
     color: '#c084fc',
     bgTint: 'rgba(192, 132, 252, 0.2)',
     multiplier: 1.72,
-    requiredLevel: 15,
-    ascendStones: 320,
+    requiredLevel: 20,
+    ascendStones: 340,
     ascendBlueprints: 20,
   },
   heaven: {
@@ -154,9 +156,9 @@ export const ARTIFACT_QUALITIES: Record<ArtifactQualityId, ArtifactQualitySpec> 
     color: '#fb923c',
     bgTint: 'rgba(251, 146, 60, 0.22)',
     multiplier: 2.08,
-    requiredLevel: 20,
-    ascendStones: 520,
-    ascendBlueprints: 30,
+    requiredLevel: 30,
+    ascendStones: 620,
+    ascendBlueprints: 32,
   },
   hongmeng: {
     id: 'hongmeng',
@@ -166,9 +168,9 @@ export const ARTIFACT_QUALITIES: Record<ArtifactQualityId, ArtifactQualitySpec> 
     color: '#f87171',
     bgTint: 'rgba(248, 113, 113, 0.24)',
     multiplier: 2.5,
-    requiredLevel: 25,
-    ascendStones: 820,
-    ascendBlueprints: 45,
+    requiredLevel: 42,
+    ascendStones: 1080,
+    ascendBlueprints: 48,
   },
   chaos: {
     id: 'chaos',
@@ -178,32 +180,35 @@ export const ARTIFACT_QUALITIES: Record<ArtifactQualityId, ArtifactQualitySpec> 
     color: '#fde047',
     bgTint: 'rgba(253, 224, 71, 0.26)',
     multiplier: 3.0,
-    requiredLevel: 30,
-    ascendStones: 1250,
-    ascendBlueprints: 65,
+    requiredLevel: 54,
+    ascendStones: 1800,
+    ascendBlueprints: 70,
   },
 };
 
+// Calibrated to §7.1 & §7.2 D1->D30 caps at Lv.60 Chaos (qMult = 3.0):
+// Sword 5.80x (paired with Sect+Beast+Codex+Realm -> 36.4x attack bucket), Robe +1700 HP,
+// Jade +38% crit / +155% critDmg, Crown +200% reaction (paired with Sect +120% -> 4.20x reaction bucket).
 function calcSwordBonusPct(level: number, qMult: number): number {
-  return Number((level * 0.025 * qMult).toFixed(4));
+  return Number((level * 0.02667 * qMult).toFixed(4));
 }
 function calcRobeHpBonus(level: number, qMult: number): number {
-  return Math.round(level * 14 * qMult);
+  return Math.round(level * 9.445 * qMult);
 }
 function calcJadeCritChance(level: number, qMult: number): number {
-  return Math.min(0.32, Number((level * 0.004 * qMult).toFixed(4)));
+  return Math.min(0.38, Number((level * 0.002112 * qMult).toFixed(4)));
 }
 function calcJadeCritDmg(level: number, qMult: number): number {
-  return Math.min(1.15, Number((level * 0.015 * qMult).toFixed(4)));
+  return Math.min(1.55, Number((level * 0.008612 * qMult).toFixed(4)));
 }
 function calcArrayTowerPct(level: number, qMult: number): number {
-  return Number((level * 0.032 * qMult).toFixed(4));
+  return Number((level * 0.025 * qMult).toFixed(4));
 }
 function calcBootsSpeedPct(level: number, qMult: number): number {
-  return Math.min(0.36, Number((level * 0.006 * qMult).toFixed(4)));
+  return Math.min(0.4, Number((level * 0.0025 * qMult).toFixed(4)));
 }
 function calcCrownReactionPct(level: number, qMult: number): number {
-  return Number((level * 0.03 * qMult).toFixed(4));
+  return Number((level * 0.01112 * qMult).toFixed(4));
 }
 
 export const ARTIFACT_SLOTS: readonly ArtifactSlotSpec[] = [
@@ -293,7 +298,7 @@ function nonNegInt(v: unknown, fallback = 0): number {
 }
 
 function isQualityId(v: unknown): v is ArtifactQualityId {
-  return typeof v === 'string' && v in ARTIFACT_QUALITIES;
+  return typeof v === 'string' && Object.prototype.hasOwnProperty.call(ARTIFACT_QUALITIES, v);
 }
 
 function getNextQuality(q: ArtifactQualityId): ArtifactQualitySpec | null {
@@ -326,6 +331,7 @@ class ArtifactStore {
     critDamageBonus: 0,
     towerDamageMult: 1,
     moveSpeedMult: 1,
+    reactionBonusPct: 0,
     reactionDamageMult: 1,
     totalLevels: 6,
     totalQualityRank: 0,
@@ -421,9 +427,9 @@ class ArtifactStore {
     this.cachedBonuses.critDamageBonus = calcJadeCritDmg(s.jade.level, qJade.multiplier);
     this.cachedBonuses.towerDamageMult = Number((1 + calcArrayTowerPct(s.array.level, qArray.multiplier)).toFixed(4));
     this.cachedBonuses.moveSpeedMult = Number((1 + calcBootsSpeedPct(s.boots.level, qBoots.multiplier)).toFixed(4));
-    this.cachedBonuses.reactionDamageMult = Number(
-      (1 + calcCrownReactionPct(s.crown.level, qCrown.multiplier)).toFixed(4)
-    );
+    const crownPct = calcCrownReactionPct(s.crown.level, qCrown.multiplier);
+    this.cachedBonuses.reactionBonusPct = crownPct;
+    this.cachedBonuses.reactionDamageMult = Number((1 + crownPct).toFixed(4));
     this.cachedBonuses.totalLevels = totalLevels;
     this.cachedBonuses.totalQualityRank = totalQualityRank;
     this.cachedBonuses.powerScore = Math.round((totalLevels - 6) * 28 + totalQualityRank * 145);
@@ -452,8 +458,8 @@ class ArtifactStore {
     if (!cur || cur.level >= ARTIFACT_MAX_LEVEL) return null;
     const lv = cur.level;
     return {
-      spiritStones: Math.round(22 + lv * 14 + lv * lv * 1.35),
-      blueprints: Math.max(1, Math.floor(1 + lv * 0.4)),
+      spiritStones: Math.round(22 + lv * 14 + Math.pow(lv, 1.72) * 1.1),
+      blueprints: Math.max(1, Math.floor(1 + lv * 0.32)),
     };
   }
 

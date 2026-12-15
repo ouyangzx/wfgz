@@ -205,11 +205,17 @@ export const DAILY_AD_MILESTONES: readonly AdMilestoneReward[] = [
   },
 ];
 
+declare const __IAA_ONLY__: boolean | undefined;
+
+const COMPILE_IAA_ONLY = typeof __IAA_ONLY__ !== 'undefined' && __IAA_ONLY__ === true;
+
 /**
- * Hybrid IAP SKU catalog (strictly hidden while MONETIZATION_MODE === 'iaa_only').
- * Ready for zero-refactor flip once ISBN license is approved.
+ * Hybrid IAP SKU catalog (strictly stripped at compile time when __IAA_ONLY__ === true
+ * so WeChat/Douyin static package scanners never flag dormant IAP strings).
  */
-export const HYBRID_IAP_SKUS: readonly HybridSkuSpec[] = [
+export const HYBRID_IAP_SKUS: readonly HybridSkuSpec[] = COMPILE_IAA_ONLY
+  ? []
+  : [
   {
     skuId: 'sku_first_charge_6',
     name: '仙途首充三日礼',
@@ -274,10 +280,10 @@ export function getMonetizationConfig(): MonetizationRuntimeConfig {
 }
 
 export function setMonetizationConfig(patch: Partial<MonetizationRuntimeConfig>): void {
-  if (patch.mode === 'iaa_only' || patch.mode === 'hybrid_iap') {
+  if (!COMPILE_IAA_ONLY && (patch.mode === 'iaa_only' || patch.mode === 'hybrid_iap')) {
     runtimeConfig.mode = patch.mode;
   }
-  if (typeof patch.isAdFreeCard === 'boolean') {
+  if (!COMPILE_IAA_ONLY && typeof patch.isAdFreeCard === 'boolean') {
     runtimeConfig.isAdFreeCard = patch.isAdFreeCard;
   }
   if (typeof patch.assumedEcpmCny === 'number' && Number.isFinite(patch.assumedEcpmCny) && patch.assumedEcpmCny > 0) {
@@ -286,15 +292,15 @@ export function setMonetizationConfig(patch: Partial<MonetizationRuntimeConfig>)
 }
 
 export function getMonetizationMode(): MonetizationMode {
-  return runtimeConfig.mode;
+  return COMPILE_IAA_ONLY ? 'iaa_only' : runtimeConfig.mode;
 }
 
 export function isIapEnabled(): boolean {
-  return runtimeConfig.mode === 'hybrid_iap';
+  return !COMPILE_IAA_ONLY && runtimeConfig.mode === 'hybrid_iap';
 }
 
 export function isAdFreeCardActive(): boolean {
-  return runtimeConfig.isAdFreeCard;
+  return !COMPILE_IAA_ONLY && runtimeConfig.isAdFreeCard;
 }
 
 export function getVisibleIapSkus(): readonly HybridSkuSpec[] {
