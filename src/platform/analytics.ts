@@ -28,6 +28,20 @@ export interface BiEventMap {
     device_tier: string;
     channel?: string;
   };
+  subpackage_load: {
+    name: string;
+    ok: boolean;
+    duration_ms: number;
+  };
+  webgl_unsupported: {
+    platform: 'wechat' | 'douyin' | 'web';
+  };
+  session_heartbeat: {
+    milestone_sec: number;
+    active_sec: number;
+    day_offset: number;
+    platform: 'wechat' | 'douyin' | 'web';
+  };
 
   // 2. 新手引导 (2)
   tutorial_step: {
@@ -50,6 +64,24 @@ export interface BiEventMap {
     wave: number;
     duration_sec: number;
     avg_fps?: number;
+  };
+  wave_combat_summary: {
+    stage_id: string;
+    wave: number;
+    duration_sec: number;
+    killed: number;
+    avg_hp: number;
+    avg_lifespan_sec: number;
+    avg_ttk_sec: number;
+    avg_htk: number;
+    one_shot_pct: number;
+    overkill_pct: number;
+    avg_death_x: number;
+    realized_dps: number;
+    elite_ttk_sec?: number;
+    gate_hits: number;
+    player_level: number;
+    status: 'squishy' | 'healthy' | 'spongy' | 'idle';
   };
   level_up_pick: {
     stage_id: string;
@@ -170,6 +202,12 @@ export interface BiEventMap {
     is_ad_free_card: boolean;
     daily_count?: number;
   };
+  ad_error: {
+    placement: AdPlacement;
+    code?: number;
+    stage?: string;
+    is_placeholder_id?: boolean;
+  };
   iap_click: {
     sku_id: string;
     price_cny: number;
@@ -212,25 +250,142 @@ export interface BiEventRecord<K extends BiEventName = BiEventName> {
   seq: number;
   ts: number;
   sessionId: string;
+  playerId: string;
+  dayOffset: number;
   event: K;
   params: BiEventMap[K];
 }
 
 export interface BiSummarySnapshot {
   sessionId: string;
+  playerId: string;
+  firstSeenDate: string;
+  dayOffset: number;
+  activeSec: number;
+  remoteEndpoint: string | null;
+  pendingRemoteCount: number;
   totalTracked: number;
   bufferedCount: number;
   countsByEvent: Partial<Record<BiEventName, number>>;
   recent: BiEventRecord[];
 }
 
+export interface FunnelAuditSnapshot {
+  playerId: string;
+  sessionId: string;
+  firstSeenDate: string;
+  dayOffset: number;
+  activeSec: number;
+  launchCount: number;
+  firstFrameMs: number | null;
+  subpackagesLoaded: Record<string, { ok: boolean; durationMs: number }>;
+  reachedMilestonesSec: number[];
+  stagesStarted: number;
+  stagesEnded: number;
+  adClicks: number;
+  adCompletes: number;
+  adErrors: number;
+}
+
 interface MiniGameAnalyticsGlobal {
-  wx?: { reportEvent?: (eventId: string, data: Record<string, string | number>) => void };
-  tt?: { reportAnalytics?: (eventId: string, data: Record<string, string | number>) => void };
+  wx?: {
+    reportEvent?: (eventId: string, data: Record<string, string | number>) => void;
+    getStorageSync?: (key: string) => unknown;
+    setStorageSync?: (key: string, value: string) => void;
+    request?: (opts: { url: string; method?: string; data?: unknown; header?: Record<string, string> }) => void;
+  };
+  tt?: {
+    reportAnalytics?: (eventId: string, data: Record<string, string | number>) => void;
+    getStorageSync?: (key: string) => unknown;
+    setStorageSync?: (key: string, value: string) => void;
+    request?: (opts: { url: string; method?: string; data?: unknown; header?: Record<string, string> }) => void;
+  };
+  localStorage?: Storage;
+  location?: Location;
+  navigator?: Navigator;
+  document?: Document;
+  fetch?: typeof fetch;
   __XIANXIA_BI__?: BiAnalyticsTracker;
+  __WANFA_TELEMETRY_URL__?: string;
 }
 
 const MAX_RING_BUFFER = 100;
+const MAX_REMOTE_QUEUE = 60;
+const PLAYER_ID_KEY = 'wanfa_anon_pid_v1';
+const FIRST_SEEN_KEY = 'wanfa_first_seen_v1';
+const HEARTBEAT_MILESTONES_SEC = [60, 180, 300, 600] as const;
+
+function readAnonStorage(key: string): string | null {
+  try {
+    const g = globalThis as unknown as MiniGameAnalyticsGlobal;
+    const sdk = g.tt ?? g.wx;
+    if (sdk && typeof sdk.getStorageSync === 'function') {
+      const val = sdk.getStorageSync(key);
+      return typeof val === 'string' && val.length > 0 ? val : null;
+    }
+    if (g.localStorage) {
+      return g.localStorage.getItem(key);
+    }
+  } catch {
+    // ignore storage restriction
+  }
+  return null;
+}
+
+function writeAnonStorage(key: string, value: string): void {
+  try {
+    const g = globalThis as unknown as MiniGameAnalyticsGlobal;
+    const sdk = g.tt ?? g.wx;
+    if (sdk && typeof sdk.setStorageSync === 'function') {
+      sdk.setStorageSync(key, value);
+      return;
+    }
+    if (g.localStorage) {
+      g.localStorage.setItem(key, value);
+    }
+  } catch {
+    // ignore storage restriction
+  }
+}
+
+function getTodayIsoDate(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function computeDayOffset(firstSeenIso: string, todayIso: string): number {
+  const t0 = Date.parse(`${firstSeenIso}T00:00:00Z`);
+  const t1 = Date.parse(`${todayIso}T00:00:00Z`);
+  if (!Number.isFinite(t0) || !Number.isFinite(t1)) return 0;
+  return Math.max(0, Math.floor((t1 - t0) / 86_400_000));
+}
+
+function resolveDefaultTelemetryEndpoint(): string | null {
+  try {
+    const g = globalThis as unknown as MiniGameAnalyticsGlobal;
+    if (typeof g.__WANFA_TELEMETRY_URL__ === 'string' && g.__WANFA_TELEMETRY_URL__.startsWith('https://')) {
+      return g.__WANFA_TELEMETRY_URL__;
+    }
+    const envUrl = (typeof import.meta !== 'undefined'
+      ? (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_TELEMETRY_ENDPOINT
+      : undefined);
+    if (typeof envUrl === 'string' && envUrl.startsWith('https://')) {
+      return envUrl;
+    }
+    if (g.location?.search) {
+      const qs = new URLSearchParams(g.location.search).get('telemetry');
+      if (qs && (qs.startsWith('https://') || qs.startsWith('http://localhost'))) {
+        return qs;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
 
 function flattenForMiniGame(params: Record<string, unknown>): Record<string, string | number> {
   const flat: Record<string, string | number> = {};
@@ -251,14 +406,92 @@ function flattenForMiniGame(params: Record<string, unknown>): Record<string, str
 
 export class BiAnalyticsTracker {
   public readonly sessionId: string;
+  public readonly playerId: string;
+  public readonly firstSeenDate: string;
+  public readonly dayOffset: number;
   private readonly buffer: BiEventRecord[] = [];
+  private readonly remoteQueue: BiEventRecord[] = [];
   private readonly counts: Partial<Record<BiEventName, number>> = {};
+  private readonly subpackagesLoaded: Record<string, { ok: boolean; durationMs: number }> = {};
+  private readonly reachedMilestones = new Set<number>();
   private seq = 0;
+  private firstFrameMs: number | null = null;
+  private remoteEndpoint: string | null = null;
+  private flushTimer: ReturnType<typeof setInterval> | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private heartbeatPlatform: 'wechat' | 'douyin' | 'web' = 'web';
+  private heartbeatPaused = false;
+  private activeSec = 0;
+  private pageUnloadHooked = false;
 
   constructor() {
     this.sessionId = `s_${Date.now().toString(36)}_${Math.floor(Math.random() * 1e5).toString(36)}`;
+    const existingPid = readAnonStorage(PLAYER_ID_KEY);
+    if (existingPid) {
+      this.playerId = existingPid;
+    } else {
+      this.playerId = `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      writeAnonStorage(PLAYER_ID_KEY, this.playerId);
+    }
+
+    const today = getTodayIsoDate();
+    const storedFirst = readAnonStorage(FIRST_SEEN_KEY);
+    if (storedFirst && /^\d{4}-\d{2}-\d{2}$/.test(storedFirst)) {
+      this.firstSeenDate = storedFirst;
+    } else {
+      this.firstSeenDate = today;
+      writeAnonStorage(FIRST_SEEN_KEY, today);
+    }
+    this.dayOffset = computeDayOffset(this.firstSeenDate, today);
+
     const g = globalThis as unknown as MiniGameAnalyticsGlobal;
     g.__XIANXIA_BI__ = this;
+    this.remoteEndpoint = resolveDefaultTelemetryEndpoint();
+    if (this.remoteEndpoint) {
+      this.ensureRemoteFlushLoop();
+    }
+  }
+
+  /**
+   * Optional zero-cost remote funnel endpoint (e.g. Cloudflare Worker URL).
+   * Leaving it null ensures 0 outbound network requests in offline/WeChat-sandbox runs.
+   */
+  public configureRemoteEndpoint(url: string | null): void {
+    this.remoteEndpoint = url && url.trim().length > 0 ? url.trim() : null;
+    if (this.remoteEndpoint) {
+      this.ensureRemoteFlushLoop();
+    }
+  }
+
+  /** Starts active survival milestone tracking (1m / 3m / 5m / 10m) for stranger playtests. */
+  public startHeartbeat(platformKind: 'wechat' | 'douyin' | 'web'): void {
+    this.heartbeatPlatform = platformKind;
+    this.heartbeatPaused = false;
+    if (this.heartbeatTimer !== null) return;
+    this.heartbeatTimer = setInterval(() => {
+      if (this.heartbeatPaused) return;
+      this.activeSec += 5;
+      for (const milestone of HEARTBEAT_MILESTONES_SEC) {
+        if (this.activeSec >= milestone && !this.reachedMilestones.has(milestone)) {
+          this.reachedMilestones.add(milestone);
+          this.track('session_heartbeat', {
+            milestone_sec: milestone,
+            active_sec: this.activeSec,
+            day_offset: this.dayOffset,
+            platform: this.heartbeatPlatform,
+          });
+        }
+      }
+    }, 5_000);
+  }
+
+  public pauseHeartbeat(): void {
+    this.heartbeatPaused = true;
+    this.flushRemote(true);
+  }
+
+  public resumeHeartbeat(): void {
+    this.heartbeatPaused = false;
   }
 
   public track<K extends BiEventName>(event: K, params: BiEventMap[K]): BiEventRecord<K> {
@@ -267,9 +500,19 @@ export class BiAnalyticsTracker {
       seq: this.seq,
       ts: Date.now(),
       sessionId: this.sessionId,
+      playerId: this.playerId,
+      dayOffset: this.dayOffset,
       event,
       params: { ...params },
     };
+
+    if (event === 'first_frame_rendered') {
+      const ms = (params as BiEventMap['first_frame_rendered']).duration_ms;
+      if (Number.isFinite(ms)) this.firstFrameMs = ms;
+    } else if (event === 'subpackage_load') {
+      const sub = params as BiEventMap['subpackage_load'];
+      this.subpackagesLoaded[sub.name] = { ok: sub.ok, durationMs: sub.duration_ms };
+    }
 
     if (this.buffer.length >= MAX_RING_BUFFER) {
       this.buffer.shift();
@@ -278,13 +521,97 @@ export class BiAnalyticsTracker {
     this.counts[event] = (this.counts[event] ?? 0) + 1;
 
     this.forwardToNativeSdk(event, params as unknown as Record<string, unknown>);
+    this.enqueueRemote(record);
     return record;
+  }
+
+  private ensureRemoteFlushLoop(): void {
+    if (this.flushTimer === null) {
+      this.flushTimer = setInterval(() => {
+        this.flushRemote(false);
+      }, 8_000);
+    }
+    if (!this.pageUnloadHooked) {
+      this.pageUnloadHooked = true;
+      const g = globalThis as unknown as MiniGameAnalyticsGlobal;
+      if (g.document && typeof g.document.addEventListener === 'function') {
+        g.document.addEventListener('visibilitychange', () => {
+          if (g.document?.visibilityState === 'hidden') {
+            this.flushRemote(true);
+          }
+        });
+      }
+    }
+  }
+
+  private enqueueRemote(record: BiEventRecord): void {
+    if (!this.remoteEndpoint) return;
+    if (this.remoteQueue.length >= MAX_REMOTE_QUEUE) {
+      this.remoteQueue.shift();
+    }
+    this.remoteQueue.push(record);
+    // Immediately flush high-signal milestones so early exits aren't lost
+    if (
+      record.event === 'app_launch' ||
+      record.event === 'first_frame_rendered' ||
+      record.event === 'ad_complete' ||
+      record.event === 'stage_end' ||
+      record.event === 'session_heartbeat' ||
+      this.remoteQueue.length >= 10
+    ) {
+      this.flushRemote(false);
+    }
+  }
+
+  public flushRemote(useBeacon = false): void {
+    if (!this.remoteEndpoint || this.remoteQueue.length === 0) return;
+    const batch = this.remoteQueue.splice(0, this.remoteQueue.length);
+    const payload = JSON.stringify({
+      app: 'wanfa_guizong',
+      playerId: this.playerId,
+      sessionId: this.sessionId,
+      firstSeenDate: this.firstSeenDate,
+      dayOffset: this.dayOffset,
+      events: batch,
+    });
+    try {
+      const g = globalThis as unknown as MiniGameAnalyticsGlobal;
+      const sdk = g.tt ?? g.wx;
+      if (sdk && typeof sdk.request === 'function') {
+        sdk.request({
+          url: this.remoteEndpoint,
+          method: 'POST',
+          data: payload,
+          header: { 'content-type': 'application/json' },
+        });
+        return;
+      }
+      if (useBeacon && g.navigator && typeof g.navigator.sendBeacon === 'function') {
+        const blob = new Blob([payload], { type: 'text/plain;charset=UTF-8' });
+        if (g.navigator.sendBeacon(this.remoteEndpoint, blob)) {
+          return;
+        }
+      }
+      if (typeof g.fetch === 'function') {
+        void g
+          .fetch(this.remoteEndpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+            body: payload,
+            keepalive: true,
+            mode: 'cors',
+          })
+          .catch(() => {});
+      }
+    } catch {
+      // Never allow telemetry network failure to affect gameplay
+    }
   }
 
   private forwardToNativeSdk(event: BiEventName, params: Record<string, unknown>): void {
     try {
       const g = globalThis as unknown as MiniGameAnalyticsGlobal;
-      const flat = flattenForMiniGame(params);
+      const flat = flattenForMiniGame({ ...params, day_offset: this.dayOffset });
       if (g.wx && typeof g.wx.reportEvent === 'function') {
         g.wx.reportEvent(event, flat);
         return;
@@ -309,6 +636,12 @@ export class BiAnalyticsTracker {
   public getSummary(recentLimit = 30): BiSummarySnapshot {
     return {
       sessionId: this.sessionId,
+      playerId: this.playerId,
+      firstSeenDate: this.firstSeenDate,
+      dayOffset: this.dayOffset,
+      activeSec: this.activeSec,
+      remoteEndpoint: this.remoteEndpoint,
+      pendingRemoteCount: this.remoteQueue.length,
       totalTracked: this.seq,
       bufferedCount: this.buffer.length,
       countsByEvent: { ...this.counts },
@@ -316,8 +649,28 @@ export class BiAnalyticsTracker {
     };
   }
 
+  public exportFunnelSnapshot(): FunnelAuditSnapshot {
+    return {
+      playerId: this.playerId,
+      sessionId: this.sessionId,
+      firstSeenDate: this.firstSeenDate,
+      dayOffset: this.dayOffset,
+      activeSec: this.activeSec,
+      launchCount: this.counts.app_launch ?? 0,
+      firstFrameMs: this.firstFrameMs,
+      subpackagesLoaded: { ...this.subpackagesLoaded },
+      reachedMilestonesSec: Array.from(this.reachedMilestones).sort((a, b) => a - b),
+      stagesStarted: this.counts.stage_start ?? 0,
+      stagesEnded: this.counts.stage_end ?? 0,
+      adClicks: this.counts.ad_click ?? 0,
+      adCompletes: this.counts.ad_complete ?? 0,
+      adErrors: this.counts.ad_error ?? 0,
+    };
+  }
+
   public clear(): void {
     this.buffer.length = 0;
+    this.remoteQueue.length = 0;
     for (const key of Object.keys(this.counts) as BiEventName[]) {
       delete this.counts[key];
     }

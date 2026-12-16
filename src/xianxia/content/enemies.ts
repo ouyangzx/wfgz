@@ -26,7 +26,7 @@ export const ENEMY_ARCHETYPES: EnemyArchetype[] = [
     id: 'crimson_imp',
     name: '赤血小妖',
     baseHp: 26,
-    speed: 3.1,
+    speed: 2.65,
     scale: 0.62,
     colorHex: 0xb91c1c,
     hornColorHex: 0xffa94d,
@@ -45,7 +45,7 @@ export const ENEMY_ARCHETYPES: EnemyArchetype[] = [
     id: 'shadow_runner',
     name: '幽影疾妖',
     baseHp: 19,
-    speed: 4.3,
+    speed: 3.55,
     scale: 0.54,
     colorHex: 0x6b21a8,
     hornColorHex: 0xe879f9,
@@ -64,7 +64,7 @@ export const ENEMY_ARCHETYPES: EnemyArchetype[] = [
     id: 'venom_crawler',
     name: '毒林精怪',
     baseHp: 34,
-    speed: 2.7,
+    speed: 2.35,
     scale: 0.66,
     colorHex: 0x15803d,
     hornColorHex: 0xa3e635,
@@ -83,7 +83,7 @@ export const ENEMY_ARCHETYPES: EnemyArchetype[] = [
     id: 'crimson_brute',
     name: '血甲妖卒',
     baseHp: 78,
-    speed: 2.2,
+    speed: 1.95,
     scale: 0.96,
     colorHex: 0xe11d48,
     hornColorHex: 0xfde047,
@@ -103,7 +103,7 @@ export const ENEMY_ARCHETYPES: EnemyArchetype[] = [
     id: 'bi_fang_spark',
     name: '毕方火雀',
     baseHp: 24,
-    speed: 3.9,
+    speed: 3.3,
     scale: 0.68,
     colorHex: 0xf97316,
     hornColorHex: 0x38e8d8,
@@ -123,7 +123,7 @@ export const ENEMY_ARCHETYPES: EnemyArchetype[] = [
     id: 'fei_yi_frost',
     name: '肥遗寒蛇',
     baseHp: 42,
-    speed: 2.85,
+    speed: 2.45,
     scale: 0.72,
     colorHex: 0x06b6d4,
     hornColorHex: 0xbae6fd,
@@ -143,7 +143,7 @@ export const ENEMY_ARCHETYPES: EnemyArchetype[] = [
     id: 'qiong_qi_raider',
     name: '穷奇雷翼',
     baseHp: 38,
-    speed: 3.7,
+    speed: 3.15,
     scale: 0.74,
     colorHex: 0x9333ea,
     hornColorHex: 0xfde047,
@@ -163,7 +163,7 @@ export const ENEMY_ARCHETYPES: EnemyArchetype[] = [
     id: 'xuan_gui_shell',
     name: '旋龟岩甲',
     baseHp: 96,
-    speed: 1.95,
+    speed: 1.72,
     scale: 0.98,
     colorHex: 0xb45309,
     hornColorHex: 0xfbbf24,
@@ -184,7 +184,7 @@ export const ENEMY_ARCHETYPES: EnemyArchetype[] = [
     id: 'spirit_bloom_flower',
     name: '噬灵妖花',
     baseHp: 52,
-    speed: 2.3,
+    speed: 2.0,
     scale: 0.78,
     colorHex: 0x10b981,
     hornColorHex: 0xf472b6,
@@ -204,7 +204,7 @@ export const ENEMY_ARCHETYPES: EnemyArchetype[] = [
     id: 'void_rift_stalker',
     name: '虚空裂隙使',
     baseHp: 58,
-    speed: 4.05,
+    speed: 3.4,
     scale: 0.76,
     colorHex: 0x4f46e5,
     hornColorHex: 0x38bdf8,
@@ -235,7 +235,7 @@ export const BOSS_CATALOG: Record<string, BossSpec> = {
     trait: 'flame_aura',
     traitHint: '烈焰厚盾 · 💧冰龙极速破盾×300%',
     shanhaiOrigin: '《大荒西经》· 炎荒魔君',
-    spriteFile: 'boss_flame_lord.png',
+    spriteFile: 'boss_flame_lord.webp',
   },
   ancient_treant: {
     id: 'ancient_treant',
@@ -363,9 +363,9 @@ export const BOSS_SEQUENCE = [
   'zhu_yin',
 ];
 
-/** Exact tuned 15-level XP curve & 5-wave target realm levels (Zero-to-Hero pacing!) */
+/** Exact tuned 15-level Plan A XP curve & 5-wave target realm levels (smooth +2/wave arc!) */
 export const XP_TABLE: readonly number[] = XP_TABLE_EXTENDED;
-export const WAVE_TARGET_LEVELS: readonly number[] = [3, 5, 6, 8, 10];
+export const WAVE_TARGET_LEVELS: readonly number[] = [2, 4, 6, 8, 10];
 
 /**
  * Returns the dark-silhouette next-chapter teaser for Victory/Stage-Select curiosity hooks.
@@ -390,66 +390,65 @@ export function getNextStageTeaser(currentStageId: string): StageTeaserInfo | nu
 }
 
 /**
- * Exact 5-Wave Tension-Release Pacing Script (§5.2) + Clean Endless Mode (Wave 6+):
- * - W1 (35s): density 24, rate 6/s, burst 14s/8 -> mortal opening, fast Lv.2-3 unseal
- * - W2 (45s): density 72, rate 16/s, burst 11.5s/16 -> 1 Elite + 1 Encounter + Stage Fork
- * - W3 (55s): density 115, rate 24/s, burst 10s/24 -> Mid-Stage Boss (test Lv.3 branch!)
- * - W4 (60s): density 220, rate 46/s, burst 8.5s/40 -> PEAK musou flood (Peak Kills/3s >= 40!)
- * - W5 (70s): density 175, rate 34/s, burst 9.5s/34 -> Final Boss showdown (+ dual Boss on Ch.10/30)
+ * v0.20 Golden Mini-Game 5-Wave Tension-Release Pacing Script:
+ * - Ch.1–Ch.2 Fast-Hook Onboarding (~190s / 3.1m crisp arc so new players hit Mid-Boss by 80s & clear < 3.5m!):
+ *     W1 (30s) -> W2 (35s) -> W3 Mid-Boss (40s) -> W4 Peak Musou + Fusion Awake (40s) -> W5 Final Boss (45s)
+ * - Ch.3+ Strategic Chapters (~235s / 3.9m with escalating frontline pressure for true Near-Miss [15-45%] tension!)
  */
 export function getStageWaveSpec(stageId: string, wave: number): WaveSpec {
   const stage = getStageSpec(stageId);
+  const fastHook = stage.chapter <= 2;
 
   if (wave === 1) {
     return {
       wave: 1,
-      durationSec: 35,
-      targetDensity: 24,
-      spawnRate: 6,
-      burstInterval: 14,
-      burstSize: 8,
+      durationSec: fastHook ? 30 : 35,
+      targetDensity: fastHook ? 22 : 24,
+      spawnRate: fastHook ? 5.6 : 5.4,
+      burstInterval: fastHook ? 12 : 14,
+      burstSize: fastHook ? 8 : 8,
     };
   }
   if (wave === 2) {
     return {
       wave: 2,
-      durationSec: 45,
-      targetDensity: 72,
-      spawnRate: 16,
-      burstInterval: 11.5,
-      burstSize: 16,
+      durationSec: fastHook ? 35 : 42,
+      targetDensity: fastHook ? 54 : 58,
+      spawnRate: fastHook ? 12.5 : 12.0,
+      burstInterval: fastHook ? 11.5 : 12.5,
+      burstSize: fastHook ? 14 : 15,
     };
   }
   if (wave === 3) {
     return {
       wave: 3,
-      durationSec: 55,
-      targetDensity: 115,
-      spawnRate: 24,
+      durationSec: fastHook ? 40 : 48,
+      targetDensity: fastHook ? 82 : 90,
+      spawnRate: fastHook ? 18.0 : 18.5,
       bossId: stage.midBossId,
-      burstInterval: 10,
-      burstSize: 24,
+      burstInterval: fastHook ? 10.5 : 11.0,
+      burstSize: fastHook ? 20 : 22,
     };
   }
   if (wave === 4) {
     return {
       wave: 4,
-      durationSec: 60,
-      targetDensity: 220,
-      spawnRate: 46,
-      burstInterval: 8.5,
-      burstSize: 40,
+      durationSec: fastHook ? 40 : 50,
+      targetDensity: fastHook ? 160 : 170,
+      spawnRate: fastHook ? 34 : 35,
+      burstInterval: fastHook ? 9.5 : 10.0,
+      burstSize: fastHook ? 30 : 32,
     };
   }
   if (wave === 5) {
     return {
       wave: 5,
-      durationSec: 70,
-      targetDensity: 175,
-      spawnRate: 34,
+      durationSec: fastHook ? 45 : 60,
+      targetDensity: fastHook ? 130 : 145,
+      spawnRate: fastHook ? 26 : 28,
       bossId: stage.finalBossId,
-      burstInterval: 9.5,
-      burstSize: 34,
+      burstInterval: fastHook ? 10.0 : 10.5,
+      burstSize: fastHook ? 26 : 28,
     };
   }
 
@@ -457,12 +456,12 @@ export function getStageWaveSpec(stageId: string, wave: number): WaveSpec {
   const endlessOffset = wave - 6;
   return {
     wave,
-    durationSec: 52,
-    targetDensity: Math.min(280, 200 + endlessOffset * 18),
-    spawnRate: Math.min(62, 42 + endlessOffset * 4),
+    durationSec: 58,
+    targetDensity: Math.min(240, 150 + endlessOffset * 15),
+    spawnRate: Math.min(48, 28 + endlessOffset * 3),
     bossId: BOSS_SEQUENCE[(stage.index + endlessOffset) % BOSS_SEQUENCE.length],
-    burstInterval: Math.max(6.0, 8.5 - endlessOffset * 0.35),
-    burstSize: Math.min(50, 36 + endlessOffset * 3),
+    burstInterval: Math.max(8.0, 11.0 - endlessOffset * 0.35),
+    burstSize: Math.min(42, 26 + endlessOffset * 3),
   };
 }
 

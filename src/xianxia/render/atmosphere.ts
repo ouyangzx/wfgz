@@ -36,142 +36,142 @@ export interface RealmAtmosphereSpec {
 
 export const REALM_ATMOSPHERE_SPECS: Record<RealmId, RealmAtmosphereSpec> = {
   qingyun: {
-    bg: 0x1b3a4a,
-    fog: 0x244d60,
-    fogDensity: 0.0044,
-    horizon: 0xffffff,
-    floor: 0xeef6f4,
-    cloud: 0x67e8f9,
-    hemiSky: 0xc2f2fa,
-    hemiGround: 0x3b5b69,
-    hemiIntensity: 1.42,
-    sunColor: 0xfff0cc,
-    sunIntensity: 2.95,
-    demonLight: 0xff6433,
-    demonIntensity: 1.45,
-    godRayColor: 0xffe8a8,
-    godRayIntensity: 0.36,
-    mistColor: 0x7ee8f5,
-    mistOpacity: 0.32,
-    moteColorA: 0xffe074,
-    moteColorB: 0x7ef9ff,
+    bg: 0x081116,
+    fog: 0x0c1920,
+    fogDensity: 0.0058,
+    horizon: 0x6f8b96,
+    floor: 0x465b65,
+    cloud: 0x24424e,
+    hemiSky: 0x7da4ba,
+    hemiGround: 0x132028,
+    hemiIntensity: 0.86,
+    sunColor: 0xffe2b0,
+    sunIntensity: 1.66,
+    demonLight: 0xff4620,
+    demonIntensity: 1.54,
+    godRayColor: 0xf6cf7e,
+    godRayIntensity: 0.22,
+    mistColor: 0x264250,
+    mistOpacity: 0.48,
+    moteColorA: 0xffd066,
+    moteColorB: 0x56d8e8,
     moteCell: 1,
-    petalColor: 0xc2f5ea,
+    petalColor: 0xd94e2a,
   },
   magma: {
-    bg: 0x2c130d,
-    fog: 0x3d1a12,
-    fogDensity: 0.0048,
-    horizon: 0xffd2b3,
-    floor: 0xf4dbc8,
-    cloud: 0xfb923c,
-    hemiSky: 0xffcfa8,
-    hemiGround: 0x5c3424,
-    hemiIntensity: 1.35,
-    sunColor: 0xffe0b5,
-    sunIntensity: 2.85,
-    demonLight: 0xff4d14,
-    demonIntensity: 1.72,
-    godRayColor: 0xffb86b,
-    godRayIntensity: 0.34,
-    mistColor: 0xfb923c,
-    mistOpacity: 0.3,
-    moteColorA: 0xff9a3c,
+    bg: 0x100705,
+    fog: 0x190b08,
+    fogDensity: 0.006,
+    horizon: 0x8f5e4a,
+    floor: 0x57433b,
+    cloud: 0x6b2c15,
+    hemiSky: 0xc98b6a,
+    hemiGround: 0x21110b,
+    hemiIntensity: 0.84,
+    sunColor: 0xffc690,
+    sunIntensity: 1.64,
+    demonLight: 0xff3b14,
+    demonIntensity: 1.86,
+    godRayColor: 0xffa652,
+    godRayIntensity: 0.22,
+    mistColor: 0x612512,
+    mistOpacity: 0.44,
+    moteColorA: 0xff7b29,
     moteColorB: 0xffe074,
     moteCell: 2,
-    petalColor: 0xff7b38,
+    petalColor: 0xe6481e,
   },
   glacier: {
-    bg: 0x17344d,
-    fog: 0x1f4766,
-    fogDensity: 0.0046,
-    horizon: 0xe8f9ff,
-    floor: 0xeaf6ff,
-    cloud: 0x7dd3fc,
-    hemiSky: 0xd6f6ff,
-    hemiGround: 0x3c6682,
-    hemiIntensity: 1.48,
-    sunColor: 0xf2fbff,
-    sunIntensity: 2.9,
-    demonLight: 0x38bdf8,
-    demonIntensity: 1.38,
-    godRayColor: 0xcff7ff,
-    godRayIntensity: 0.36,
-    mistColor: 0x9be4ff,
-    mistOpacity: 0.34,
-    moteColorA: 0xd8f8ff,
-    moteColorB: 0x67e8f9,
+    bg: 0x06101a,
+    fog: 0x0a1a28,
+    fogDensity: 0.0058,
+    horizon: 0x6b94ad,
+    floor: 0x486170,
+    cloud: 0x1d4761,
+    hemiSky: 0x82bede,
+    hemiGround: 0x112332,
+    hemiIntensity: 0.88,
+    sunColor: 0xd6f0ff,
+    sunIntensity: 1.66,
+    demonLight: 0x249be6,
+    demonIntensity: 1.48,
+    godRayColor: 0xa6e6ff,
+    godRayIntensity: 0.24,
+    mistColor: 0x214861,
+    mistOpacity: 0.48,
+    moteColorA: 0xc2f0ff,
+    moteColorB: 0x38bdf8,
     moteCell: 3,
-    petalColor: 0xe0f9ff,
+    petalColor: 0xb8eeff,
   },
   venom: {
-    bg: 0x143326,
-    fog: 0x1c4736,
-    fogDensity: 0.0048,
-    horizon: 0xd8fce6,
-    floor: 0xe0f5e7,
-    cloud: 0x4ade80,
-    hemiSky: 0xb8f5d4,
-    hemiGround: 0x2f5946,
-    hemiIntensity: 1.38,
-    sunColor: 0xf2ffe0,
-    sunIntensity: 2.8,
-    demonLight: 0x34d399,
-    demonIntensity: 1.48,
-    godRayColor: 0xc2f9c8,
-    godRayIntensity: 0.33,
-    mistColor: 0x4ade80,
-    mistOpacity: 0.32,
-    moteColorA: 0x86efac,
-    moteColorB: 0xfef08a,
+    bg: 0x06120d,
+    fog: 0x0b1c15,
+    fogDensity: 0.006,
+    horizon: 0x5b8570,
+    floor: 0x3e584b,
+    cloud: 0x184432,
+    hemiSky: 0x72b895,
+    hemiGround: 0x0f2119,
+    hemiIntensity: 0.85,
+    sunColor: 0xd8f0c0,
+    sunIntensity: 1.62,
+    demonLight: 0x1fbf7a,
+    demonIntensity: 1.58,
+    godRayColor: 0x99e8a8,
+    godRayIntensity: 0.22,
+    mistColor: 0x1a4533,
+    mistOpacity: 0.46,
+    moteColorA: 0x4ade80,
+    moteColorB: 0xfde047,
     moteCell: 0,
-    petalColor: 0xa7f3d0,
+    petalColor: 0x34d399,
   },
   swordtomb: {
-    bg: 0x2b2113,
-    fog: 0x3b2e1b,
-    fogDensity: 0.0046,
-    horizon: 0xfff2cc,
-    floor: 0xf7edd6,
-    cloud: 0xfcd34d,
-    hemiSky: 0xffefc2,
-    hemiGround: 0x5c4b30,
-    hemiIntensity: 1.38,
-    sunColor: 0xffefc2,
-    sunIntensity: 3.05,
-    demonLight: 0xf59e0b,
-    demonIntensity: 1.5,
-    godRayColor: 0xffe696,
-    godRayIntensity: 0.4,
-    mistColor: 0xfcd34d,
-    mistOpacity: 0.28,
-    moteColorA: 0xffe27a,
-    moteColorB: 0xfff8d6,
+    bg: 0x100c08,
+    fog: 0x19130c,
+    fogDensity: 0.0058,
+    horizon: 0x8d7d62,
+    floor: 0x544b3c,
+    cloud: 0x4c3b20,
+    hemiSky: 0xc9b388,
+    hemiGround: 0x211b11,
+    hemiIntensity: 0.86,
+    sunColor: 0xffe0a0,
+    sunIntensity: 1.72,
+    demonLight: 0xe68a14,
+    demonIntensity: 1.6,
+    godRayColor: 0xf7d278,
+    godRayIntensity: 0.25,
+    mistColor: 0x453620,
+    mistOpacity: 0.42,
+    moteColorA: 0xffd25a,
+    moteColorB: 0xfff3c4,
     moteCell: 1,
-    petalColor: 0xfde68a,
+    petalColor: 0xf5b942,
   },
   chaos: {
-    bg: 0x22163b,
-    fog: 0x2f1e52,
-    fogDensity: 0.0048,
-    horizon: 0xf0e0ff,
-    floor: 0xece3f8,
-    cloud: 0xc084fc,
-    hemiSky: 0xdcc4ff,
-    hemiGround: 0x463266,
-    hemiIntensity: 1.38,
-    sunColor: 0xf6eaff,
-    sunIntensity: 2.85,
-    demonLight: 0xc084fc,
-    demonIntensity: 1.58,
-    godRayColor: 0xe4c7ff,
-    godRayIntensity: 0.36,
-    mistColor: 0xc084fc,
-    mistOpacity: 0.32,
-    moteColorA: 0xe9d5ff,
+    bg: 0x090612,
+    fog: 0x110b21,
+    fogDensity: 0.006,
+    horizon: 0x6e5b8c,
+    floor: 0x463d58,
+    cloud: 0x362059,
+    hemiSky: 0x937ac0,
+    hemiGround: 0x181029,
+    hemiIntensity: 0.85,
+    sunColor: 0xdcc8ff,
+    sunIntensity: 1.64,
+    demonLight: 0x9b4dff,
+    demonIntensity: 1.68,
+    godRayColor: 0xc9a3ff,
+    godRayIntensity: 0.24,
+    mistColor: 0x321e52,
+    mistOpacity: 0.46,
+    moteColorA: 0xc084fc,
     moteColorB: 0xfde047,
     moteCell: 1,
-    petalColor: 0xddd6fe,
+    petalColor: 0xa78bfa,
   },
 };
 
@@ -412,7 +412,9 @@ export function createCourtyardEdgeMist(): EdgeMistHandle {
         float alpha = cloud * edgeX * edgeY * uOpacity;
         if (alpha < 0.008) discard;
 
-        vec3 tint = mix(uColor * 0.72, mix(uColor, vec3(0.95, 0.98, 1.0), 0.35), clamp(s1.r * 0.8 + 0.2, 0.0, 1.0));
+        vec3 inkBase = uColor * 0.42;
+        vec3 mistCrest = mix(uColor * 1.08, vec3(0.66, 0.78, 0.84), 0.28);
+        vec3 tint = mix(inkBase, mistCrest, clamp(s1.r * 0.75 + 0.18, 0.0, 1.0));
         gl_FragColor = vec4(tint, alpha);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -884,8 +886,8 @@ export function createDriftingCourtyardPetals(): DriftingPetalsHandle {
 export const GuochaoFilmicGradeShader = {
   uniforms: {
     tDiffuse: { value: null as THREE.Texture | null },
-    uVignetteStrength: { value: 0.08 },
-    uVignetteColor: { value: new THREE.Color(0x163442) },
+    uVignetteStrength: { value: 0.22 },
+    uVignetteColor: { value: new THREE.Color(0x060b0f) },
     uTintAura: { value: new THREE.Color(0x000000) },
     uTintAuraStrength: { value: 0.0 },
   },
@@ -908,23 +910,28 @@ export const GuochaoFilmicGradeShader = {
       vec4 tex = texture2D(tDiffuse, vUv);
       vec3 col = tex.rgb;
 
-      // Gentle shadow-lift & airy luminance polish (keeps carved stone & shadows crisp, never crushed black!)
-      col = pow(max(vec3(0.0001), col), vec3(0.93));
+      // Dark-Ink Slate Filmic Contrast: anchors deep sumi-e flagstones (never gray wash, never crushed black)
+      col = pow(max(vec3(0.0001), col), vec3(1.04));
 
-      // Subtle Guochao sunlit split-toning: crisp jade-sky shadows + warm golden highlights
+      // Split-toning: cool pine-soot ink shadows + warm antique-gold mineral highlights
       float luma = dot(col, vec3(0.299, 0.587, 0.114));
-      vec3 shadowTint = vec3(0.97, 1.01, 1.03);
-      vec3 highlightTint = vec3(1.03, 1.01, 0.96);
-      col *= mix(shadowTint, highlightTint, smoothstep(0.18, 0.82, luma));
+      vec3 shadowTint = vec3(0.92, 0.99, 1.04);
+      vec3 highlightTint = vec3(1.05, 1.01, 0.94);
+      col *= mix(shadowTint, highlightTint, smoothstep(0.16, 0.78, luma));
 
-      // Gentle vibrance boost (+7%) so golden spells, jade tiles, and cinnabar accents stay luminous
-      col = mix(vec3(luma), col, 1.07);
+      // Selective Dunhuang Mineral Vibrance: keeps low-chroma dark slate restrained while making
+      // cinnabar red, azurite blue, imperial violet & gold particles pop like jewels (+22% chroma!)
+      float cMax = max(col.r, max(col.g, col.b));
+      float cMin = min(col.r, min(col.g, col.b));
+      float chroma = cMax - cMin;
+      float mineralBoost = 1.05 + smoothstep(0.06, 0.36, chroma) * 0.22;
+      col = mix(vec3(luma), col, mineralBoost);
 
-      // Feather-light peripheral depth framing (convert linear uniform color to sRGB to avoid crushing edges black)
+      // Sumi-e peripheral ink-wash depth framing (sRGB space for rich dark slate edges)
       vec3 vigSrgb = pow(max(vec3(0.0001), uVignetteColor), vec3(1.0 / 2.2));
-      vec2 centered = (vUv - 0.5) * vec2(1.08, 1.0);
+      vec2 centered = (vUv - 0.5) * vec2(1.06, 1.0);
       float dist = length(centered);
-      float vig = smoothstep(0.52, 0.98, dist);
+      float vig = smoothstep(0.42, 0.96, dist);
       col = mix(col, vigSrgb, vig * uVignetteStrength);
       col += uTintAura * vig * uTintAuraStrength;
 

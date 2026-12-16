@@ -30,6 +30,9 @@ npm run sim:balance:v1
 # TypeScript 类型检查 + Web 生产构建
 npm run build
 
+# 一键打包 itch.io HTML5 上传包 (dist-itch/wanfa-guizong-html5.zip)
+npm run build:itch
+
 # 生成微信 / 抖音 9:16 零 DOM 原生小游戏工程目录 (dist-minigame/) + Pure-IAA 合规扫描
 npm run build:minigame
 ```
@@ -51,4 +54,6 @@ npm run build:minigame
 | [`docs/04_SKILL_EVOLUTION_AND_CAUSALITY.md`](./docs/04_SKILL_EVOLUTION_AND_CAUSALITY.md) | 技能四层晋升、双法合体超武、AI 三向炼化与七行灵脉因果图路线图 |
 | [`docs/05_VFX_PERF_CAUSALITY_AND_MYRIAD_SWORD.md`](./docs/05_VFX_PERF_CAUSALITY_AND_MYRIAD_SWORD.md) | 特效性能优化、自动降级护航阀、多跳因果 2.0 与「万剑归宗」追踪剑流派规格 |
 | [`docs/06_STAGE_ADDICTION_EXPLORATION_TELEMETRY.md`](./docs/06_STAGE_ADDICTION_EXPLORATION_TELEMETRY.md) | 关卡上瘾机制、探索奇遇与战斗爽感数据埋点规范 |
+| [`docs/08_LAUNCH_QA_AND_COPYRIGHT_GUIDE.md`](./docs/08_LAUNCH_QA_AND_COPYRIGHT_GUIDE.md) | 微信/抖音真机排雷清单、零成本漏斗部署与免费软著提报手册 |
+| [`docs/09_ITCHIO_SUBMISSION_GUIDE.md`](./docs/09_ITCHIO_SUBMISSION_GUIDE.md) | itch.io 零成本上架提交资料、双语详情文案、封面素材与一键打包指南 |
 | [`ARCHITECTURE.md`](./ARCHITECTURE.md) | 代码模块分层与数据驱动拓展指南 |

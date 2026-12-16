@@ -4,11 +4,11 @@ import { SpellCarrier, SpellModifier, SpellRank, SpellSpec, SpellTrigger } from 
  * Current normalized budget version.
  * Spells saved before v2 had run-time `realmLevel` baked into `baseDamage` (causing 15x Lv.1 inflation).
  */
-export const SPELL_BUDGET_VERSION = 2;
+export const SPELL_BUDGET_VERSION = 3;
 
 /**
  * Lv.1 Normalized Target DPS Budget by Spell Rank.
- * Comparable to Lv.1 BUILTIN_SPELLS (sword ~48 DPS, ice ~42 DPS, thunder ~55 DPS, vortex ~44 DPS),
+ * Comparable to Lv.1 BUILTIN_SPELLS (sword ~47 DPS, ice ~42 DPS, thunder ~55 DPS, vortex ~44 DPS),
  * giving Dao Secret Spells a crisp 1.25x~1.85x signature edge without breaking progression!
  */
 const RANK_TARGET_DPS_LV1: Record<SpellRank, number> = {
@@ -18,6 +18,33 @@ const RANK_TARGET_DPS_LV1: Record<SpellRank, number> = {
   鸿蒙仙法: 92,
   创世大道: 108,
 };
+
+/**
+ * Plan A Carrier Cadence Floors & Defaults:
+ * Keeps Custom / Secret Dao spells feeling like weighty T3/T4 signature techniques (3.8s–9.0s)
+ * instead of 1.5s rapid-fire visual noise; DPS is conserved via higher per-cast damage!
+ */
+function resolveCarrierCooldownBand(carrier: SpellCarrier, isGenesis: boolean): { min: number; def: number; max: number } {
+  const genTrim = isGenesis ? 0.3 : 0;
+  switch (carrier) {
+    case 'sword_fan':
+    case 'sword_rain':
+      return { min: 3.8 - genTrim, def: 4.4 - genTrim, max: 7.0 };
+    case 'ice_dragon':
+    case 'frost_wave':
+    case 'chain_nova':
+      return { min: 5.0 - genTrim, def: 5.6 - genTrim, max: 8.5 };
+    case 'flame_vortex':
+    case 'black_hole':
+    case 'meteor_slam':
+      return { min: 6.5 - genTrim, def: 7.2 - genTrim, max: 10.0 };
+    case 'sword_domain':
+    case 'deploy_turret':
+      return { min: 8.0 - genTrim, def: 8.8 - genTrim, max: 11.5 };
+    default:
+      return { min: 4.5 - genTrim, def: 5.4 - genTrim, max: 9.0 };
+  }
+}
 
 /**
  * Estimates expected effective hit multiplier per cast for each 3D carrier so that
@@ -92,13 +119,15 @@ export function balanceSpellDpsBudget(raw: SpellSpec): SpellSpec {
   const isGenesis = rank === '创世大道';
   const devourCount = Math.max(0, Math.min(5, raw.devourCount ?? 0));
 
-  const minCooldown = raw.carrier === 'deploy_turret' ? 4.0 : isGenesis ? 1.45 : 1.65;
+  const cdBand = resolveCarrierCooldownBand(raw.carrier, isGenesis);
   const maxRadius = isGenesis ? 9.2 : 8.4;
   const maxTriggers = isGenesis || devourCount > 0 ? 4 : 3;
 
-  const baseCooldown = Number(Math.max(minCooldown, Math.min(7.5, raw.baseCooldown || 2.8)).toFixed(2));
+  // Map legacy fast cooldowns smoothly into the new carrier rhythm band
+  const rawCd = raw.baseCooldown && raw.baseCooldown > 0 ? raw.baseCooldown * 1.55 : cdBand.def;
+  const baseCooldown = Number(Math.max(cdBand.min, Math.min(cdBand.max, rawCd)).toFixed(2));
   const baseRadius = Number(Math.max(2.8, Math.min(maxRadius, raw.baseRadius || 5.0)).toFixed(1));
-  const baseCount = Math.max(1, Math.min(isGenesis ? 18 : 16, Math.round(raw.baseCount || 1)));
+  const baseCount = Math.max(1, Math.min(isGenesis ? 16 : 14, Math.round(raw.baseCount || 1)));
   const pierce = Math.max(1, Math.min(10, Math.round(raw.pierce || 3)));
   const modifiers = Array.from(new Set(raw.modifiers ?? [])).slice(0, 4);
   const triggers = Array.from(new Set(raw.triggers ?? [])).slice(0, maxTriggers);
@@ -107,10 +136,10 @@ export function balanceSpellDpsBudget(raw: SpellSpec): SpellSpec {
   const effHits = estimateEffectiveHitsPerCast(raw.carrier, baseCount, pierce, baseRadius);
   const modTrigWeight = estimateModifierTriggerWeight(modifiers, triggers);
 
-  // Solve per-hit baseDamage strictly from the conserved Lv.1 DPS envelope
+  // Solve per-hit baseDamage strictly from the conserved Lv.1 DPS envelope (weighty per-cast payoff!)
   const solvedDamage = (rankDps * baseCooldown) / Math.max(0.8, effHits * modTrigWeight);
-  const minDmg = raw.carrier === 'sword_fan' || raw.carrier === 'flame_vortex' ? 18 : 24;
-  const maxDmg = raw.carrier === 'meteor_slam' ? 128 : raw.carrier === 'ice_dragon' ? 92 : 96;
+  const minDmg = raw.carrier === 'sword_fan' || raw.carrier === 'flame_vortex' ? 30 : 40;
+  const maxDmg = raw.carrier === 'meteor_slam' ? 230 : raw.carrier === 'ice_dragon' ? 175 : 185;
   const baseDamage = Math.max(minDmg, Math.min(maxDmg, Math.round(solvedDamage)));
 
   const profile = computeSpellPreviewProfile({
@@ -209,9 +238,9 @@ export function computeSpellPreviewProfile(spell: SpellSpec): SpellPreviewProfil
     spell.modifiers.includes('vortex');
 
   const clampScore = (v: number) => Math.max(42, Math.min(99, Math.round(v)));
-  const burstScore = clampScore(54 + (spell.baseDamage / 95) * 32 + (isBurst ? 12 : 0));
+  const burstScore = clampScore(50 + (spell.baseDamage / 170) * 36 + (isBurst ? 12 : 0));
   const clearScore = clampScore(52 + spell.baseRadius * 4.5 + (isClear ? 14 : 0));
-  const tempoScore = clampScore(96 - spell.baseCooldown * 8.2 + (spell.modifiers.includes('rapid') ? 10 : 0));
+  const tempoScore = clampScore(104 - spell.baseCooldown * 5.8 + (spell.modifiers.includes('rapid') ? 10 : 0));
   const controlScore = clampScore(54 + (isControl ? 28 : 8) + (spell.triggers.includes('on_dash_cast') ? 8 : 0));
   const shieldScore = clampScore(
     55 +

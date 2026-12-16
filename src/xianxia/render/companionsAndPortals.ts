@@ -373,7 +373,7 @@ export function createPrismMirrorVisual(spec?: Pick<TowerSpec, 'range' | 'colorH
   root.add(shadow);
 
   // Bespoke HD-2D Taiji Bronze Prism Mirror from `towers_atlas.png` cell (col=1, row=1)
-  const towersAtlas = loadSpriteTexture('./assets/sprites/towers_atlas.png');
+  const towersAtlas = loadSpriteTexture('./assets/sprites/towers_atlas.webp');
   const spriteGeo = new THREE.PlaneGeometry(4.1, 4.1);
   spriteGeo.translate(0, 2.05, 0);
   setPlaneAtlasCellUv(spriteGeo, 1, 1, 2, 2, 0.012);

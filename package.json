@@ -7,10 +7,14 @@
   "scripts": {
     "dev": "vite --host",
     "build": "tsc --noEmit && vite build",
+    "build:itch": "npm run build && node scripts/build-itch.mjs",
     "build:minigame": "tsc --noEmit && vite build -c vite.minigame.config.ts && node scripts/build-minigame.mjs",
     "build:minigame:web": "npm run build && node scripts/build-minigame.mjs --web-compat",
     "sim:balance": "node scripts/run-sim-balance.mjs",
     "sim:balance:v1": "node scripts/run-sim-balance.mjs --profile=v1_lite",
+    "sim:mc": "node scripts/run-sim-mc.mjs --runs=150",
+    "audit:depth": "node scripts/audit-depth-and-bundle.mjs",
+    "audit:readability": "python scripts/audit-readability.py",
     "cap:sync": "npm run build && npx cap sync android",
     "cap:open:android": "npx cap open android",
     "preview": "vite preview --host"

@@ -10,12 +10,13 @@ import { GuochaoFilmicGradeShader } from './render/atmosphere';
 
 declare const __MINIGAME_NATIVE__: boolean | undefined;
 const COMPILE_MINIGAME_NATIVE = typeof __MINIGAME_NATIVE__ !== 'undefined' && __MINIGAME_NATIVE__ === true;
-import { devourForgeSpell, extractSoulCore, formatSoulCoreLabel } from './ai/spellProvider';
+import { devourForgeSpell, extractSoulCore, formatSoulCoreLabel } from './core/soulCoreOps';
 import { sfx } from './audio';
 import { ELEMENT_META, doesCounter, getTieredElementMultiplier, getWeaknessElement } from './content/elements';
 import {
   BOSS_CATALOG,
   BOSS_SEQUENCE,
+  ENEMY_ARCHETYPES,
   STAGE_CATALOG,
   WAVE_TARGET_LEVELS,
   XP_TABLE,
@@ -56,15 +57,18 @@ import {
 } from './content/swordArchetype';
 import { TOWER_CATALOG } from './content/towers';
 import { rollUpgrades } from './content/upgrades';
-import { autoPilot } from './core/autoPilot';
 import {
+  ELITE_MIN_BASE_HP,
+  PER_CYCLE_CD_REFUND_CAP_RATIO,
   computeAdaptiveBossCap,
   computeBossWaveMultiplier,
   computeChapterGateDamageMult,
   computeChapterRecPower,
+  computeDynamicCdTickRate,
   computeEliteHpMultiplier,
   computeMineDynamicHpMult,
   computeQualityDensityProfile,
+  computeSlotMinCooldownFloor,
   computeWaveMinionHpScale,
   computeWaveXpDropChance,
   getWaveXpBudget,
@@ -72,7 +76,7 @@ import {
 import { CAUSAL_RULE_BITS, CausalEventSlot, CausalScheduler } from './core/causalScheduler';
 import { spellCodex } from './core/codex';
 import { compendium } from './core/compendium';
-import { createSeededRng } from './core/seedCodec';
+import { createSeededRng } from './core/prng';
 import {
   ElementalFieldEngine,
   FIELD_CENTER_X,
@@ -130,6 +134,7 @@ import {
   ElementalReactionSpec,
   EquippedSpellSlot,
   FieldEventHud,
+  FocusTargetHud,
   FusionRecipeId,
   GameHudSnapshot,
   IcdGroup,
@@ -384,6 +389,12 @@ interface Minion {
   uvOffsetY: number;
   color: THREE.Color;
   hornColor: THREE.Color;
+  /** Zero-GC balance telemetry lifecycle fields (spawn->firstHit->death) */
+  spawnElapsed: number;
+  firstHitElapsed: number;
+  hitCount: number;
+  totalDmgTaken: number;
+  hadReactionHit: boolean;
 }
 
 interface BossState {
@@ -591,6 +602,7 @@ interface ActiveAreaEffect {
   triggers: SpellTrigger[];
   triggered?: boolean;
   empowered?: boolean; // e.g., Black Hole devoured a Fire Tornado!
+  isCapstoneCast?: boolean;
   disposed?: boolean;
 }
 
@@ -650,6 +662,9 @@ const MAX_DEBRIS = 520;
 const MAX_XP = 420;
 const MAX_PROJECTILES = 340;
 const MAX_ACTIVE_TOWERS = 5;
+const TOWER_MAX_CHARGE_CAP = 3;
+const TOWER_RECHARGE_PERIOD_SEC = 18.0;
+const ENEMY_NAME_BY_ID = new Map<string, string>(ENEMY_ARCHETYPES.map((a) => [a.id, a.name]));
 
 function distPointToSegment(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
   const abx = bx - ax;
@@ -999,7 +1014,7 @@ export class Xianxia3DEngine {
   private ultKillsAccum = 0;
   private pendingDoubleLevelJackpot = false;
   private pendingChestJackpotBonusCards: UpgradeSpec[] = [];
-  private pendingChestJackpotExtraRolls = 0;
+  private pendingChestBountyKind: 'none' | 'san_hua' | 'wu_qi' = 'none';
   private activeRollForceHighRarity = false;
   // Round 14: Guardian Spirit Beast, Space-Geometry Portals & Competitive Trials
   private beastCooldownLeft = 0;
@@ -1037,6 +1052,7 @@ export class Xianxia3DEngine {
   private weeklyAffixLabels: string[] = [];
   private weeklyBossSpawned = false;
   private unsubFeelTelemetry: (() => void) | null = null;
+  private balanceSnapTimer = 0;
   private endlessMode = false;
   private onTitleScreen = false;
   private level = 1;
@@ -1052,6 +1068,8 @@ export class Xianxia3DEngine {
   private waveEliteSpawned = 0;
   private waveQiNodeSpawned = 0;
   private globalDamageMult = 1.0;
+  /** Plan A additive in-run damage bonus pool (cards, oaths, chest bounties) kept separate from meta chassis! */
+  private inRunDamageAddPct = 0;
 
   // Ultimate Charge, Branch Evolution, Fusions & Cursed Oaths
   private ultimateCharge = 0;
@@ -1065,10 +1083,16 @@ export class Xianxia3DEngine {
   private activeOaths: CursedOathId[] = [];
   private oathTags: string[] = [];
   private oathRadiusMult = 1.0;
-  private oathCdMult = 1.0;
+  /** Additive static haste from Lv.8 breakthrough (+0.08) & Lone Blade (+0.25); fed into Gate 1 cap! */
+  private extraStaticHaste = 0;
+  /** Cooldown penalty multiplier from Heavy Cast oath (1.30x). */
+  private heavyCastCdMult = 1.0;
   private oathLastStand = false;
   // Lv.4 Causal Imprints & 4-Tier Heavenly Phenomenon runtime timers
-  private lv4SwordCdRefundAt = -10;
+  private lv4SwordMomentumStacks = 0;
+  private lv4SwordMomentumAt = -10;
+  private lastCausalCdRefundAt = -10;
+  private lastGenCycleCdRefundAt = -10;
   private lv4LightningVolleyCd = 0;
   private lv4VortexBurnCounter = 0;
   private causalTierReached: CausalTierLevel = 0;
@@ -1103,6 +1127,7 @@ export class Xianxia3DEngine {
   private orbitAngle = 0;
   private orbitHitCooldown = new Map<number, number>();
   private towerCharges = 2;
+  private towerRechargeTimer = 18.0;
   private selectedTowerKind: TowerKind = 'thunder_pagoda';
   private unlockedTowers: TowerKind[] = ['thunder_pagoda'];
   private pickedUpgradeIds: string[] = [];
@@ -1208,7 +1233,7 @@ export class Xianxia3DEngine {
     this.renderer.shadowMap.enabled = !this.miniGameNative;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = this.miniGameNative ? 1.34 : 1.26;
+    this.renderer.toneMappingExposure = this.miniGameNative ? 1.2 : 1.12;
     this.renderer.info.autoReset = false;
 
     // PERF-04: Gracefully suspend/resume WebGL on mobile background eviction
@@ -1239,7 +1264,7 @@ export class Xianxia3DEngine {
         const envScene = new RoomEnvironment();
         this.envRT = pmrem.fromScene(envScene, 0.04);
         this.scene.environment = this.envRT.texture;
-        this.scene.environmentIntensity = 1.42;
+        this.scene.environmentIntensity = 1.05;
         envScene.dispose();
         pmrem.dispose();
       } catch {
@@ -1251,9 +1276,9 @@ export class Xianxia3DEngine {
       this.composer.addPass(new RenderPass(this.scene, this.camera));
       this.bloomPass = new UnrealBloomPass(
         new THREE.Vector2(Math.max(1, Math.floor(1280 * 0.5)), Math.max(1, Math.floor(720 * 0.5))),
-        0.36,
-        0.38,
-        0.85
+        0.44,
+        0.42,
+        0.82
       );
       this.composer.addPass(this.bloomPass);
       this.composer.addPass(new OutputPass());
@@ -1312,7 +1337,7 @@ export class Xianxia3DEngine {
     minionQuadGeo.setAttribute('aSquash', this.minionSquashAttr);
 
     const minionAtlasTex = polishSpriteTexture(
-      loadSpriteTexture('./assets/sprites/minions_atlas.png'),
+      loadSpriteTexture('./assets/sprites/minions_atlas.webp'),
       this.renderer
     );
     const minionSpriteMat = createShanhaiMinionAtlasMaterial(minionAtlasTex);
@@ -1369,6 +1394,7 @@ export class Xianxia3DEngine {
     this.scene.add(this.projMesh);
 
     this.glowBursts = new GlowBurstSystem(this.dpr);
+    this.scene.add(this.glowBursts.inkPoints);
     this.scene.add(this.glowBursts.points);
     // Single-DC Instanced VFX Pools (66 DC -> 4 DC!)
     this.slashArcs = new InstancedSlashArcPool(this.scene, 28);
@@ -1483,6 +1509,11 @@ export class Xianxia3DEngine {
       uvOffsetY: 0.508,
       color: new THREE.Color(0xb91c1c),
       hornColor: new THREE.Color(0xffa94d),
+      spawnElapsed: 0,
+      firstHitElapsed: -1,
+      hitCount: 0,
+      totalDmgTaken: 0,
+      hadReactionHit: false,
     }));
 
     this.debris = Array.from({ length: MAX_DEBRIS }, () => ({
@@ -1687,6 +1718,7 @@ export class Xianxia3DEngine {
 
   public continueEndless(): void {
     if (!this.ended || this.runMode !== 'stage') return;
+    const prevWave = this.wave;
     this.endlessMode = true;
     this.ended = false;
     this.paused = false;
@@ -1699,6 +1731,13 @@ export class Xianxia3DEngine {
     this.gateHp = Math.min(this.gateMaxHp, this.gateHp + Math.round(this.gateMaxHp * 0.35));
     platform.setKeepScreenOn(true);
     feelTelemetry.resumeEndless();
+    feelTelemetry.onWaveAdvance(
+      prevWave,
+      this.wave,
+      this.level,
+      this.getEffectiveDamageMult(),
+      this.buildSlotLevelsSnapshot()
+    );
     sfx.playBreakthrough();
     this.addPop(this.heroX, 3.6, this.heroZ, '🔥 无尽试炼开启 · 妖潮倍增!', '#fb923c', 1.32, 'synergy');
     this.events.onToast('🔥 无尽试炼已开启！全图大妖轮番登场，挑战极限波次！');
@@ -1740,7 +1779,6 @@ export class Xianxia3DEngine {
     this.bossGateShieldGrace = 0;
     this.runStartElapsed = this.elapsed;
     this.bossSpawnElapsed = this.elapsed;
-    autoPilot.reset();
     platform.setKeepScreenOn(true);
 
     this.heroX = this.routeAHeroX;
@@ -1782,11 +1820,12 @@ export class Xianxia3DEngine {
     this.wave = 1;
     this.waveTimer = 0;
     this.spawnAccum = 0;
-    this.burstTimer = 11.0;
+    this.burstTimer = 14.0;
     this.bossSpawnedForWave = 0;
     this.waveEliteSpawned = 0;
     this.waveQiNodeSpawned = 0;
     this.globalDamageMult = mb.damageMult;
+    this.inRunDamageAddPct = 0;
 
     this.ultimateCharge = Math.min(100, Math.max(0, mb.startingUltCharge));
     this.ultimateActiveLeft = 0;
@@ -1809,7 +1848,10 @@ export class Xianxia3DEngine {
     this.synergyCounts = {};
     this.triTowerActivated = false;
     this.shieldBreakMult = 1.0;
-    this.lv4SwordCdRefundAt = -10;
+    this.lv4SwordMomentumStacks = 0;
+    this.lv4SwordMomentumAt = -10;
+    this.lastCausalCdRefundAt = -10;
+    this.lastGenCycleCdRefundAt = -10;
     this.lv4LightningVolleyCd = 0;
     this.lv4VortexBurnCounter = 0;
     this.causalTierReached = 0;
@@ -1833,7 +1875,8 @@ export class Xianxia3DEngine {
     this.activeOaths = [];
     this.oathTags = [];
     this.oathRadiusMult = 1.0;
-    this.oathCdMult = 1.0;
+    this.extraStaticHaste = 0;
+    this.heavyCastCdMult = 1.0;
     this.oathLastStand = false;
     const stageSpec = getStageSpec(this.currentStageId);
     this.terrainTimer = 6.5;
@@ -1853,7 +1896,7 @@ export class Xianxia3DEngine {
     this.ultKillsAccum = 0;
     this.pendingDoubleLevelJackpot = false;
     this.pendingChestJackpotBonusCards = [];
-    this.pendingChestJackpotExtraRolls = 0;
+    this.pendingChestBountyKind = 'none';
     this.activeRollForceHighRarity = false;
     this.portalsUnlocked = false;
     this.portalVisual.setVisible(false);
@@ -1864,7 +1907,7 @@ export class Xianxia3DEngine {
     this.beastReadyFlashLeft = 0;
     this.beastVisual.setBeast(mb.primaryBeastId);
     this.beastCooldownLeft = mb.primaryBeastId
-      ? Math.max(1.8, BEAST_SPECS[mb.primaryBeastId].activeIntervalSec * 0.45)
+      ? Math.max(3.5, BEAST_SPECS[mb.primaryBeastId].activeIntervalSec * 0.5)
       : 0;
     if (this.runMode === 'mine') {
       this.dungeonTimerLeft = MINE_DURATION_SEC;
@@ -1901,6 +1944,7 @@ export class Xianxia3DEngine {
     this.orbitSwordCount = 2;
     this.syncOrbitSwords();
     this.towerCharges = mb.bonusTowerCharges;
+    this.towerRechargeTimer = 18.0;
     this.towerDurationMult = mb.towerDurationMult;
     this.selectedTowerKind = 'thunder_pagoda';
     this.unlockedTowers = mb.bonusTowerCharges > 0 ? ['thunder_pagoda'] : [];
@@ -1971,7 +2015,7 @@ export class Xianxia3DEngine {
       this.customSpell = this.cloneSpec(pendingTrial.spell);
       const trialSlot = this.makeSlot('custom', this.cloneSpec(this.customSpell), 0.3, true);
       trialSlot.level = 2;
-      trialSlot.maxCooldown = computeScaledCooldown(trialSlot.spec, 2, false, this.realmCdMult);
+      trialSlot.maxCooldown = this.computeSlotMaxCooldown(trialSlot);
       this.spellSlots.push(trialSlot);
       this.events.onToast(`📜 偷学玉简神通《${pendingTrial.spell.name}》已载入本局免费试玩！`);
     } else {
@@ -2006,12 +2050,12 @@ export class Xianxia3DEngine {
     const rng = this.runMode === 'weekly_trial' && this.weeklyRng ? this.weeklyRng : Math.random;
     const initCount =
       this.runMode === 'mine'
-        ? 38
+        ? 28
         : this.runMode === 'boss_trial'
           ? 8
           : this.runMode === 'tower'
-            ? 16
-            : 20;
+            ? 14
+            : 10;
     for (let i = 0; i < initCount; i++) {
       this.spawnMinion(6 + rng() * 22, (rng() - 0.5) * 20);
     }
@@ -2075,8 +2119,18 @@ export class Xianxia3DEngine {
     initialCd: number,
     unlocked = true
   ): EquippedSpellSlot {
-    const maxCd = computeScaledCooldown(spec, 1, false, this.realmCdMult * this.oathCdMult);
-    return { slotKey, spec, level: 1, cooldownLeft: initialCd, maxCooldown: maxCd, unlocked };
+    const slot: EquippedSpellSlot = {
+      slotKey,
+      spec,
+      level: 1,
+      cooldownLeft: initialCd,
+      maxCooldown: spec.baseCooldown,
+      unlocked,
+      castCount: 0,
+      refundedThisCycle: 0,
+    };
+    slot.maxCooldown = this.computeSlotMaxCooldown(slot);
+    return slot;
   }
 
   private clearDynamicMeshes(): void {
@@ -2276,7 +2330,11 @@ export class Xianxia3DEngine {
     this.scene.traverse((obj) => {
       if (obj instanceof THREE.DirectionalLight && obj.userData.isPrimaryShadowLight) {
         obj.castShadow = allowShadows;
-      } else if (obj instanceof THREE.Points && obj !== this.glowBursts.points) {
+      } else if (
+        obj instanceof THREE.Points &&
+        obj !== this.glowBursts.points &&
+        obj !== this.glowBursts.inkPoints
+      ) {
         obj.visible = !isEco;
       } else if (refreshMaterials && obj instanceof THREE.Mesh) {
         const mat = obj.material;
@@ -2337,16 +2395,51 @@ export class Xianxia3DEngine {
     this.pushHud();
   }
 
+  private computeSlotMaxCooldown(slot: EquippedSpellSlot): number {
+    return computeScaledCooldown(
+      slot.spec,
+      slot.level,
+      false,
+      this.realmCdMult,
+      slot.branch,
+      slot.ascendStacks ?? 0,
+      this.extraStaticHaste,
+      this.heavyCastCdMult
+    );
+  }
+
+  /**
+   * Plan A Gate 3: Unified proportional cooldown refund with a strict 25% per-cycle cap
+   * and per-slot physical minimum floor so heavy skills never collapse to 0.25s spam.
+   */
+  private refundSlotCooldown(slot: EquippedSpellSlot, pctOfMax: number): void {
+    if (!slot.unlocked || pctOfMax <= 0) return;
+    const maxBudget = slot.maxCooldown * PER_CYCLE_CD_REFUND_CAP_RATIO;
+    const used = slot.refundedThisCycle ?? 0;
+    const budgetLeft = Math.max(0, maxBudget - used);
+    if (budgetLeft <= 0.001) return;
+
+    const floor = computeSlotMinCooldownFloor(slot.spec.baseCooldown);
+    if (slot.cooldownLeft <= floor) return;
+
+    const desired = slot.maxCooldown * pctOfMax;
+    const actual = Math.min(desired, budgetLeft, slot.cooldownLeft - floor);
+    if (actual > 0.001) {
+      slot.cooldownLeft -= actual;
+      slot.refundedThisCycle = used + actual;
+    }
+  }
+
+  private refundAllSlotsCooldown(pctOfMax: number): void {
+    if (pctOfMax <= 0) return;
+    for (let i = 0; i < this.spellSlots.length; i++) {
+      this.refundSlotCooldown(this.spellSlots[i], pctOfMax);
+    }
+  }
+
   private recomputeAllSlotCooldowns(): void {
     for (const slot of this.spellSlots) {
-      slot.maxCooldown = computeScaledCooldown(
-        slot.spec,
-        slot.level,
-        this.inDomainBuff,
-        this.realmCdMult * this.oathCdMult,
-        slot.branch,
-        slot.ascendStacks ?? 0
-      );
+      slot.maxCooldown = this.computeSlotMaxCooldown(slot);
       slot.cooldownLeft = Math.min(slot.cooldownLeft, slot.maxCooldown);
     }
   }
@@ -2381,14 +2474,7 @@ export class Xianxia3DEngine {
     const newSlot = this.makeSlot('custom', this.cloneSpec(spell), 0, true);
     newSlot.level = keptLevel;
     newSlot.ascendStacks = keptAscend;
-    newSlot.maxCooldown = computeScaledCooldown(
-      newSlot.spec,
-      newSlot.level,
-      this.inDomainBuff,
-      this.realmCdMult * this.oathCdMult,
-      newSlot.branch,
-      keptAscend
-    );
+    newSlot.maxCooldown = this.computeSlotMaxCooldown(newSlot);
     if (existingIdx >= 0) {
       this.spellSlots[existingIdx] = newSlot;
     } else {
@@ -2423,14 +2509,7 @@ export class Xianxia3DEngine {
     const evolved = devourForgeSpell(slot.spec, material, this.level);
     slot.spec = this.cloneSpec(evolved);
     slot.level += 1;
-    slot.maxCooldown = computeScaledCooldown(
-      slot.spec,
-      slot.level,
-      this.inDomainBuff,
-      this.realmCdMult * this.oathCdMult,
-      slot.branch,
-      slot.ascendStacks ?? 0
-    );
+    slot.maxCooldown = this.computeSlotMaxCooldown(slot);
     slot.cooldownLeft = 0;
     this.customSpell = this.cloneSpec(evolved);
 
@@ -2589,9 +2668,6 @@ export class Xianxia3DEngine {
 
   public setAutoPilot(enabled: boolean): void {
     this.autoPilotEnabled = Boolean(enabled);
-    if (!this.autoPilotEnabled) {
-      autoPilot.reset();
-    }
     this.pushHud();
   }
 
@@ -2692,14 +2768,7 @@ export class Xianxia3DEngine {
     if (branchId === 'sword_myriad') {
       slot.spec.trajectory = 'seek_chain';
     }
-    slot.maxCooldown = computeScaledCooldown(
-      slot.spec,
-      slot.level,
-      this.inDomainBuff,
-      this.realmCdMult * this.oathCdMult,
-      slot.branch,
-      slot.ascendStacks ?? 0
-    );
+    slot.maxCooldown = this.computeSlotMaxCooldown(slot);
     slot.cooldownLeft = Math.min(slot.cooldownLeft, slot.maxCooldown);
     if (slotKey !== 'custom') {
       compendium.recordBranch(branchId as SkillBranchId);
@@ -2729,7 +2798,7 @@ export class Xianxia3DEngine {
 
   private addUltimateChargeInternal(delta: number): void {
     if (this.ultimateActiveLeft > 0) return;
-    const mult = (this.oathLastStand ? 1.6 : 1.0) * this.dualResonanceBonuses.ultChargeMult;
+    const mult = (this.oathLastStand ? 1.45 : 1.0) * this.dualResonanceBonuses.ultChargeMult;
     const prev = this.ultimateCharge;
     this.ultimateCharge = Math.min(100, this.ultimateCharge + delta * mult);
     if (prev < 100 && this.ultimateCharge >= 100) {
@@ -2742,7 +2811,7 @@ export class Xianxia3DEngine {
     sfx.unlock();
     if (this.paused || this.ended || this.onTitleScreen) return;
     if (this.ultimateCharge < 100) {
-      this.events.onToast(`☯ 太极剑心蓄能 ${Math.floor(this.ultimateCharge)}%，斩妖/因果/踩聚灵阵眼可快速蓄满！`);
+      this.events.onToast(`☯ 太极剑心蓄能 ${Math.floor(this.ultimateCharge)}%，斩妖、触发因果或点戳聚灵阵眼可快速蓄满！`);
       return;
     }
 
@@ -2785,7 +2854,7 @@ export class Xianxia3DEngine {
     }
 
     // Full-screen 3-zone Sky Sword Rain barrage
-    const ultDmg = Math.round((85 + this.level * 18) * this.getEffectiveDamageMult() * 1.4);
+    const ultDmg = Math.round((85 + this.level * 18) * this.getEffectiveDamageMult() * 1.25);
     for (const [rx, rz] of [
       [-1, -3.2],
       [9, 2.8],
@@ -2817,7 +2886,7 @@ export class Xianxia3DEngine {
     }
 
     this.addPop(this.heroX, 3.8, this.heroZ, '☯ 太极剑心 · 剑仙真身降临!', '#fde047', 1.42, 'boss_counter');
-    this.events.onToast('✨ 剑仙真身开启 6 秒：12 护体剑、攻速 ×2、伤害 +40%！');
+    this.events.onToast('✨ 剑仙真身开启 6 秒：10 护体剑、急速 +50%、伤害 +35%！');
     this.pushHud();
   }
 
@@ -2904,7 +2973,7 @@ export class Xianxia3DEngine {
     sfx.unlock();
     if (this.paused || this.ended || this.onTitleScreen) return this.selectedTowerKind;
     if (this.unlockedTowers.length <= 1) {
-      this.events.onToast('⛩️ 升级解锁「寒冰封魔坛」或「剑意残碑」后可按 R 自由切塔！');
+      this.events.onToast('⛩️ 升级解锁「寒冰聚灵坛」或「诛仙剑碑」后可点击切塔自由混搭！');
       return this.selectedTowerKind;
     }
     const idx = this.unlockedTowers.indexOf(this.selectedTowerKind);
@@ -3013,8 +3082,8 @@ export class Xianxia3DEngine {
       this.dashDirZ = 0;
     }
     this.dashTimer = 0.26;
-    this.dashCooldown = 1.4;
-    this.heroInvuln = 0.48;
+    this.dashCooldown = 2.2;
+    this.heroInvuln = Math.max(this.heroInvuln, 0.28);
     this.perfectDashTriggeredThisDash = false;
 
     const waveHex = this.dashElement ? ELEMENT_META[this.dashElement].colorHex : 0x7ef9ff;
@@ -3046,11 +3115,12 @@ export class Xianxia3DEngine {
   }
 
   private checkPerfectDashCondition(): boolean {
-    // Route A: Any active Boss telegraph threatens the stationary Sanctuary or battlefield — timely parry counters it!
+    // Route A: Tight reactive parry window on impending Boss telegraph or close encroaching minions (prevents spam)
     for (let i = this.telegraphs.length - 1; i >= 0; i--) {
       const tg = this.telegraphs[i];
-      const nearHero = Math.hypot(tg.x - this.heroX, tg.z - this.heroZ) <= tg.radius + 5.5;
-      if (nearHero || tg.timer / Math.max(0.1, tg.duration) >= 0.25) {
+      const prog = tg.timer / Math.max(0.1, tg.duration);
+      const nearHero = Math.hypot(tg.x - this.heroX, tg.z - this.heroZ) <= tg.radius + 4.5;
+      if ((nearHero && prog >= 0.35) || prog >= 0.55) {
         return true;
       }
     }
@@ -3058,9 +3128,9 @@ export class Xianxia3DEngine {
       return true;
     }
     let nearbyCount = 0;
-    this.minionGrid.queryRadius(this.heroX + 2.2, this.heroZ, 8.2, (idx) => {
+    this.minionGrid.queryRadius(this.heroX + 2.0, this.heroZ, 6.5, (idx) => {
       const m = this.minions[idx];
-      if (m.alive && !m.dying && Math.hypot(m.x - this.heroX, m.z - this.heroZ) <= 8.2) {
+      if (m.alive && !m.dying && Math.hypot(m.x - this.heroX, m.z - this.heroZ) <= 6.5) {
         nearbyCount++;
         if (nearbyCount >= 2) return true;
       }
@@ -3068,15 +3138,16 @@ export class Xianxia3DEngine {
     return nearbyCount >= 2;
   }
 
-  /** ⚡「极限身法 · 剑意反斩」: 0.04s hitstop, 8 homing counter blades, 1.2s invuln, 50% dash CD refund & 3s Surge! */
+  /** ⚡「剑意破招 · 精准反斩」: 0.04s hitstop, 8 homing counter blades, 0.45s guard i-frame, 1.8s CD & 2.4s Surge! */
   private activatePerfectDashCounter(): void {
     if (this.perfectDashTriggeredThisDash) return;
     this.perfectDashTriggeredThisDash = true;
     this.hitStopTimer = Math.max(this.hitStopTimer, 0.04);
-    this.heroInvuln = Math.max(this.heroInvuln, 1.2);
-    this.dashCooldown = Math.min(this.dashCooldown, 0.7);
-    this.perfectDashBuffLeft = 3.0;
-    this.addUltimateChargeInternal(15);
+    // P0-1 Fix: strictly keep guard i-frame (0.45s) << parry cooldown (1.8s) to eliminate permanent-invuln exploit!
+    this.heroInvuln = Math.max(this.heroInvuln, 0.45);
+    this.dashCooldown = Math.min(this.dashCooldown, 1.8);
+    this.perfectDashBuffLeft = 2.4;
+    this.addUltimateChargeInternal(10);
     feelTelemetry.recordPerfectDash(this.telegraphs.length > 0 ? 'boss' : 'minion');
     if (this.boss && this.boss.alive) {
       if (this.boss.spec.id === 'sword_fiend') {
@@ -3107,9 +3178,7 @@ export class Xianxia3DEngine {
     });
 
     const counterElem: ElementType = this.dashElement ?? 'metal';
-    const counterDmg = Math.round(
-      (58 + this.level * 14) * this.globalDamageMult * this.getCausalDamageMult() * 1.3
-    );
+    const counterDmg = Math.round((58 + this.level * 14) * this.getEffectiveDamageMult());
     for (let k = 0; k < 8; k++) {
       const ang = (k / 8) * Math.PI * 2;
       this.spawnProjectile({
@@ -3287,14 +3356,7 @@ export class Xianxia3DEngine {
         if (slot) {
           slot.unlocked = true;
           slot.level += delta;
-          slot.maxCooldown = computeScaledCooldown(
-            slot.spec,
-            slot.level,
-            this.inDomainBuff,
-            this.realmCdMult * this.oathCdMult,
-            slot.branch,
-            slot.ascendStacks ?? 0
-          );
+          slot.maxCooldown = this.computeSlotMaxCooldown(slot);
           // Queue irreversible Lv.3 A/B Branch Evolution modal for core slots (queue supports multi-slot upgrades!)
           this.enqueuePendingBranchIfReady(slot);
         }
@@ -3303,14 +3365,7 @@ export class Xianxia3DEngine {
         const slot = this.spellSlots.find((s) => s.slotKey === slotKey);
         if (slot && slot.unlocked) {
           slot.level += delta;
-          slot.maxCooldown = computeScaledCooldown(
-            slot.spec,
-            slot.level,
-            this.inDomainBuff,
-            this.realmCdMult * this.oathCdMult,
-            slot.branch,
-            slot.ascendStacks ?? 0
-          );
+          slot.maxCooldown = this.computeSlotMaxCooldown(slot);
           this.enqueuePendingBranchIfReady(slot);
         }
       },
@@ -3335,14 +3390,7 @@ export class Xianxia3DEngine {
         if (slot && !slot.unlocked) {
           slot.unlocked = true;
           slot.cooldownLeft = 0.08;
-          slot.maxCooldown = computeScaledCooldown(
-            slot.spec,
-            slot.level,
-            this.inDomainBuff,
-            this.realmCdMult * this.oathCdMult,
-            slot.branch,
-            slot.ascendStacks ?? 0
-          );
+          slot.maxCooldown = this.computeSlotMaxCooldown(slot);
           compendium.recordSpellUnlock(slotKey);
           this.recomputeDualResonances();
           this.addPop(
@@ -3373,7 +3421,7 @@ export class Xianxia3DEngine {
         if (slot) slot.spec.trajectory = traj;
       },
       addOrbitSwords: (delta) => {
-        this.orbitSwordCount = Math.min(12, this.orbitSwordCount + delta);
+        this.orbitSwordCount = Math.min(6, this.orbitSwordCount + delta);
         this.syncOrbitSwords();
       },
       grantTurretCharges: (delta) => {
@@ -3398,7 +3446,7 @@ export class Xianxia3DEngine {
         this.freeForgesLeft += delta;
       },
       boostGlobalDamage: (mult) => {
-        this.globalDamageMult *= mult;
+        this.inRunDamageAddPct += Math.max(0, mult - 1);
       },
       enableDashElement: (el) => {
         this.dashElement = el;
@@ -3430,14 +3478,7 @@ export class Xianxia3DEngine {
           customSlot ?? unlockedList[Math.floor(Math.random() * Math.max(1, unlockedList.length))];
         if (target) {
           target.level += delta;
-          target.maxCooldown = computeScaledCooldown(
-            target.spec,
-            target.level,
-            this.inDomainBuff,
-            this.realmCdMult * this.oathCdMult,
-            target.branch,
-            target.ascendStacks ?? 0
-          );
+          target.maxCooldown = this.computeSlotMaxCooldown(target);
           this.enqueuePendingBranchIfReady(target);
         }
       },
@@ -3449,52 +3490,42 @@ export class Xianxia3DEngine {
       this.activeRollForceHighRarity = false;
       if (this.pendingDoubleLevelJackpot) {
         this.pendingDoubleLevelJackpot = false;
-        const unlocked = this.spellSlots.filter((s) => s.unlocked);
-        if (unlocked.length > 0) {
-          const bonusSlot = unlocked[Math.floor(Math.random() * unlocked.length)];
+        const preferred = up.targetSlot
+          ? this.spellSlots.find((s) => s.slotKey === up.targetSlot && s.unlocked)
+          : undefined;
+        const fallback = this.spellSlots.find((s) => s.unlocked && s.level < 5);
+        const bonusSlot = preferred && preferred.level < 5 ? preferred : fallback;
+        if (bonusSlot) {
           bonusSlot.level += 1;
-          bonusSlot.maxCooldown = computeScaledCooldown(
-            bonusSlot.spec,
-            bonusSlot.level,
-            this.inDomainBuff,
-            this.realmCdMult * this.oathCdMult,
-            bonusSlot.branch,
-            bonusSlot.ascendStacks ?? 0
-          );
+          bonusSlot.maxCooldown = this.computeSlotMaxCooldown(bonusSlot);
           this.enqueuePendingBranchIfReady(bonusSlot);
           this.addPop(this.heroX, 4.0, this.heroZ, `🌟 顿悟双升：${bonusSlot.spec.name} 额外 +1 重!`, '#fde047', 1.24, 'synergy');
+        } else {
+          this.inRunDamageAddPct += 0.15;
+          this.addPop(this.heroX, 4.0, this.heroZ, '🌟 顿悟灵魄：全伤害永久 +15%!', '#fde047', 1.24, 'synergy');
         }
       }
 
-      // Honor Chest Roulette Jackpot extraPicks (三花聚顶 3连 / 五气朝元 5连)!
-      if (this.pendingChestJackpotBonusCards.length > 0) {
-        const bonusCards = this.pendingChestJackpotBonusCards.filter((c) => c.id !== up.id && !c.isCursed);
-        const extraRolls = this.pendingChestJackpotExtraRolls;
+      // Plan A Restrained Chest Roulette (三花聚顶 = 1 card + spirit/stone/ult bounty; 五气朝元 = 2 cards + bounty!)
+      if (this.pendingChestBountyKind !== 'none') {
+        const kind = this.pendingChestBountyKind;
+        const extraCandidates = this.pendingChestJackpotBonusCards.filter((c) => c.id !== up.id && !c.isCursed);
+        this.pendingChestBountyKind = 'none';
         this.pendingChestJackpotBonusCards = [];
-        this.pendingChestJackpotExtraRolls = 0;
 
-        let sweptCount = 0;
-        for (const extraCard of bonusCards) {
-          this.applyUpgrade(extraCard, true);
-          sweptCount += 1;
-        }
-        if (extraRolls > 0) {
-          const bonusWave = rollUpgrades(
-            this.getUpgradeBuildState(),
-            extraRolls,
-            [up.id, ...bonusCards.map((c) => c.id)],
-            { forceHighRarity: true, fusionWeightMult: this.forkFusionWeightMult }
-          );
-          for (const extraCard of bonusWave) {
-            if (!extraCard.isCursed) {
-              this.applyUpgrade(extraCard, true);
-              sweptCount += 1;
-            }
-          }
-        }
-        if (sweptCount > 0) {
-          const label = extraRolls > 0 ? `🌈 五气朝元 · 额外连收 ${sweptCount} 项天胡神通!` : `🌟 三花聚顶 · 同批 ${sweptCount + 1} 项仙法全收!`;
+        this.inRunDamageAddPct += 0.18;
+        this.addUltimateChargeInternal(40);
+        const bonusStones = kind === 'wu_qi' ? 35 : 25;
+        sectMeta.grantStones(bonusStones);
+
+        if (kind === 'wu_qi' && extraCandidates.length > 0) {
+          this.applyUpgrade(extraCandidates[0], true);
+          const label = `🌈 五气朝元 · 再收「${extraCandidates[0].title}」+ 灵魄伤+18% · 💎+${bonusStones}!`;
           this.addPop(this.heroX, 4.2, this.heroZ, label, '#fde047', 1.32, 'boss_counter');
+          this.events.onToast(label);
+        } else {
+          const label = `🌟 三花聚顶 · 灵魄全伤 +18% · 剑心 +40% · 💎+${bonusStones}!`;
+          this.addPop(this.heroX, 4.2, this.heroZ, label, '#fde047', 1.3, 'boss_counter');
           this.events.onToast(label);
         }
       }
@@ -3506,32 +3537,24 @@ export class Xianxia3DEngine {
    * Applies an entire level-up batch ("看广告全都要") cleanly once without double-applying Chest Jackpot bonus cards.
    */
   public applyAllUpgrades(choices: UpgradeSpec[]): void {
-    const extraRolls = this.pendingChestJackpotExtraRolls;
+    const chestKind = this.pendingChestBountyKind;
+    this.pendingChestBountyKind = 'none';
     this.pendingChestJackpotBonusCards = [];
-    this.pendingChestJackpotExtraRolls = 0;
 
     for (let i = 0; i < choices.length; i++) {
       this.applyUpgrade(choices[i], i > 0);
     }
-    if (extraRolls > 0) {
-      const bonusWave = rollUpgrades(
-        this.getUpgradeBuildState(),
-        extraRolls,
-        choices.map((c) => c.id),
-        { forceHighRarity: true, fusionWeightMult: this.forkFusionWeightMult }
-      );
-      let swept = 0;
-      for (const extraCard of bonusWave) {
-        if (!extraCard.isCursed) {
-          this.applyUpgrade(extraCard, true);
-          swept += 1;
-        }
-      }
-      if (swept > 0) {
-        const label = `🌈 五气朝元 · 额外连收 ${swept} 项天胡神通!`;
-        this.addPop(this.heroX, 4.2, this.heroZ, label, '#fde047', 1.32, 'boss_counter');
-        this.events.onToast(label);
-      }
+    if (chestKind !== 'none') {
+      this.inRunDamageAddPct += 0.18;
+      this.addUltimateChargeInternal(40);
+      const bonusStones = chestKind === 'wu_qi' ? 35 : 25;
+      sectMeta.grantStones(bonusStones);
+      const label =
+        chestKind === 'wu_qi'
+          ? `🌈 五气朝元赐福 · 灵魄全伤 +18% · 剑心 +40% · 💎+${bonusStones}!`
+          : `🌟 三花聚顶赐福 · 灵魄全伤 +18% · 剑心 +40% · 💎+${bonusStones}!`;
+      this.addPop(this.heroX, 4.2, this.heroZ, label, '#fde047', 1.32, 'boss_counter');
+      this.events.onToast(label);
     }
     this.pushHud();
   }
@@ -3605,10 +3628,10 @@ export class Xianxia3DEngine {
     for (const slot of targets) {
       slot.ascendStacks = (slot.ascendStacks ?? 0) + 1;
     }
-    if (affix === 'cd_haste') {
-      this.realmCdMult = Math.max(0.45, this.realmCdMult * 0.94);
-    } else if (affix === 'shield_break') {
-      this.shieldBreakMult = Math.min(3.0, this.shieldBreakMult * 1.25);
+    // Fixed Bug #2: do NOT also multiply realmCdMult here, because slot.ascendStacks already feeds
+    // +4% static haste per stack (capped at +24%) inside computeUnifiedStaticCooldown!
+    if (affix === 'shield_break') {
+      this.shieldBreakMult = Math.min(2.5, this.shieldBreakMult * 1.15);
     }
     this.recomputeAllSlotCooldowns();
     this.addPop(this.heroX, 3.6, this.heroZ, '✦ 化境无极叠层 +1！', '#fde047', 1.26, 'synergy');
@@ -3620,11 +3643,14 @@ export class Xianxia3DEngine {
     compendium.recordOath(oathId);
 
     if (oathId === 'blood_sword') {
-      this.globalDamageMult *= 1.55;
-      this.heroMaxHp = Math.max(40, Math.round(this.heroMaxHp * 0.7));
-      this.heroHp = Math.min(this.heroHp, this.heroMaxHp);
+      this.inRunDamageAddPct += 0.4;
+      // P0-1 Fix: Reduce unified Sanctuary `gateMaxHp` (NOT shadowed `heroMaxHp` which gets overwritten every frame!)
+      this.gateMaxHp = Math.max(40, Math.round(this.gateMaxHp * 0.7));
+      this.gateHp = Math.min(this.gateHp, this.gateMaxHp);
+      this.heroMaxHp = this.gateMaxHp;
+      this.heroHp = this.gateHp;
       this.oathTags.push('🩸 血祭剑心');
-      this.addPop(this.heroX, 3.6, this.heroZ, '🩸 誓约【血祭剑心】伤+55% / 血-30%!', '#fb7185', 1.3, 'boss_counter');
+      this.addPop(this.heroX, 3.6, this.heroZ, '🩸 誓约【血祭剑心】伤+40% / 护山血-30%!', '#fb7185', 1.3, 'boss_counter');
     } else if (oathId === 'lone_blade') {
       this.towerSealed = true;
       this.towerCharges = 0;
@@ -3634,25 +3660,25 @@ export class Xianxia3DEngine {
       }
       this.towers = [];
       this.clearTowerLinks();
-      // Matches upgrades.ts spec: +45% cast speed (1 / 1.45 ≈ 0.69) and +4 orbiting swords
-      this.oathCdMult *= 0.69;
-      this.orbitSwordCount = Math.min(12, this.orbitSwordCount + 4);
+      // Matches Plan A upgrades.ts spec: +25% static haste (Gate 1 pool) and +2 orbiting swords (cap 6)
+      this.extraStaticHaste += 0.25;
+      this.orbitSwordCount = Math.min(6, this.orbitSwordCount + 2);
       this.syncOrbitSwords();
       this.oathTags.push('⚔️ 孤峰剑意');
-      this.addPop(this.heroX, 3.6, this.heroZ, '⚔️ 誓约【孤峰剑意】封塔换攻速+45% / 护体剑+4!', '#f59e0b', 1.3, 'boss_counter');
+      this.addPop(this.heroX, 3.6, this.heroZ, '⚔️ 誓约【孤峰剑意】封塔换急速+25% / 护体剑+2!', '#f59e0b', 1.3, 'boss_counter');
     } else if (oathId === 'heavy_cast') {
-      this.oathCdMult *= 1.35;
-      this.oathRadiusMult *= 1.45;
-      this.reactionDamageMult *= 1.75;
+      this.heavyCastCdMult *= 1.3;
+      this.oathRadiusMult *= 1.35;
+      this.reactionDamageMult *= 1.45;
       this.oathTags.push('🌋 重器晚成');
-      this.addPop(this.heroX, 3.6, this.heroZ, '🌋 誓约【重器晚成】范围+45% / 因果×1.75!', '#fb923c', 1.3, 'boss_counter');
+      this.addPop(this.heroX, 3.6, this.heroZ, '🌋 誓约【重器晚成】范围+35% / 因果+45%!', '#fb923c', 1.3, 'boss_counter');
     } else if (oathId === 'last_stand') {
       this.gateHp = Math.max(15, this.gateHp - Math.round(this.gateMaxHp * 0.2));
       this.gateFlash = 1.0;
       this.oathLastStand = true;
-      this.addUltimateChargeInternal(35);
+      this.addUltimateChargeInternal(30);
       this.oathTags.push('🔥 背水焚舟');
-      this.addPop(this.heroX, 3.6, this.heroZ, '🔥 誓约【背水焚舟】残阵动态增伤 / 蓄能+60%!', '#f43f5e', 1.3, 'boss_counter');
+      this.addPop(this.heroX, 3.6, this.heroZ, '🔥 誓约【背水焚舟】残阵增伤 / 蓄能+45%!', '#f43f5e', 1.3, 'boss_counter');
     }
 
     this.recomputeAllSlotCooldowns();
@@ -3687,23 +3713,32 @@ export class Xianxia3DEngine {
     }
   }
 
+  private buildSlotLevelsSnapshot(): string {
+    const parts: string[] = [];
+    for (let i = 0; i < this.spellSlots.length; i++) {
+      const s = this.spellSlots[i];
+      if (!s.unlocked) continue;
+      parts.push(`${s.slotKey}:${s.level}`);
+    }
+    return parts.join(',');
+  }
+
   private getEffectiveDamageMult(): number {
-    const dashMult = this.perfectDashBuffLeft > 0 ? 1.3 : 1.0;
-    const ultMult = this.ultimateActiveLeft > 0 ? 1.4 : 1.0;
+    // Plan A Additive In-Run Damage Bucket × Meta Chassis (eliminates 10x+ quadratic multiplicative runaway!)
+    const causalPct = Math.max(0, this.getCausalDamageMult() - 1); // 0 .. 0.45
+    const dashPct = this.perfectDashBuffLeft > 0 ? 0.25 : 0;
+    const ultPct = this.ultimateActiveLeft > 0 ? 0.35 : 0;
     const gateRatio = Math.max(0, Math.min(1, this.gateHp / Math.max(1, this.gateMaxHp)));
-    const lastStandMult = this.oathLastStand ? 1 + (1 - gateRatio) * 1.2 : 1.0;
-    return (
-      this.globalDamageMult *
-      this.getCausalDamageMult() *
-      dashMult *
-      ultMult *
-      lastStandMult *
-      this.dualResonanceBonuses.damageMult
-    );
+    const lastStandPct = this.oathLastStand ? Math.min(0.6, (1 - gateRatio) * 0.75) : 0;
+    const dualResPct = Math.max(0, this.dualResonanceBonuses.damageMult - 1);
+    const momentumPct = this.lv4SwordMomentumStacks * 0.04; // Lv.4 剑势蓄锋: up to +24% next-cast burst
+    const inRunMult =
+      1 + this.inRunDamageAddPct + causalPct + dashPct + ultPct + lastStandPct + dualResPct + momentumPct;
+    return this.globalDamageMult * inRunMult;
   }
 
   private syncOrbitSwords(): void {
-    const count = this.ultimateActiveLeft > 0 ? 12 : this.orbitSwordCount;
+    const count = this.ultimateActiveLeft > 0 ? 10 : Math.min(6, this.orbitSwordCount);
     this.heroVisual.orbitSwords.forEach((sw, idx) => {
       sw.visible = idx < count;
     });
@@ -3775,13 +3810,10 @@ export class Xianxia3DEngine {
     }
     this.addUltimateChargeInternal(3.2);
 
-    // Causal CD Refund upgrade: shaves cooldown cleanly while respecting minimum 0.32s floor
-    if (this.causalCdRefundSec > 0) {
-      for (const slot of this.spellSlots) {
-        if (slot.cooldownLeft > 0.32) {
-          slot.cooldownLeft = Math.max(0.32, slot.cooldownLeft - this.causalCdRefundSec);
-        }
-      }
+    // Plan A Gate 3: Causal CD Refund shaves proportional % of maxCooldown with 0.55s global ICD & 25% cycle cap
+    if (this.causalCdRefundSec > 0 && this.elapsed - this.lastCausalCdRefundAt >= 0.55) {
+      this.lastCausalCdRefundAt = this.elapsed;
+      this.refundAllSlotsCooldown(this.causalCdRefundSec);
     }
 
     // Push into live Causal Feed (deduplicating rapid identical spam within 0.4s)
@@ -3938,15 +3970,11 @@ export class Xianxia3DEngine {
     this.glowBursts.emitRisingQi(this.heroX, this.heroZ, 3.4, 0xfde047, 16);
     this.slashArcs.spawnCrossSlash(this.heroX, 1.4, this.heroZ, 4.2, 0xfde047);
 
-    // Vacuum all XP gems on screen + shave 0.45s off every spell cooldown (keeping a 0.32s floor so no 0-CD spam!)
+    // Vacuum all XP gems on screen + proportional 10% cooldown refund (respects Gate 3 25% cycle cap!)
     for (let i = 0; i < MAX_XP; i++) {
       if (this.xpGems[i].alive) this.xpGems[i].magnetized = true;
     }
-    for (const slot of this.spellSlots) {
-      if (slot.cooldownLeft > 0.32) {
-        slot.cooldownLeft = Math.max(0.32, slot.cooldownLeft - 0.45);
-      }
-    }
+    this.refundAllSlotsCooldown(0.1);
 
     this.addPop(
       this.heroX,
@@ -4054,7 +4082,7 @@ export class Xianxia3DEngine {
     }
   }
 
-  private buildCombatContext(slot?: EquippedSpellSlot): CombatContext {
+  private buildCombatContext(slot?: EquippedSpellSlot, isLv5CapstoneCast = false): CombatContext {
     const isCustom = slot?.slotKey === 'custom';
     const pinnedMult = isCustom ? this.appliedMetaBonuses.pinnedDamageMult : 1.0;
     return {
@@ -4071,6 +4099,8 @@ export class Xianxia3DEngine {
       activeFusions: [...this.activeFusions],
       omniscientElement: this.omniscientElementLeft > 0 ? this.omniscientElement : null,
       myriadVolleyIndex: this.myriadVolleyIndex,
+      slotCastIndex: slot?.castCount ?? 0,
+      isLv5CapstoneCast,
       findNearestEnemy: (x, z, range) => this.findNearestEnemy(x, z, range),
       findDensestCluster: () => this.findDensestCluster(),
       getBossPosition: () => (this.boss && this.boss.alive ? { x: this.boss.x, z: this.boss.z } : null),
@@ -4204,11 +4234,18 @@ export class Xianxia3DEngine {
 
   private castSlot(slot: EquippedSpellSlot, isEcho = false): void {
     if (!slot.unlocked) return;
+    let isLv5CapstoneCast = false;
+    if (!isEcho) {
+      slot.castCount = (slot.castCount ?? 0) + 1;
+      slot.refundedThisCycle = 0;
+      const capstonePeriod = slot.slotKey === 'sword' ? 3 : 2;
+      isLv5CapstoneCast = slot.level >= 5 && slot.castCount % capstonePeriod === 0;
+    }
     if (slot.slotKey === 'sword' && !isEcho && slot.branch === 'sword_myriad') {
       this.myriadVolleyIndex += 1;
-      this.spawnMyriadArrayCenterpiece(this.heroX, this.heroZ, slot.level >= 5 ? 16 : 12, ELEMENT_META[slot.spec.primary].colorHex);
+      this.spawnMyriadArrayCenterpiece(this.heroX, this.heroZ, isLv5CapstoneCast ? 14 : 10, ELEMENT_META[slot.spec.primary].colorHex);
     } else if (slot.slotKey === 'sword' && !isEcho && slot.branch === 'sword_tempest') {
-      const chakramDmg = Math.round((46 + slot.level * 18) * this.getEffectiveDamageMult());
+      const chakramDmg = Math.round((46 + slot.level * 14) * this.getEffectiveDamageMult());
       const tgt = this.findNearestEnemy(this.heroX, this.heroZ, 30);
       const ang = tgt ? Math.atan2(tgt.z - this.heroZ, tgt.x - this.heroX) : 0;
       this.spawnChakramWheelEffect(this.heroX + 1.0, this.heroZ, ang, chakramDmg, slot.spec.primary, slot.spec.triggers);
@@ -4224,7 +4261,7 @@ export class Xianxia3DEngine {
     const prevCastSource = this.activeCastSourceKey;
     this.activeCastSourceKey = slotSourceKey;
     try {
-      const ctx = this.buildCombatContext(slot);
+      const ctx = this.buildCombatContext(slot, isLv5CapstoneCast);
       if (slot.spec.isCustom && !isEcho) {
         this.addPop(
           this.heroX,
@@ -4245,14 +4282,10 @@ export class Xianxia3DEngine {
     }
 
     if (!isEcho) {
-      slot.maxCooldown = computeScaledCooldown(
-        slot.spec,
-        slot.level,
-        this.inDomainBuff,
-        this.realmCdMult * this.oathCdMult,
-        slot.branch,
-        slot.ascendStacks ?? 0
-      );
+      if (this.lv4SwordMomentumStacks > 0) {
+        this.lv4SwordMomentumStacks = 0;
+      }
+      slot.maxCooldown = this.computeSlotMaxCooldown(slot);
       slot.cooldownLeft = slot.maxCooldown;
       this.bus.emit('spell:cast', {
         spellId: slot.spec.id,
@@ -4378,6 +4411,7 @@ export class Xianxia3DEngine {
     this.glowBursts.setPixelRatio(this.dpr);
 
     this.camera.aspect = w / Math.max(1, h);
+    const prevPortrait = this.isPortraitCamera;
     const isPortrait = this.forcePortraitCamera || this.camera.aspect < 1.0;
     this.isPortraitCamera = isPortrait;
     // VFX-02: Hide tall central pagoda roof/rearHall and swap in coherent low lotus pier capitals + ground threshold Bagua in 9:16 portrait
@@ -4392,13 +4426,17 @@ export class Xianxia3DEngine {
       // 9:16 longitudinal rotated camera: behind Sanctuary Gate (-X) looking downrange (+X) toward demon surge
       const narrowBoost = Math.max(1.0, 0.48 / Math.max(0.4, this.camera.aspect));
       this.camera.fov = 46;
-      this.baseCamPos.set(-39.5 * narrowBoost, 42.0 * narrowBoost, 3.2);
+      this.baseCamPos.set(-39.5 * narrowBoost, 42.0 * narrowBoost, 2.2);
       this.camLookAt.set(-1.0, 0.2, 0.0);
     } else {
       this.camera.fov = 35;
       const zoomFactor = this.camera.aspect < 1.55 ? 1.55 / Math.max(0.9, this.camera.aspect) : 1;
       this.baseCamPos.set(-6.2, 41.5 * zoomFactor, 34.5 * zoomFactor);
       this.camLookAt.set(-0.6, 0.2, 0.4);
+    }
+    if (prevPortrait !== isPortrait || this.elapsed < 0.2) {
+      this.camera.position.copy(this.baseCamPos);
+      this.camera.lookAt(this.camLookAt);
     }
     this.camera.updateProjectionMatrix();
 
@@ -4707,7 +4745,7 @@ export class Xianxia3DEngine {
       this.spawnShockwave(this.focusX, this.focusZ, 3.2, 0xfde047);
       sfx.playXpPickup();
       platform.vibrate('light');
-      this.addPop(this.focusX, 3.4, this.focusZ, '🎯 锁定大妖集火!', '#fde047', 1.12, 'synergy');
+      this.addPop(this.focusX, 3.4, this.focusZ, '🎯 锁定大妖集火 · 易伤+18%!', '#fde047', 1.14, 'synergy');
       return;
     }
 
@@ -4827,8 +4865,14 @@ export class Xianxia3DEngine {
       effectiveChapter = 8;
       gateDmgMult = computeChapterGateDamageMult(8) * 0.6;
     }
-    const waveScale = computeWaveMinionHpScale(this.wave) * hpMult * qProfile.compensationMult;
+    const stageWaveSpec = this.runMode === 'stage' ? getStageWaveSpec(this.currentStageId, this.wave) : null;
+    const waveProgress =
+      stageWaveSpec && this.wave >= 2
+        ? Math.max(0, Math.min(1, this.waveTimer / Math.max(1, stageWaveSpec.durationSec)))
+        : 0;
+    const waveScale = computeWaveMinionHpScale(this.wave, waveProgress) * hpMult * qProfile.compensationMult;
     const eliteMult = elite ? computeEliteHpMultiplier(effectiveChapter) : 1;
+    const effectiveBaseHp = elite ? Math.max(arch.baseHp, ELITE_MIN_BASE_HP) : arch.baseHp;
 
     slot.alive = true;
     slot.archetypeId = arch.id;
@@ -4841,8 +4885,14 @@ export class Xianxia3DEngine {
     slot.vx = 0;
     slot.vy = 0;
     slot.vz = 0;
-    slot.maxHp = Math.max(1, Math.round(arch.baseHp * waveScale * eliteMult));
+    slot.maxHp = Math.max(1, Math.round(effectiveBaseHp * waveScale * eliteMult));
     slot.hp = slot.maxHp;
+    slot.spawnElapsed = this.elapsed;
+    slot.firstHitElapsed = -1;
+    slot.hitCount = 0;
+    slot.totalDmgTaken = 0;
+    slot.hadReactionHit = false;
+    feelTelemetry.recordMinionSpawn(this.wave, slot.maxHp, elite);
     // Ch.11+ Elites carry a 30% elemental membrane (counter / reaction shreds at 2.2x!)
     if (elite && effectiveChapter >= 11) {
       slot.eliteMaxShield = Math.round(slot.maxHp * 0.3);
@@ -5072,6 +5122,7 @@ export class Xianxia3DEngine {
     phaseOffset?: number;
     frostDuration?: number;
     branch?: AnySkillBranchId;
+    isCapstoneCast?: boolean;
   }): void {
     // UPGRADED 5-DC Sculpted Continuous 38×14 Scaled Ice Dragon V2 (-64% DC vs old 14-DC bead dragon!)
     const vfxTier = this.vfxBudget.getState().tier;
@@ -5139,6 +5190,7 @@ export class Xianxia3DEngine {
       mesh: group,
       dragonRibbon,
       triggers: opts.triggers ?? [],
+      isCapstoneCast: opts.isCapstoneCast,
     });
   }
 
@@ -5274,6 +5326,7 @@ export class Xianxia3DEngine {
     triggers?: SpellTrigger[];
     level?: number;
     branch?: AnySkillBranchId;
+    isCapstoneCast?: boolean;
   }): void {
     const vfxTier = this.vfxBudget.getState().tier;
     const pScale = this.vfxBudget.getState().particleScale;
@@ -5345,6 +5398,7 @@ export class Xianxia3DEngine {
       splitCd: 0,
       mesh: group,
       triggers: opts.triggers ?? [],
+      isCapstoneCast: opts.isCapstoneCast,
     });
   }
 
@@ -5830,11 +5884,7 @@ export class Xianxia3DEngine {
     sfx.playShieldBreak();
 
     this.ultimateCharge = Math.min(100, this.ultimateCharge + 14);
-    for (const sl of this.spellSlots) {
-      if (sl.unlocked && sl.cooldownLeft > 0.25) {
-        sl.cooldownLeft = Math.max(0.25, sl.cooldownLeft * 0.72);
-      }
-    }
+    this.refundAllSlotsCooldown(0.15);
 
     const surgeDmg = Math.round((88 + this.level * 18) * this.getEffectiveDamageMult());
     if (snap.activeId === 'sword_fire_cycle') {
@@ -5915,12 +5965,9 @@ export class Xianxia3DEngine {
     this.addPop(cx, 2.35, cz, label, cssColor, 1.08, 'synergy');
 
     const cdTrim = this.dantianCircuit.getGeneratingCooldownTrim();
-    if (cdTrim > 0) {
-      for (const sl of this.spellSlots) {
-        if (sl.unlocked && sl.cooldownLeft > 0.25) {
-          sl.cooldownLeft = Math.max(0.25, sl.cooldownLeft * (1 - cdTrim));
-        }
-      }
+    if (cdTrim > 0 && this.elapsed - this.lastGenCycleCdRefundAt >= 0.8) {
+      this.lastGenCycleCdRefundAt = this.elapsed;
+      this.refundAllSlotsCooldown(cdTrim);
     }
 
     if (cycleId === 'wood_feeds_fire') {
@@ -5953,10 +6000,9 @@ export class Xianxia3DEngine {
       }
     } else if (cycleId === 'metal_condenses_water') {
       this.ultimateCharge = Math.min(100, this.ultimateCharge + 6);
-      for (const sl of this.spellSlots) {
-        if (sl.unlocked && sl.cooldownLeft > 0.25) {
-          sl.cooldownLeft = Math.max(0.25, sl.cooldownLeft * 0.9);
-        }
+      if (this.elapsed - this.lastGenCycleCdRefundAt >= 0.8) {
+        this.lastGenCycleCdRefundAt = this.elapsed;
+        this.refundAllSlotsCooldown(0.06);
       }
     } else if (cycleId === 'water_nourishes_wood') {
       this.spawnBloomSeed(cx, cz);
@@ -5982,6 +6028,7 @@ export class Xianxia3DEngine {
     branchCount?: number;
     branch?: AnySkillBranchId;
     sourceKey?: DamageSourceKey;
+    isCapstoneCast?: boolean;
   }): number {
     const chainSource = opts.sourceKey ?? this.activeCastSourceKey ?? undefined;
     return this.withDamageSource(chainSource, () => {
@@ -6175,10 +6222,10 @@ export class Xianxia3DEngine {
         this.spawnShockwave(tw.x, tw.z, 3.0, 0x22d3ee);
       }
 
-      // Branch A 「九霄天雷柱」 / 「太虚灭魔劫柱」 -> Lv.5 Capstone 「太虚紫霄劫」
+      // Branch A 「九霄天雷柱」 / 「太虚灭魔劫柱」 -> Lv.5 Capstone 「太虚紫霄劫」(every 2nd cast!)
       if (opts.branch === 'thunder_pillar' || opts.branch === 'dao_zixiao_pillar_a') {
-        const isCapstone = (opts.level ?? 1) >= 5 || opts.branch === 'dao_zixiao_pillar_a';
-        const maxPillars = (opts.level ?? 1) >= 5 ? 4 : 3;
+        const isCapstone = Boolean(opts.isCapstoneCast) || opts.branch === 'dao_zixiao_pillar_a';
+        const maxPillars = isCapstone ? 4 : 3;
         const pillarTargets: { x: number; z: number }[] = [];
         if (this.boss && this.boss.alive) {
           pillarTargets.push({ x: this.boss.x, z: this.boss.z });
@@ -6527,11 +6574,7 @@ export class Xianxia3DEngine {
           this.dualResonanceBonuses.reactionExtraOrbs;
         this.spawnReactionOrbs(ev.x, ev.z, orbCount);
         if (this.dualResonanceBonuses.reactionCdRefundSec > 0) {
-          for (const sl of this.spellSlots) {
-            if (sl.unlocked && sl.cooldownLeft > 0.25) {
-              sl.cooldownLeft = Math.max(0.25, sl.cooldownLeft - this.dualResonanceBonuses.reactionCdRefundSec);
-            }
-          }
+          this.refundAllSlotsCooldown(this.dualResonanceBonuses.reactionCdRefundSec);
         }
 
         // Multi-Hop Child Chain (2-4 hops with gamma=0.68 decay & visitedRuleMask cycle guard!)
@@ -6568,8 +6611,9 @@ export class Xianxia3DEngine {
         }
 
         // Lv.4 Lightning Imprint 「引雷共鸣」: elemental reactions trigger nearest Spirit Tower instant volley!
+        // Lv.4 Lightning Imprint 「引雷共鸣」: triggers nearest tower instant volley (2.5s ICD)
         if (this.getSlotLevel('lightning') >= 4 && this.towers.length > 0 && this.lv4LightningVolleyCd <= 0) {
-          this.lv4LightningVolleyCd = 0.8;
+          this.lv4LightningVolleyCd = 2.5;
           let nearestTw = this.towers[0];
           let bestDSq = Infinity;
           for (const tw of this.towers) {
@@ -6686,7 +6730,8 @@ export class Xianxia3DEngine {
       g.vx = Math.cos(ang) * 4.5;
       g.vz = Math.sin(ang) * 4.5;
       g.vy = 5.5;
-      g.value = 2;
+      // Plan A: Reaction Orbs fuel Ultimate charge ONLY (0 XP so high-reaction builds never bypass wave XP budgets!)
+      g.value = 0;
       g.life = 0;
       g.magnetized = true;
       spawned++;
@@ -6848,9 +6893,17 @@ export class Xianxia3DEngine {
     if (!m.alive || m.dying) return;
 
     const hasShatter = Boolean(modifiers?.includes('shatter'));
-    // Fragile status (+35% or +70% with Fusion) + Shatter (+30% vs frozen/fragile) + Dual-Resonance & Crit!
+    // P1-2a Route A Focus Agency: player-locked Focus Target takes +18% vulnerability!
+    const isFocusedMinion =
+      this.focusTimer > 0 &&
+      ((this.focusMode === 'minion' && this.focusMinionIdx === idx) ||
+        (this.focusMode === 'point' && Math.hypot(m.x - this.focusX, m.z - this.focusZ) <= 4.5));
+    // Fragile status (+35% or +70% with Fusion) + Shatter (+30% vs frozen/fragile) + Focus (+18%) + Dual-Resonance & Crit!
     const fragileMult = this.activeFusions.has('fusion_ice_thunder') ? 1.7 : 1.35;
     let dmg = m.fragileTimer > 0 ? Math.round(baseDamage * fragileMult) : baseDamage;
+    if (isFocusedMinion) {
+      dmg = Math.round(dmg * 1.18);
+    }
     if (hasShatter && (m.freezeTimer > 0 || m.fragileTimer > 0)) {
       dmg = Math.round(dmg * 1.3);
     }
@@ -6949,15 +7002,10 @@ export class Xianxia3DEngine {
             metaAtkBase: mMetaAtk,
             inRunGlobalMult: mInRunMult,
           });
-          // Rune 「因果回流」: Triggering an elemental reaction refunds spell cooldowns (0.4s global ICD!)
-          if (this.appliedMetaBonuses.runeReactionCdrSec > 0 && this.elapsed - this.lastRuneReactionCdrAt >= 0.4) {
+          // Rune 「因果回流」: Triggering an elemental reaction refunds proportional % of spell CDs (0.85s ICD + Gate 3 25% cycle cap!)
+          if (this.appliedMetaBonuses.runeReactionCdrSec > 0 && this.elapsed - this.lastRuneReactionCdrAt >= 0.85) {
             this.lastRuneReactionCdrAt = this.elapsed;
-            const refund = this.appliedMetaBonuses.runeReactionCdrSec;
-            for (const sl of this.spellSlots) {
-              if (sl.unlocked && sl.cooldownLeft > 0.25) {
-                sl.cooldownLeft = Math.max(0.25, sl.cooldownLeft - refund);
-              }
-            }
+            this.refundAllSlotsCooldown(this.appliedMetaBonuses.runeReactionCdrSec);
           }
           popPrefix = `${spec.icon}${spec.name}! `;
           popColor = spec.cssColor;
@@ -7047,6 +7095,11 @@ export class Xianxia3DEngine {
     }
 
     m.hp -= dmg;
+    if (m.firstHitElapsed < 0) m.firstHitElapsed = this.elapsed;
+    m.hitCount += 1;
+    m.totalDmgTaken += dmg;
+    if (reactionTriggered) m.hadReactionHit = true;
+    feelTelemetry.recordWaveDamage(dmg);
     if (reactionTriggered) {
       const reactShare = Math.round(dmg * 0.48);
       this.recordRunDamage(reactShare, element, true);
@@ -7059,6 +7112,19 @@ export class Xianxia3DEngine {
     m.vy = Math.max(m.vy, launchY);
 
     if (m.hp <= 0) {
+      const wasElite = m.isElite;
+      const lifespanSec = Math.max(0, this.elapsed - m.spawnElapsed);
+      const combatTtkSec = m.firstHitElapsed >= 0 ? Math.max(0, this.elapsed - m.firstHitElapsed) : 0;
+      feelTelemetry.recordMinionKilled(
+        m.maxHp,
+        lifespanSec,
+        combatTtkSec,
+        m.hitCount,
+        m.totalDmgTaken,
+        m.x,
+        m.hadReactionHit,
+        wasElite
+      );
       this.icdTracker.clearEntity(idx);
       m.dying = true;
       m.dieTimer = 0.16;
@@ -7108,7 +7174,7 @@ export class Xianxia3DEngine {
         } else {
           this.spawnTreasureChest(m.x, m.z);
           this.addPop(m.x, 3.4, m.z, '👑 斩杀精英妖将！掉落仙宝灵匣!', '#fde047', 1.32, 'boss_counter');
-          this.events.onToast('🎁 精英妖将掉落【仙宝灵匣】，走近拾取免费获一次悟道突破！');
+          this.events.onToast('🎁 精英妖将掉落【仙宝灵匣】，点戳灵匣即可免费获一次悟道突破！');
         }
       }
 
@@ -7134,6 +7200,9 @@ export class Xianxia3DEngine {
           burstHex,
           0.2
         );
+        if (reactionTriggered || m.isElite) {
+          this.glowBursts.emitInkSplash(m.x, m.y + 0.55, m.z, burstHex, m.isElite ? 6 : 3);
+        }
       }
       const waveXpDropP = computeWaveXpDropChance(this.waveXpDropped, getWaveXpBudget(this.wave));
       if (Math.random() < waveXpDropP) {
@@ -7213,7 +7282,12 @@ export class Xianxia3DEngine {
       element === b.weakness ||
       isMirageMechanismCounter ||
       isHeavyOverloadCounter;
-    let finalDmg = baseDamage;
+    // P1-2a Route A Focus Agency: tapping Boss marks +18% focused vulnerability & +25% shield shred!
+    const isBossFocused =
+      this.focusTimer > 0 &&
+      (this.focusMode === 'boss' ||
+        (this.focusMode === 'point' && Math.hypot(b.x - this.focusX, b.z - this.focusZ) <= 5.5));
+    let finalDmg = isBossFocused ? Math.round(baseDamage * 1.18) : baseDamage;
 
     // GF-19-06: Water/Frost hits chill the Boss for 4s so 「玄冰蚀骨」(frostPercentHp) ticks reliably!
     if (element === 'water') {
@@ -7240,12 +7314,19 @@ export class Xianxia3DEngine {
       this.appliedMetaBonuses.runeCounterAmp
     );
 
-    // Tactical Trait: Fire applies Anti-Heal to Wood Boss!
-    if (element === 'fire' && b.spec.trait === 'regen_roots') {
+    // Tactical Trait: Fire OR elemental reactions suppress Wood Boss Regen (prevents non-fire build deadlock!)
+    if ((element === 'fire' || isReaction) && b.spec.trait === 'regen_roots') {
       if (b.burnAntiHealTimer <= 0) {
-        this.addPop(b.x, 6.2, b.z, '🔥 灼烧禁疗生效!', '#ff7833', 1.2);
+        this.addPop(
+          b.x,
+          6.2,
+          b.z,
+          element === 'fire' ? '🔥 灼烧禁疗生效!' : '⚡ 因果震断回血!',
+          element === 'fire' ? '#ff7833' : '#7ef9ff',
+          1.2
+        );
       }
-      b.burnAntiHealTimer = 4.5;
+      b.burnAntiHealTimer = Math.max(b.burnAntiHealTimer, element === 'fire' ? 4.8 : 4.0);
     }
 
     // Tactical Trait: Iron Golem resists raw Metal until Wood/Thunder breaks armor (+双金共鸣 armor pen)!
@@ -7259,15 +7340,19 @@ export class Xianxia3DEngine {
     }
 
     if (b.shield > 0) {
-      // Dual-Weight Boss Shield (DOC-05 §6.4): 70% Gauge/Reaction mechanism shred + 30% raw dmg (+ Shatter 1.35x!)
+      // Dual-Weight Boss Shield (DOC-05 §6.4): 70% Gauge/Reaction mechanism shred + 30% raw dmg (+ Shatter 1.35x + Lv.4 Sword +25%!)
+      const lv4SwordShieldBonus =
+        this.getSlotLevel('sword') >= 4 && (this.activeCastSourceKey === 'sword' || element === 'metal') ? 0.25 : 0;
       const sbMult =
         this.shieldBreakMult *
         (hasShatter ? 1.35 : 1.0) *
         (isHeavyOverloadCounter ? 2.0 : 1.0) *
         (1 +
+          (isBossFocused ? 0.25 : 0) +
           this.dualResonanceBonuses.armorPenBonus +
           this.appliedMetaBonuses.beastShieldBreakBonus +
-          this.appliedMetaBonuses.runeBossShieldShred);
+          this.appliedMetaBonuses.runeBossShieldShred +
+          lv4SwordShieldBonus);
       let shieldDmg = computeBossShieldDamage(
         baseDamage,
         gaugeUnits,
@@ -7425,6 +7510,7 @@ export class Xianxia3DEngine {
       this.recordRunDamage(finalDmg, element, isReaction);
       b.hitFlash = 0.06;
       b.hp = Math.max(b.maxHp * 0.5, b.hp - finalDmg);
+      feelTelemetry.recordWaveDamage(finalDmg);
       feelTelemetry.recordBossDamageSource(isCounter || isReaction, finalDmg);
       this.lastBossCtx = { bossId: b.spec.id, bossName: b.spec.name, bossHpPctLeft: 1.0 };
       if (isBossCrit && Math.random() < 0.35) {
@@ -7455,6 +7541,7 @@ export class Xianxia3DEngine {
     b.hp -= finalDmg;
     this.recordRunDamage(finalDmg, element, isReaction);
     b.hitFlash = 0.07;
+    feelTelemetry.recordWaveDamage(finalDmg);
     feelTelemetry.recordBossDamageSource(isCounter || isReaction, finalDmg);
     this.lastBossCtx = {
       bossId: b.spec.id,
@@ -7504,7 +7591,7 @@ export class Xianxia3DEngine {
       }
 
       this.addPop(b.x, 6.8, b.z, `🔥 ${b.spec.name} · 狂暴二阶段！护盾重燃！`, '#ff6b35', 1.38, 'boss_counter');
-      this.events.onToast(`🔥 ${b.spec.name}进入狂暴二阶段！护盾重燃并降下红圈，按 Space 极限反斩！`);
+      this.events.onToast(`🔥 ${b.spec.name}进入狂暴二阶段！护盾重燃并降下红圈，把握时机点击「⚡ 破招」反斩！`);
       this.pushHud();
     }
 
@@ -7543,8 +7630,9 @@ export class Xianxia3DEngine {
         sizeMin: 1.2,
         sizeMax: 2.4,
       });
-      for (let i = 0; i < 22; i++) {
-        this.spawnXpGem(b.x + (Math.random() - 0.5) * 6, b.z + (Math.random() - 0.5) * 6, 5);
+      for (let i = 0; i < 14; i++) {
+        this.waveXpDropped += 4;
+        this.spawnXpGem(b.x + (Math.random() - 0.5) * 6, b.z + (Math.random() - 0.5) * 6, 4);
       }
       this.addPop(b.x, 6.0, b.z, `🏆 斩杀 ${b.spec.name}！灵气大爆！`, '#ffe066', 1.45, 'boss_counter');
       this.tryDropDaoScrollClue(b.weakness, `斩杀${b.spec.name}`);
@@ -7648,6 +7736,7 @@ export class Xianxia3DEngine {
           blueprintsEarned,
         });
       } else {
+        const finishedWave = this.wave;
         this.events.onToast(`🏆 成功斩杀 ${b.spec.name}！迎来第 ${this.wave + 1} 波狂暴妖潮！`);
         this.wave += 1;
         this.waveTimer = 0;
@@ -7655,6 +7744,13 @@ export class Xianxia3DEngine {
         this.waveXpDropped = 0;
         this.waveEliteSpawned = 0;
         this.waveQiNodeSpawned = 0;
+        feelTelemetry.onWaveAdvance(
+          finishedWave,
+          this.wave,
+          this.level,
+          this.getEffectiveDamageMult(),
+          this.buildSlotLevelsSnapshot()
+        );
         analytics.track('wave_reach', {
           stage_id: this.currentStageId,
           wave: this.wave,
@@ -7878,17 +7974,28 @@ export class Xianxia3DEngine {
   }
 
   private gainXp(amount: number): void {
-    // Precise wave target level soft-control (Zero-to-Hero curve!)
+    // Plan A wave target level pacing guard (WAVE_TARGET_LEVELS = [2, 4, 6, 8, 10])
     const baseTarget =
       WAVE_TARGET_LEVELS[Math.min(WAVE_TARGET_LEVELS.length - 1, Math.max(0, this.wave - 1))];
     const targetLv = baseTarget + (this.endlessMode ? (this.wave - 5) * 2 : 0);
-    const effectiveAmount = this.level >= targetLv ? Math.max(1, Math.round(amount * 0.48)) : amount;
+    const isCampaignStage = this.runMode === 'stage' && !this.endlessMode;
+    const effectiveAmount =
+      this.level >= targetLv + 1
+        ? Math.max(1, Math.round(amount * 0.12))
+        : this.level >= targetLv
+          ? Math.max(1, Math.round(amount * 0.22))
+          : amount;
     this.xp += effectiveAmount;
+    // Hard wave level ceiling (+1 ahead max in campaign W1-W5): bank XP at xpNext-1 so next wave pops cleanly!
+    if (isCampaignStage && this.level >= targetLv + 1) {
+      this.xp = Math.min(this.xp, Math.max(0, this.xpNext - 1));
+      return;
+    }
     if (this.xp >= this.xpNext) {
       this.xp -= this.xpNext;
       this.level += 1;
       this.xpNext =
-        XP_TABLE[this.level - 1] ?? Math.round(440 * Math.pow(1.25, Math.max(1, this.level - XP_TABLE.length)));
+        XP_TABLE[this.level - 1] ?? Math.round(600 * Math.pow(1.25, Math.max(1, this.level - XP_TABLE.length)));
       this.heroHp = Math.min(this.heroMaxHp, this.heroHp + 20);
 
       sfx.playBreakthrough();
@@ -7905,7 +8012,7 @@ export class Xianxia3DEngine {
       });
 
       const realm = this.getRealmName();
-      // Major Realm Breakthrough Milestones: Lv4 筑基 +1 Tower, Lv6 金丹 +1 Free Forge, Lv8 元婴 -10% Global CD!
+      // Major Realm Breakthrough Milestones: Lv4 筑基 +1 Tower, Lv6 金丹 +1 Free Forge, Lv8 元婴 +8% Static Haste!
       if (this.level === 4 && !this.towerSealed) {
         this.towerCharges += 1;
         this.events.onToast('⛩️ 筑基突破红利：额外获赠 +1 灵塔部署！');
@@ -7913,17 +8020,9 @@ export class Xianxia3DEngine {
         this.freeForgesLeft += 1;
         this.events.onToast('☯️ 金丹突破红利：额外获赠 +1 次免费万法参悟！');
       } else if (this.level === 8) {
-        this.realmCdMult *= 0.9;
-        for (const slot of this.spellSlots) {
-          slot.maxCooldown = computeScaledCooldown(
-            slot.spec,
-            slot.level,
-            this.inDomainBuff,
-            this.realmCdMult * this.oathCdMult,
-            slot.branch
-          );
-        }
-        this.events.onToast('⚡ 元婴突破红利：全法术冷却永久 -10%！');
+        this.extraStaticHaste += 0.08;
+        this.recomputeAllSlotCooldowns();
+        this.events.onToast('⚡ 元婴突破红利：全法术静态急速永久 +8%！');
       }
 
       this.addPop(this.heroX, 3.4, this.heroZ, `⚡ 境界突破：${realm}！`, '#ffe066', 1.32, 'synergy');
@@ -7948,17 +8047,18 @@ export class Xianxia3DEngine {
       fusionWeightMult: this.forkFusionWeightMult,
     });
     this.pendingChestJackpotBonusCards = [];
-    this.pendingChestJackpotExtraRolls = 0;
+    this.pendingChestBountyKind = 'none';
     if (jackpot.triggered) {
       feelTelemetry.recordJackpotUpgrade();
-      if (jackpot.bonusKind === 'ult_surge') {
-        this.addUltimateChargeInternal(45);
+      if (isChest) {
+        this.pendingChestBountyKind = jackpot.extraPicks >= 2 ? 'wu_qi' : 'san_hua';
+        if (jackpot.extraPicks >= 2) {
+          this.pendingChestJackpotBonusCards = choices.filter((c) => !c.isCursed);
+        }
+      } else if (jackpot.bonusKind === 'ult_surge') {
+        this.addUltimateChargeInternal(35);
       } else if (jackpot.bonusKind === 'double_level') {
         this.pendingDoubleLevelJackpot = true;
-      }
-      if (isChest && jackpot.extraPicks >= 3) {
-        this.pendingChestJackpotBonusCards = choices.filter((c) => !c.isCursed);
-        this.pendingChestJackpotExtraRolls = Math.max(0, jackpot.extraPicks - 3);
       }
     }
     this.events.onLevelUpChoices(choices, realmLabel, buildState, jackpot);
@@ -8266,7 +8366,7 @@ export class Xianxia3DEngine {
       if (this.hitStopTimer > 0) {
         this.hitStopTimer -= rawDt;
       } else {
-        const dt = rawDt * (this.speed2x ? 1.65 : 1.0);
+        const dt = rawDt * (this.speed2x ? 1.45 : 1.0);
         this.elapsed += dt;
         this.updateSimulation(dt);
       }
@@ -8293,7 +8393,7 @@ export class Xianxia3DEngine {
     });
 
     if (this.gradePass) {
-      const targetVig = this.onTitleScreen ? 0.07 : bossP2 ? 0.16 : bossAlive ? 0.12 : 0.08;
+      const targetVig = this.onTitleScreen ? 0.16 : bossP2 ? 0.42 : bossAlive ? 0.34 : 0.22;
       const curVig = this.gradePass.uniforms.uVignetteStrength.value as number;
       this.gradePass.uniforms.uVignetteStrength.value = curVig + (targetVig - curVig) * Math.min(1, rawDt * 3);
       const auraColor = this.gradePass.uniforms.uTintAura.value as THREE.Color;
@@ -8389,9 +8489,32 @@ export class Xianxia3DEngine {
     this.dantianCircuit.update(dt);
     this.fieldGroundMat.uniforms.uTime.value = this.elapsed;
 
-    // 0. Feel Telemetry, Causal Combo Decay, Ultimate Timer, Perfect Dash Buff & Assist Cooldowns
+    // 0. Feel Telemetry, Wave Balance Sampling, Causal Combo Decay, Ultimate Timer, Perfect Dash Buff & Assist Cooldowns
     feelTelemetry.step(dt, this.wave, this.perfStats.fps);
     feelTelemetry.sampleGateHealth(this.gateHp / Math.max(1, this.gateMaxHp));
+    let aliveMinionCount = 0;
+    let closestMinionX = 99;
+    for (let i = 0; i < this.minions.length; i++) {
+      const mn = this.minions[i];
+      if (!mn.alive || mn.dying) continue;
+      aliveMinionCount += 1;
+      if (mn.x < closestMinionX) closestMinionX = mn.x;
+    }
+    this.balanceSnapTimer -= dt;
+    let slotSnap: string | undefined;
+    if (this.balanceSnapTimer <= 0) {
+      this.balanceSnapTimer = 1.0;
+      slotSnap = this.buildSlotLevelsSnapshot();
+    }
+    feelTelemetry.sampleWaveCombatState(
+      this.wave,
+      dt,
+      aliveMinionCount,
+      closestMinionX,
+      this.level,
+      this.getEffectiveDamageMult(),
+      slotSnap
+    );
     if (this.thunderPylonHasteLeft > 0) {
       this.thunderPylonHasteLeft = Math.max(0, this.thunderPylonHasteLeft - dt);
     }
@@ -8415,6 +8538,17 @@ export class Xianxia3DEngine {
     if (this.lv4LightningVolleyCd > 0) this.lv4LightningVolleyCd = Math.max(0, this.lv4LightningVolleyCd - dt);
     if (this.bossGateShieldGrace > 0) this.bossGateShieldGrace = Math.max(0, this.bossGateShieldGrace - dt);
     if (this.towerAssistCooldown > 0) this.towerAssistCooldown = Math.max(0, this.towerAssistCooldown - dt);
+    // P1-2a: Automatic Spirit Tower spiritual recharge (18s / +1 charge, cap 3) eliminates 36% tower-dry stall!
+    if (!this.towerSealed && this.unlockedTowers.length > 0 && this.towerCharges < 3) {
+      this.towerRechargeTimer -= dt;
+      if (this.towerRechargeTimer <= 0) {
+        this.towerRechargeTimer = 18.0;
+        this.towerCharges += 1;
+        this.addPop(this.heroX + 1.0, 3.1, this.heroZ, '⛩️ 灵脉蓄塔 +1', '#c084fc', 1.04);
+      }
+    } else {
+      this.towerRechargeTimer = 18.0;
+    }
     if (this.causalDecayTimer > 0) {
       this.causalDecayTimer -= dt;
       if (this.causalDecayTimer <= 0) {
@@ -8446,7 +8580,7 @@ export class Xianxia3DEngine {
       }
       this.updateFieldEvents(dt);
       const activeCount = this.minions.reduce((acc, m) => acc + (m.alive ? 1 : 0), 0);
-      this.spawnAccum += dt * (activeCount < 140 ? 38 : 12);
+      this.spawnAccum += dt * (activeCount < 110 ? 28 : 10);
       while (this.spawnAccum >= 1) {
         this.spawnAccum -= 1;
         this.spawnMinion();
@@ -8526,6 +8660,13 @@ export class Xianxia3DEngine {
         this.waveXpDropped = 0;
         this.waveEliteSpawned = 0;
         this.waveQiNodeSpawned = 0;
+        feelTelemetry.onWaveAdvance(
+          finishingWave,
+          this.wave,
+          this.level,
+          this.getEffectiveDamageMult(),
+          this.buildSlotLevelsSnapshot()
+        );
         analytics.track('wave_reach', {
           stage_id: this.currentStageId,
           wave: this.wave,
@@ -8542,7 +8683,8 @@ export class Xianxia3DEngine {
           return;
         }
       }
-      if (waveSpec.bossId && this.bossSpawnedForWave < this.wave && this.waveTimer >= 2.2) {
+      const bossDelaySec = this.wave === 3 ? 10.0 : this.wave === 5 ? 6.0 : 5.0;
+      if (waveSpec.bossId && this.bossSpawnedForWave < this.wave && this.waveTimer >= bossDelaySec) {
         this.bossSpawnedForWave = this.wave;
         if (this.wave === 5 && stageSpec.dualBossWave5 && stageSpec.vanguardBossId) {
           this.wave5VanguardBossSpawned = true;
@@ -8553,9 +8695,9 @@ export class Xianxia3DEngine {
         }
       }
 
-      // Spawn 👑 Elite Demon Generals (Wave 2 @ 12s; Wave 4 @ 10s & 32s; Endless @ 14s) -> drop 🎁 Treasure Chests!
-      const eliteQuota = this.wave === 2 ? 1 : this.wave === 4 ? 2 : this.wave >= 6 ? 1 : 0;
-      const nextEliteTime = this.waveEliteSpawned === 0 ? 10.5 : 31.0;
+      // Plan A Elite schedule: 1 Elite in W2 (@26s), 1 Elite in W4 (@28s), Endless (@16s) -> zero popup overload!
+      const eliteQuota = this.wave === 2 || this.wave === 4 || this.wave >= 6 ? 1 : 0;
+      const nextEliteTime = this.wave === 2 ? 26.0 : this.wave === 4 ? 28.0 : 16.0;
       if (this.waveEliteSpawned < eliteQuota && this.waveTimer >= nextEliteTime) {
         this.waveEliteSpawned += 1;
         const ez = (Math.random() - 0.5) * 14;
@@ -8563,9 +8705,9 @@ export class Xianxia3DEngine {
         this.addPop(21, 3.8, ez, '👑 精英妖将现身！击杀掉仙宝灵匣!', '#fde047', 1.24, 'boss_counter');
       }
 
-      // Spawn 8 Dynamic Battlefield Encounters (Wave 1 @ 24s; Wave 2 @ 18s; Wave 4 @ 16s; Endless @ 20s)
+      // Spawn 8 Dynamic Battlefield Encounters (Wave 1 @ 28s; Wave 2 @ 18s; Wave 4 @ 14s; Endless @ 20s)
       const encQuota = this.wave === 1 || this.wave === 2 || this.wave === 4 || this.wave >= 6 ? 1 : 0;
-      const encAt = this.wave === 1 ? 24.0 : this.wave === 4 ? 16.0 : 18.0;
+      const encAt = this.wave === 1 ? 28.0 : this.wave === 4 ? 14.0 : 18.0;
       if (this.waveQiNodeSpawned < encQuota && this.waveTimer >= encAt) {
         this.waveQiNodeSpawned += 1;
         const nextKind: DynamicEncounterId =
@@ -8680,10 +8822,13 @@ export class Xianxia3DEngine {
       this.towerGhost.beacon.rotation.y += dt * 1.6;
     }
 
-    // Check if Hero is standing inside a Bagua Sword Domain!
-    this.inDomainBuff = this.areaEffects.some(
-      (ae) => ae.kind === 'sword_domain' && Math.hypot(ae.x - this.heroX, ae.z - this.heroZ) <= ae.radius
-    );
+    // Route A: Domain Echo Mastery resonates directly with the Sanctuary Bagua Terrace (or any Sword Domain within 14u)!
+    this.inDomainBuff =
+      this.domainEchoMastery ||
+      this.areaEffects.some(
+        (ae) =>
+          ae.kind === 'sword_domain' && Math.hypot(ae.x - this.heroX, ae.z - this.heroZ) <= Math.max(ae.radius, 14.0)
+      );
     const auraMat = this.heroVisual.auraRing.material as THREE.MeshBasicMaterial;
     auraMat.color.setHex(this.ultimateActiveLeft > 0 || this.inDomainBuff ? 0xfde047 : 0x5ce1e6);
 
@@ -8727,7 +8872,7 @@ export class Xianxia3DEngine {
       if (
         ae.kind === 'vortex' &&
         ae.element === 'fire' &&
-        Math.hypot(ae.x - this.heroX, ae.z - this.heroZ) <= ae.radius + 2.2
+        Math.hypot(ae.x - this.heroX, ae.z - this.heroZ) <= Math.max(ae.radius + 9.0, 14.5)
       ) {
         if (!wasOrbitFire) {
           sfx.playFireIgnite();
@@ -8759,8 +8904,8 @@ export class Xianxia3DEngine {
     }
 
     const orbitElem: ElementType = orbitFireActive ? 'fire' : 'metal';
-    const orbitDmgMult = (orbitFireActive ? 1.35 : 1.0) * this.getEffectiveDamageMult();
-    const activeOrbitCount = this.ultimateActiveLeft > 0 ? 12 : this.orbitSwordCount;
+    const orbitDmgMult = (orbitFireActive ? 1.3 : 1.0) * this.getEffectiveDamageMult();
+    const activeOrbitCount = this.ultimateActiveLeft > 0 ? 10 : Math.min(6, this.orbitSwordCount);
     this.syncOrbitSwords();
     for (let s = 0; s < activeOrbitCount; s++) {
       const ang = this.orbitAngle + (s / activeOrbitCount) * Math.PI * 2;
@@ -8780,13 +8925,13 @@ export class Xianxia3DEngine {
         const m = this.minions[i];
         if (!m.alive || m.dying) return;
         if (Math.hypot(m.x - wx, m.z - wz) < 1.25) {
-          this.orbitHitCooldown.set(i, 0.2);
+          this.orbitHitCooldown.set(i, 0.34);
           if (Math.random() < 0.22) {
             this.slashArcs.spawnSlash(wx, 1.05, wz, -ang, 2.2, orbitFireActive ? 0xff5a26 : 0xffe066, 0.18);
           }
           this.damageMinion(
             i,
-            Math.round((26 + swordLv * 10) * orbitDmgMult),
+            Math.round((34 + swordLv * 12) * orbitDmgMult),
             orbitElem,
             orbitFireActive ? 8.5 : 6.2,
             orbitFireActive ? 3.2 : 2.4,
@@ -8796,8 +8941,8 @@ export class Xianxia3DEngine {
       });
       if (this.boss && this.boss.alive && !this.orbitHitCooldown.has(-99)) {
         if (Math.hypot(this.boss.x - wx, this.boss.z - wz) < 3.1) {
-          this.orbitHitCooldown.set(-99, 0.24);
-          this.damageBoss(Math.round((24 + swordLv * 9) * orbitDmgMult), orbitElem);
+          this.orbitHitCooldown.set(-99, 0.38);
+          this.damageBoss(Math.round((30 + swordLv * 11) * orbitDmgMult), orbitElem);
         }
       }
     }
@@ -8805,12 +8950,13 @@ export class Xianxia3DEngine {
     // 4b. Guardian Spirit Beast Companion 3D Follow & Active Skill Cooldown!
     this.updateSpiritBeast(dt);
 
-    // 5. Auto-Cast All Unlocked Equipped Spells (Domain +45%, Perfect Dash +35%, Thunder Pylon +35%, Ultimate ×2.0!)
-    const cdTickRate =
-      (this.inDomainBuff ? 1.45 : 1.0) *
-      (this.perfectDashBuffLeft > 0 ? 1.35 : 1.0) *
-      (this.thunderPylonHasteLeft > 0 ? 1.35 : 1.0) *
-      (this.ultimateActiveLeft > 0 ? 2.0 : 1.0);
+    // 5. Auto-Cast All Unlocked Equipped Spells (Plan A Gate 2: additive burst haste capped at 1.45x normal / 1.85x Ult!)
+    const cdTickRate = computeDynamicCdTickRate({
+      inDomainBuff: this.inDomainBuff,
+      perfectDashActive: this.perfectDashBuffLeft > 0,
+      thunderPylonActive: this.thunderPylonHasteLeft > 0,
+      ultimateActive: this.ultimateActiveLeft > 0,
+    });
     for (const slot of this.spellSlots) {
       if (!slot.unlocked) continue;
       slot.cooldownLeft -= dt * cdTickRate;
@@ -8834,9 +8980,9 @@ export class Xianxia3DEngine {
       }
       tw.visual.rangeRing.rotation.z += dt * 0.6;
 
-      // Lv.4 Ice Imprint 「寒脉聚塔」(+30%) vs nearby 肥遗寒蛇 frost mist chill (-15% within 3.5u)!
+      // Lv.4 Ice Imprint 「寒脉聚塔」(+22%) vs nearby 肥遗寒蛇 frost mist chill (-15% within 3.5u)!
       const iceTowerHaste =
-        this.getSlotLevel('ice') >= 4 && this.elementalField.isOnIce(tw.x, tw.z) ? 1.3 : 1.0;
+        this.getSlotLevel('ice') >= 4 && this.elementalField.isOnIce(tw.x, tw.z) ? 1.22 : 1.0;
       let frostMistChilled = false;
       this.minionGrid.queryRadius(tw.x, tw.z, 3.5, (mIdx) => {
         if (frostMistChilled) return;
@@ -9402,14 +9548,14 @@ export class Xianxia3DEngine {
             this.elementalField.paintCircle('water', m.x, m.z, 1.8, 0.7);
           }
 
-          // Lv.4 Sword Imprint 「剑意回流」: hitting a status-afflicted enemy or re-seeking refunds 0.06s CD!
-          if ((hadStatus || (isSeekChain && p.reseekCount > 0)) && swordSlotLv >= 4 && this.elapsed - this.lv4SwordCdRefundAt >= 0.08) {
-            this.lv4SwordCdRefundAt = this.elapsed;
-            for (const sl of this.spellSlots) {
-              if (sl.unlocked && sl.cooldownLeft > 0.25) {
-                sl.cooldownLeft = Math.max(0.25, sl.cooldownLeft - 0.06);
-              }
-            }
+          // Lv.4 Sword Imprint 「剑势蓄锋」: builds up to 6 stacks of 【剑势】 (+4% next-cast damage/stack, 0.25s ICD; zero CD spam!)
+          if (
+            (hadStatus || (isSeekChain && p.reseekCount > 0)) &&
+            swordSlotLv >= 4 &&
+            this.elapsed - this.lv4SwordMomentumAt >= 0.25
+          ) {
+            this.lv4SwordMomentumAt = this.elapsed;
+            this.lv4SwordMomentumStacks = Math.min(6, this.lv4SwordMomentumStacks + 1);
           }
 
           // SYNERGY #9 Bonus + Fusion 「太阴碎星剑河」: preserve freeze & erupt 3 piercing ice lances!
@@ -9764,7 +9910,7 @@ export class Xianxia3DEngine {
               if (m.alive && !m.dying && Math.hypot(m.x - ae.x, m.z - ae.z) < ae.radius) {
                 const doAbsoluteZero =
                   (ae.branch === 'ice_meteor' || ae.branch === 'dao_double_ice_dragon_b') &&
-                  (ae.level ?? 1) >= 5 &&
+                  Boolean(ae.isCapstoneCast) &&
                   !m.isElite &&
                   m.hp <= m.maxHp * 0.18;
                 const hitDmg = doAbsoluteZero
@@ -10378,9 +10524,13 @@ export class Xianxia3DEngine {
         if (ae.kind === 'vortex') {
           this.flipbookExplosions.spawnExplosion(ae.x, 1.5, ae.z, ae.radius * 1.2, expHex, 0.44);
           this.spawnShockwave(ae.x, ae.z, ae.radius * 1.15, ae.secondaryHex ?? expHex);
-          const isFurnaceLv5 = (ae.branch === 'vortex_furnace' || ae.branch === 'dao_lotus_furnace_a') && (ae.level ?? 1) >= 5;
-          if (ae.element === 'fire' && ((ae.level ?? 1) >= 5 || ae.branch === 'vortex_furnace' || ae.branch === 'dao_lotus_furnace_a')) {
-            const meteorCount = isFurnaceLv5 ? 5 : 3;
+          const isFurnaceLv5 =
+            (ae.branch === 'vortex_furnace' || ae.branch === 'dao_lotus_furnace_a') && Boolean(ae.isCapstoneCast);
+          if (
+            ae.element === 'fire' &&
+            (Boolean(ae.isCapstoneCast) || ae.branch === 'vortex_furnace' || ae.branch === 'dao_lotus_furnace_a')
+          ) {
+            const meteorCount = isFurnaceLv5 ? 4 : 3;
             const prevCast = this.activeCastSourceKey;
             this.activeCastSourceKey = ae.sourceKey ?? null;
             for (let k = 0; k < meteorCount; k++) {
@@ -10407,7 +10557,7 @@ export class Xianxia3DEngine {
               this.minionGrid.queryRadius(ae.x, ae.z, detR, (mIdx) => {
                 const m = this.minions[mIdx];
                 if (m.alive && !m.dying && m.burnTimer > 0 && Math.hypot(m.x - ae.x, m.z - ae.z) <= detR) {
-                  const burnBurst = Math.round(ae.damage * 2.8);
+                  const burnBurst = Math.round(ae.damage * 2.5);
                   m.burnTimer = 0;
                   this.damageMinion(mIdx, burnBurst, ae.element, 8.0, 4.5, ae.triggers, false);
                 }
@@ -10432,7 +10582,7 @@ export class Xianxia3DEngine {
             ae.damage,
             expSecEl,
             ae.sourceKey,
-            ae.branch === 'dao_armillary_void_b' ? 16 : 12
+            ae.branch === 'dao_armillary_void_b' ? 16 : ae.kind === 'ice_dragon' && ae.isCapstoneCast ? 10 : 12
           );
         }
         ae.disposed = true;
@@ -10656,6 +10806,7 @@ export class Xianxia3DEngine {
           (this.runMode === 'boss_trial' ? 0.3 : 1.0);
         const appliedGateDmg = Math.max(1, Math.round(m.gateDamage * gateDmgScale));
         this.gateHp = Math.max(this.runMode === 'boss_trial' ? 1 : 0, this.gateHp - appliedGateDmg);
+        feelTelemetry.recordGateHit(appliedGateDmg);
         this.gateFlash = 1.0;
         this.triggerShake(0.15, 0.38);
         this.spawnDebrisBurst(ARENA_BOUNDS.gateX + 0.5, 1.1, m.z, 0xff5a5a, 4);
@@ -10708,7 +10859,7 @@ export class Xianxia3DEngine {
       b.recentShieldDmg *= tenacityDecay;
 
       if (b.spec.trait === 'regen_roots' && b.burnAntiHealTimer <= 0 && b.stunTimer <= 0) {
-        b.hp = Math.min(b.maxHp, b.hp + b.maxHp * 0.022 * dt);
+        b.hp = Math.min(b.maxHp, b.hp + b.maxHp * 0.011 * dt);
       }
 
       if (b.stunTimer > 0) {
@@ -10890,11 +11041,12 @@ export class Xianxia3DEngine {
         });
         if (this.heroInvuln <= 0 && Math.hypot(this.heroX - tg.x, this.heroZ - tg.z) <= tg.radius) {
           if (this.runMode !== 'mine' && !this.tryAbsorbGateHitWithShield(this.heroZ)) {
-            const tgDmg = Math.max(14, Math.round(this.gateMaxHp * 0.14));
+            const slamPct = this.boss && this.boss.phase === 2 ? 0.22 : 0.18;
+            const tgDmg = Math.max(16, Math.round(this.gateMaxHp * slamPct));
             this.gateHp = Math.max(this.runMode === 'boss_trial' ? 1 : 0, this.gateHp - tgDmg);
             this.heroHp = this.gateHp;
             this.gateFlash = 1.0;
-            this.addPop(this.heroX, 2.8, this.heroZ, `-${tgDmg} 破招格挡!`, '#ff6b6b', 1.1);
+            this.addPop(this.heroX, 2.8, this.heroZ, `-${tgDmg} 重击未破招!`, '#ff6b6b', 1.15);
           }
           this.heroInvuln = 0.75;
           this.triggerShake(0.28, 0.7);
@@ -10970,11 +11122,6 @@ export class Xianxia3DEngine {
           sfx.playXpPickup();
           if (g.kind === 'orb') {
             this.addUltimateChargeInternal(3.5);
-            for (const sl of this.spellSlots) {
-              if (sl.unlocked && sl.cooldownLeft > 0.25) {
-                sl.cooldownLeft = Math.max(0.25, sl.cooldownLeft - 0.12);
-              }
-            }
           }
           if (g.value > 0) this.gainXp(g.value);
         }
@@ -11026,14 +11173,14 @@ export class Xianxia3DEngine {
     const spec = BEAST_SPECS[beastId];
     const star = Math.max(1, this.appliedMetaBonuses.primaryBeastStar);
     const starScale = 1 + (star - 1) * 0.22;
-    this.beastCooldownLeft = Math.max(3.5, spec.activeIntervalSec * (1 - (star - 1) * 0.06));
+    this.beastCooldownLeft = Math.max(7.5, spec.activeIntervalSec * (1 - (star - 1) * 0.04));
     this.beastReadyFlashLeft = 0.75;
     this.beastVisual.triggerCastPulse();
     this.beastVisual.getWorldPosition(this.beastPosScratch);
 
     const bx = this.beastPosScratch.x;
     const bz = this.beastPosScratch.z;
-    const baseDmg = Math.round((62 + this.level * 15) * this.getEffectiveDamageMult() * starScale);
+    const baseDmg = Math.round((84 + this.level * 18) * this.getEffectiveDamageMult() * starScale);
     const nearest = this.findNearestEnemy(this.heroX, this.heroZ, 26);
     const tx = nearest ? nearest.x : Math.min(20, this.heroX + 10);
     const tz = nearest ? nearest.z : this.heroZ;
@@ -11163,7 +11310,7 @@ export class Xianxia3DEngine {
     if (!beastId) return null;
     const spec = BEAST_SPECS[beastId];
     const star = Math.max(1, this.appliedMetaBonuses.primaryBeastStar);
-    const maxCd = Math.max(3.5, spec.activeIntervalSec * (1 - (star - 1) * 0.06));
+    const maxCd = Math.max(7.5, spec.activeIntervalSec * (1 - (star - 1) * 0.04));
     return {
       id: beastId,
       name: spec.name,
@@ -11363,8 +11510,9 @@ export class Xianxia3DEngine {
         this.addUltimateChargeInternal(45);
         this.heroHp = Math.min(this.heroMaxHp, this.heroHp + 20);
         this.gateHp = Math.min(this.gateMaxHp, this.gateHp + 15);
-        for (let k = 0; k < 12; k++) {
-          this.spawnXpGem(fe.x + (Math.random() - 0.5) * 3.5, fe.z + (Math.random() - 0.5) * 3.5, 3);
+        for (let k = 0; k < 8; k++) {
+          this.waveXpDropped += 2;
+          this.spawnXpGem(fe.x + (Math.random() - 0.5) * 3.5, fe.z + (Math.random() - 0.5) * 3.5, 2);
         }
         this.addPop(fe.x, 3.6, fe.z, '⛩️ 聚灵圆满！剑心+45% · 气血+20!', '#fde047', 1.32, 'boss_counter');
         break;
@@ -11429,8 +11577,9 @@ export class Xianxia3DEngine {
       case 'realm_rift': {
         artifactStore.grantBlueprints(1);
         this.addUltimateChargeInternal(100);
-        for (let k = 0; k < 18; k++) {
-          this.spawnXpGem(fe.x + (Math.random() - 0.5) * 4.5, fe.z + (Math.random() - 0.5) * 4.5, 4);
+        for (let k = 0; k < 12; k++) {
+          this.waveXpDropped += 3;
+          this.spawnXpGem(fe.x + (Math.random() - 0.5) * 4.5, fe.z + (Math.random() - 0.5) * 4.5, 3);
         }
         this.addPop(fe.x, 3.8, fe.z, '🌀 黄金财宝裂隙！法宝图纸 +1 · 剑心满盈!', '#e879f9', 1.38, 'boss_counter');
         this.events.onToast('🌀 收获罕见【黄金财宝裂隙】：法宝图纸 +1、太极剑心直接满盈！');
@@ -11465,6 +11614,53 @@ export class Xianxia3DEngine {
       progress: enc.progress,
       timeLeft: enc.timeLeft,
     };
+  }
+
+  public clearFocusTarget(): void {
+    this.focusMode = 'none';
+    this.focusMinionIdx = -1;
+    this.focusTimer = 0;
+  }
+
+  private getFocusTargetHud(): FocusTargetHud | null {
+    if (this.focusTimer <= 0 || this.focusMode === 'none') return null;
+    if (this.focusMode === 'boss' && this.boss && this.boss.alive) {
+      return {
+        mode: 'boss',
+        name: this.boss.spec.name,
+        hpRatio: Math.max(0, Math.min(1, this.boss.hp / Math.max(1, this.boss.maxHp))),
+        timeLeft: this.focusTimer,
+        isBoss: true,
+        isElite: false,
+        element: this.boss.spec.element,
+      };
+    }
+    if (this.focusMode === 'minion' && this.focusMinionIdx >= 0 && this.focusMinionIdx < this.minions.length) {
+      const m = this.minions[this.focusMinionIdx];
+      if (m && m.alive && !m.dying) {
+        const baseName = ENEMY_NAME_BY_ID.get(m.archetypeId) ?? '妖魔';
+        return {
+          mode: 'minion',
+          name: m.isElite ? `精英·${baseName}` : baseName,
+          hpRatio: Math.max(0, Math.min(1, m.hp / Math.max(1, m.maxHp))),
+          timeLeft: this.focusTimer,
+          isBoss: false,
+          isElite: m.isElite,
+          element: m.element,
+        };
+      }
+    }
+    if (this.focusMode === 'point') {
+      return {
+        mode: 'point',
+        name: '阵眼集火区',
+        hpRatio: 1,
+        timeLeft: this.focusTimer,
+        isBoss: false,
+        isElite: false,
+      };
+    }
+    return null;
   }
 
   private spawnBossTelegraph(x: number, z: number, radius: number): void {
@@ -12042,11 +12238,27 @@ export class Xianxia3DEngine {
       towerLinkCount: this.towerLinks.length,
       maxTowers: MAX_ACTIVE_TOWERS,
       towerCharges: this.towerCharges,
+      towerMaxCharges: TOWER_MAX_CHARGE_CAP,
+      towerRechargeRatio:
+        !this.towerSealed && this.unlockedTowers.length > 0 && this.towerCharges < TOWER_MAX_CHARGE_CAP
+          ? Math.max(0, Math.min(1, 1 - this.towerRechargeTimer / TOWER_RECHARGE_PERIOD_SEC))
+          : 1,
+      towerRechargeSecLeft:
+        !this.towerSealed && this.unlockedTowers.length > 0 && this.towerCharges < TOWER_MAX_CHARGE_CAP
+          ? Math.max(1, Math.ceil(this.towerRechargeTimer))
+          : 0,
       selectedTowerKind: this.selectedTowerKind,
       inDomainBuff: this.inDomainBuff,
       dashElement: this.dashElement,
       speed2x: this.speed2x,
-      dashCooldownRatio: Math.max(0, this.dashCooldown / 1.4),
+      dashCooldownRatio: Math.max(0, Math.min(1, this.dashCooldown / 2.2)),
+      parryDangerActive:
+        this.dashCooldown <= 0.01 &&
+        !this.paused &&
+        !this.ended &&
+        !this.onTitleScreen &&
+        this.checkPerfectDashCondition(),
+      focusTarget: this.getFocusTargetHud(),
       boss:
         this.boss && this.boss.alive
           ? {

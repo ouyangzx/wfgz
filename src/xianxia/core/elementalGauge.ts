@@ -258,7 +258,7 @@ const RESONANCE_SPECS: Record<DualResonanceId, DualResonanceEntry> = {
     element: 'thunder',
     icon: '⚡⚡',
     name: '双雷共鸣',
-    desc: '剑心充能 +25% · 反应额外产灵珠并减调息',
+    desc: '剑心充能 +25% · 反应额外产灵珠并返还 4% 调息',
   },
 };
 
@@ -330,7 +330,7 @@ export function computeDualResonanceBonuses(
     } else if (id === 'res_thunder') {
       target.ultChargeMult *= 1.25;
       target.reactionExtraOrbs += 1;
-      target.reactionCdRefundSec += 0.12;
+      target.reactionCdRefundSec += 0.04;
     }
   }
 

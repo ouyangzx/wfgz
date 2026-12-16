@@ -35,17 +35,31 @@ if (!fs.existsSync(srcDistDir)) {
   process.exit(1);
 }
 
-fs.rmSync(outDir, { recursive: true, force: true });
+// Clean contents inside outDir in-place (keeps locked folder handle open in WeChat/Douyin DevTools
+// and preserves DevTools-generated `project.private.config.json` across live rebuilds!)
 fs.mkdirSync(outDir, { recursive: true });
+const PRESERVE_DEVTOOLS_FILES = new Set(['project.private.config.json', 'project.tt.private.json']);
+for (const entry of fs.readdirSync(outDir, { withFileTypes: true })) {
+  if (PRESERVE_DEVTOOLS_FILES.has(entry.name)) continue;
+  const target = path.join(outDir, entry.name);
+  try {
+    fs.rmSync(target, { recursive: true, force: true, maxRetries: 3, retryDelay: 80 });
+  } catch {
+    // If a subfolder handle is briefly watched by DevTools, overwrite its files cleanly below
+  }
+}
 
 const vfxSubpkgDir = path.join(outDir, 'subpackages', 'vfx_pbr');
 const metaArtSubpkgDir = path.join(outDir, 'subpackages', 'meta_art');
 
-// Ch.6-30 bosses + 8-beast atlas + Golden Dharma Avatar + Boss Warning Banner live in subpackages/meta_art/!
+// Ch.1 Final + Ch.2-30 bosses + Share Scroll BG + 8-beast atlas + Golden Dharma Avatar + Boss Warning Banner live in subpackages/meta_art/!
 const META_ART_SPRITES = new Set([
   'beasts_atlas.png',
   'hero_dharma_avatar.png',
   'boss_warning_banner.webp',
+  'share_scroll_bg_5x4.jpg',
+  'boss_ancient_treant.png',
+  'boss_iron_golem.png',
   'boss_abyss_dragon.png',
   'boss_sword_fiend.png',
   'boss_xiang_liu.png',

@@ -327,8 +327,8 @@ export function computeAllMetaBonuses(out: AllMetaBonuses = DEFAULT_META_BONUS_S
       realm.damageMult
     ).toFixed(4)
   );
-  // Bucket 2: Cooldown / Attack Speed = clamp >= 0.55x (1.0x -> 1.82x attack speed)
-  const cooldownMult = Math.max(0.55, Number((sect.cooldownMult * (1 - runes.cooldownReduction)).toFixed(4)));
+  // Bucket 2: Cooldown / Attack Speed = clamp >= 0.62x (1.0x -> 1.61x static meta haste, aligns with Plan A cap)
+  const cooldownMult = Math.max(0.62, Number((sect.cooldownMult * (1 - runes.cooldownReduction)).toFixed(4)));
   // Bucket 3: Crit Expectation = 1 + critChance * (0.5 + critDmgBonus) (1.0x -> ~2.06x)
   const critChanceBonus = Number(Math.min(0.65, artifacts.critChanceBonus + beasts.critChanceBonus).toFixed(4));
   const critDamageBonus = artifacts.critDamageBonus;

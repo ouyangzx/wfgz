@@ -39,13 +39,20 @@ function createPlatformImage(url: string, onLoad: () => void): LoadedUiImage | n
   const g = globalThis as unknown as { Image?: new () => HTMLImageElement };
   if (typeof g.Image !== 'function') return null;
   const img = new g.Image();
-  img.onload = () => {
+  const handleLoad = () => {
     onLoad();
     notifyListeners();
   };
-  img.onerror = () => {
+  const handleError = () => {
     // Graceful vector fallback on offline / missing image
   };
+  if (typeof img.addEventListener === 'function') {
+    img.addEventListener('load', handleLoad);
+    img.addEventListener('error', handleError);
+  } else {
+    img.onload = handleLoad;
+    img.onerror = handleError;
+  }
   img.src = normalizeRuntimeUrl(url);
   return img;
 }
@@ -126,15 +133,15 @@ export function getBossWarningBannerImage(): LoadedUiImage | null {
   return bossBannerLoaded ? bossBannerImg : null;
 }
 
-const MAIN_PKG_BOSS_IDS = new Set(['flame_lord', 'frost_empress']);
+const MAIN_PKG_BOSS_IDS = new Set(['flame_lord']);
 
 export function getBossPortraitImage(bossId: string): LoadedUiImage | null {
   if (!bossId) return null;
   const cached = bossPortraitCache.get(bossId);
   if (cached) return cached.loaded ? cached.img : null;
 
-  const fileName = `boss_${bossId}.png`;
   const isMainPkg = MAIN_PKG_BOSS_IDS.has(bossId);
+  const fileName = isMainPkg ? `boss_${bossId}.webp` : `boss_${bossId}.png`;
   const url = isMainPkg ? `./assets/sprites/${fileName}` : platform.resolveMetaArtAssetUrl(fileName);
 
   const entry = { img: null as unknown as LoadedUiImage, loaded: false };

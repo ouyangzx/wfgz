@@ -88,8 +88,8 @@ interface MiniGameSdkLike {
   createRewardedVideoAd?: (opts: { adUnitId: string }) => {
     onClose: (cb: (res?: { isEnded?: boolean }) => void) => void;
     offClose?: (cb: (res?: { isEnded?: boolean }) => void) => void;
-    onError: (cb: () => void) => void;
-    offError?: (cb: () => void) => void;
+    onError: (cb: (err?: { errCode?: number; errMsg?: string }) => void) => void;
+    offError?: (cb: (err?: { errCode?: number; errMsg?: string }) => void) => void;
     show: () => Promise<void>;
     load: () => Promise<void>;
   };
@@ -182,6 +182,7 @@ const TELEMETRY_KEY = 'xianxia_td_iaa_telemetry_v1';
 const AD_UNIT_IDS: Record<'wechat' | 'douyin', Record<AdPlacement, string>> = {
   wechat: {
     ai_forge_spell: 'adunit-wx-ai-forge',
+    reroll_upgrades: 'adunit-wx-reroll',
     take_all_upgrades: 'adunit-wx-take-all',
     counter_boss_loan: 'adunit-wx-counter-loan',
     tribulation_revive: 'adunit-wx-revive',
@@ -194,6 +195,7 @@ const AD_UNIT_IDS: Record<'wechat' | 'douyin', Record<AdPlacement, string>> = {
   },
   douyin: {
     ai_forge_spell: 'adunit-tt-ai-forge',
+    reroll_upgrades: 'adunit-tt-reroll',
     take_all_upgrades: 'adunit-tt-take-all',
     counter_boss_loan: 'adunit-tt-counter-loan',
     tribulation_revive: 'adunit-tt-revive',
@@ -209,6 +211,7 @@ const AD_UNIT_IDS: Record<'wechat' | 'douyin', Record<AdPlacement, string>> = {
 function zeroPlacementMap(): Record<AdPlacement, number> {
   return {
     ai_forge_spell: 0,
+    reroll_upgrades: 0,
     take_all_upgrades: 0,
     counter_boss_loan: 0,
     tribulation_revive: 0,
@@ -265,6 +268,11 @@ class MiniGamePlatform {
   private mainCanvasRef: unknown = null;
   private customAdUnits: Partial<Record<AdPlacement, string>> = {};
   private adInFlight = false;
+  private readonly rewardedAdCache = new Map<
+    string,
+    ReturnType<NonNullable<MiniGameSdkLike['createRewardedVideoAd']>>
+  >();
+  private readonly adPlaybackListeners = new Set<(playing: boolean) => void>();
 
   constructor() {
     const env = globalThis as unknown as GlobalHostEnv;
@@ -316,6 +324,24 @@ class MiniGamePlatform {
 
   public registerWebAdSimulator(hook: AdSimulatorHook): void {
     this.adSimulator = hook;
+  }
+
+  /** Subscribe to Rewarded Video Ad playback state so audio suspends cleanly during native ads (WeChat QA rule). */
+  public onAdPlaybackStateChange(cb: (playing: boolean) => void): () => void {
+    this.adPlaybackListeners.add(cb);
+    return () => {
+      this.adPlaybackListeners.delete(cb);
+    };
+  }
+
+  private emitAdPlaybackState(playing: boolean): void {
+    for (const cb of this.adPlaybackListeners) {
+      try {
+        cb(playing);
+      } catch {
+        // isolate listener error
+      }
+    }
   }
 
   private ensureDailyFresh(): void {
@@ -528,7 +554,15 @@ class MiniGamePlatform {
       if (this.kind === 'wechat' || this.kind === 'douyin') {
         const sdk = this.getNativeSdk();
         const adUnitId = this.resolveAdUnitId(this.kind, placement);
+        const isPlaceholder = adUnitId.startsWith('adunit-wx-') || adUnitId.startsWith('adunit-tt-');
+        if (isPlaceholder) {
+          console.warn(
+            `[WanfaAds] Placement "${placement}" still uses placeholder adUnitId "${adUnitId}". ` +
+              `Call platform.configureAdUnitIds(...) or set globalThis.__WANFA_AD_UNITS__ before launch.`
+          );
+        }
         if (!sdk || typeof sdk.createRewardedVideoAd !== 'function') return false;
+        this.emitAdPlaybackState(true);
         return await new Promise<boolean>((resolve) => {
           let settled = false;
           let timeoutId: ReturnType<typeof setTimeout> | null = null;
@@ -545,6 +579,7 @@ class MiniGamePlatform {
               ad.offClose?.(onClose);
               ad.offError?.(onError);
             }
+            this.emitAdPlaybackState(false);
             if (completed) this.recordAdCompletion(placement, false);
             resolve(completed);
           };
@@ -554,7 +589,13 @@ class MiniGamePlatform {
             const completed = !res || Boolean(res.isEnded);
             finish(completed);
           };
-          const onError = () => {
+          const onError = (err?: { errCode?: number; errMsg?: string }) => {
+            analytics.track('ad_error', {
+              placement,
+              code: typeof err?.errCode === 'number' ? err.errCode : -1,
+              stage: inInitialShow ? 'initial_show' : 'reload_show',
+              is_placeholder_id: isPlaceholder,
+            });
             // Do not preempt the cold-cache ad.load().then(() => ad.show()) fallback on initial show failure!
             if (inInitialShow) return;
             finish(false);
@@ -567,7 +608,12 @@ class MiniGamePlatform {
           };
 
           try {
-            ad = sdk.createRewardedVideoAd!({ adUnitId });
+            // Official WeChat/Douyin guideline: cache & reuse singleton RewardedVideoAd per adUnitId
+            ad = this.rewardedAdCache.get(adUnitId) ?? null;
+            if (!ad) {
+              ad = sdk.createRewardedVideoAd!({ adUnitId });
+              this.rewardedAdCache.set(adUnitId, ad);
+            }
             ad.onClose(onClose);
             ad.onError(onError);
             timeoutId = setTimeout(() => finish(false), 15_000);
@@ -586,8 +632,14 @@ class MiniGamePlatform {
                       armPostShowSafetyNet();
                     });
                   })
-                  .catch(() => {
+                  .catch((err?: { errCode?: number }) => {
                     inInitialShow = false;
+                    analytics.track('ad_error', {
+                      placement,
+                      code: typeof err?.errCode === 'number' ? err.errCode : -2,
+                      stage: 'load_fallback',
+                      is_placeholder_id: isPlaceholder,
+                    });
                     finish(false);
                   });
               });
@@ -644,11 +696,7 @@ class MiniGamePlatform {
         if (payload.inviterOpenId) {
           queryParts.push(`inviterOpenId=${encodeURIComponent(payload.inviterOpenId)}`);
         }
-        const shareImg =
-          payload.imageUrl ||
-          (this.kind !== 'web'
-            ? 'assets/sprites/share_scroll_bg_5x4.jpg'
-            : './assets/sprites/share_scroll_bg_5x4.jpg');
+        const shareImg = payload.imageUrl || this.resolveMetaArtAssetUrl('share_scroll_bg_5x4.jpg');
         sdk.shareAppMessage({
           title: text,
           imageUrl: shareImg,

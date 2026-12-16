@@ -2,6 +2,7 @@ export type MonetizationMode = 'iaa_only' | 'hybrid_iap';
 
 export type AdPlacement =
   | 'ai_forge_spell'
+  | 'reroll_upgrades'
   | 'take_all_upgrades'
   | 'counter_boss_loan'
   | 'tribulation_revive'
@@ -79,10 +80,19 @@ export const AD_PLACEMENT_SPECS: Record<AdPlacement, AdPlacementSpec> = {
     perRunCap: 1,
     countsTowardMilestone: true,
   },
+  reroll_upgrades: {
+    id: 'reroll_upgrades',
+    label: '境界突破换一批神通',
+    shortLabel: '换批神通',
+    category: 'combat_relief',
+    dailyCap: null,
+    perRunCap: 2,
+    countsTowardMilestone: true,
+  },
   take_all_upgrades: {
     id: 'take_all_upgrades',
-    label: '境界突破全拿或换批',
-    shortLabel: '全拿/换批',
+    label: '境界突破三选一全拿',
+    shortLabel: '三项全拿',
     category: 'combat_boost',
     dailyCap: null,
     perRunCap: 2,
@@ -150,6 +160,7 @@ export const AD_PLACEMENT_SPECS: Record<AdPlacement, AdPlacementSpec> = {
 export const AD_PLACEMENT_ORDER: readonly AdPlacement[] = [
   'tribulation_revive',
   'counter_boss_loan',
+  'reroll_upgrades',
   'take_all_upgrades',
   'speed_boost_2x',
   'ai_forge_spell',
@@ -162,7 +173,8 @@ export const AD_PLACEMENT_ORDER: readonly AdPlacement[] = [
 
 export const AD_PLACEMENT_LABELS: Record<AdPlacement, string> = {
   ai_forge_spell: '☯ 悟道台开炉推演神通',
-  take_all_upgrades: '⚡ 境界突破全拿 / 换批',
+  reroll_upgrades: '🎲 境界突破换一批神通',
+  take_all_upgrades: '⚡ 境界突破三项全拿',
   counter_boss_loan: '💧 临阵借克制神通破盾',
   tribulation_revive: '🛡️ 天劫护山清屏复活',
   speed_boost_2x: '🚀 激活整局二倍极速',

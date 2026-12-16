@@ -367,6 +367,8 @@ export interface CircleActionOptions {
   fillRatio?: number;
   badgeText?: string;
   activeGlow?: boolean;
+  glowColor?: string;
+  showArcWhenDisabled?: boolean;
   disabled?: boolean;
   pressed?: boolean;
   onClick: () => void;
@@ -389,6 +391,8 @@ export function drawCircleActionButton(
     fillRatio = 1,
     badgeText,
     activeGlow = false,
+    glowColor = 'rgba(250, 204, 21, 0.3)',
+    showArcWhenDisabled = false,
     disabled = false,
     pressed = false,
     onClick,
@@ -402,7 +406,7 @@ export function drawCircleActionButton(
   if (activeGlow && !disabled) {
     ctx.beginPath();
     ctx.arc(cx, cy + dy, r + 6, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(250, 204, 21, 0.3)';
+    ctx.fillStyle = glowColor;
     ctx.fill();
   }
 
@@ -434,11 +438,11 @@ export function drawCircleActionButton(
 
   // Radial charge / ready arc
   const clamped = Math.max(0, Math.min(1, fillRatio));
-  if (clamped > 0.01 && !disabled) {
+  if (clamped > 0.01 && (!disabled || showArcWhenDisabled)) {
     ctx.beginPath();
     ctx.arc(cx, cy + dy, r - 1, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * clamped);
-    ctx.lineWidth = 3.0;
-    ctx.strokeStyle = accent;
+    ctx.lineWidth = disabled ? 2.4 : 3.0;
+    ctx.strokeStyle = disabled ? 'rgba(192, 132, 252, 0.72)' : accent;
     ctx.stroke();
   }
 

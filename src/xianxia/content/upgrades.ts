@@ -58,16 +58,16 @@ export const CURSED_OATH_CODEX: CursedOathSpec[] = [
     name: '血祭剑心',
     icon: '🩸',
     accent: '#ef4444',
-    benefit: '全法术与灵脉因果伤害永久 +55%',
-    cost: '修士最大气血上限永久 -30%',
-    summary: '以三成凡躯精血祭剑，换取摧枯拉朽的极致剑道杀伐！',
+    benefit: '全法术与灵脉因果伤害永久 +40%（局内加算桶）',
+    cost: '护山阵气血上限永久 -30%',
+    summary: '以三成护山根基祭剑，换取摧枯拉朽的极致剑道杀伐！',
   },
   {
     id: 'lone_blade',
     name: '孤峰剑意',
     icon: '⚔️',
     accent: '#f59e0b',
-    benefit: '全法术施放攻速 +45%，立刻获得 +4 把护体飞剑',
+    benefit: '全法术静态急速 +25%，立刻获得 +2 把护体飞剑',
     cost: '永久封印灵塔布阵，且即刻撤去场上所有灵塔',
     summary: '弃绝一切奇门灵塔，凭一身极速飞剑与剑轮独断青云古桥！',
   },
@@ -76,8 +76,8 @@ export const CURSED_OATH_CODEX: CursedOathSpec[] = [
     name: '重器晚成',
     icon: '🌋',
     accent: '#f97316',
-    benefit: '全法术作用范围 +45%，元素反应与因果伤害 ×1.75',
-    cost: '所有法术基础冷却时间永久 +35%',
+    benefit: '全法术作用范围 +35%，元素反应与因果伤害 +45%',
+    cost: '所有法术基础冷却时间永久 +30%',
     summary: '舍弃连射频率，将每一招法术淬炼成毁天灭地的巨幅灵脉核爆！',
   },
   {
@@ -85,9 +85,9 @@ export const CURSED_OATH_CODEX: CursedOathSpec[] = [
     name: '背水焚舟',
     icon: '🔥',
     accent: '#e11d48',
-    benefit: '每损 1% 护山阵血量增伤 +1.2%，剑心大招蓄能速率 +60%',
+    benefit: '每损 1% 护山阵血量增伤 +0.75%（上限 +60%），剑心蓄能速率 +45%',
     cost: '立刻献祭 20% 当前护山阵血量',
-    summary: '破釜沉舟自损护山大阵，化死志为滔天剑意与极速大招循环！',
+    summary: '破釜沉舟自损护山大阵，化死志为滔天剑意与大招循环！',
   },
 ];
 
@@ -182,7 +182,7 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     targetSlot: 'vortex',
     unlocksSlot: 'vortex',
     description: '破封解禁【八卦火域】！脱手召唤焚天火龙卷卷怪浮空并点燃地面火海，禁疗古树王并赋能飞剑！',
-    synergyHint: '定位【脱手后台 · 强挂烈焰】：飞剑穿火触发【剑过火海】燃刃，靠近火域点燃【护体炎剑】！',
+    synergyHint: '定位【脱手后台 · 强挂烈焰】：飞剑穿火触发【剑过火海】燃刃，火域运转同步共振点燃【护体炎剑】！',
     requires: (s) => !s.unlockedSlots.includes('vortex'),
     previewDelta: () => '🔓 解锁 4 号槽【八卦火域 1阶】· 剑心蓄能 +15%',
     apply: (ctx) => {
@@ -221,14 +221,14 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     element: 'fire',
     unique: true,
     isCursed: true,
-    tradeoffText: '增益：全伤害 +55% ｜ 代价：最大气血永久 -30%',
-    description: '立下血祭剑心誓约：以三成气血上限为代价，换取全法术与因果伤害永久飙升 +55%！',
-    synergyHint: '高风险极限输出流，配合极限闪避无敌与护体剑轮实现刀尖割草！',
-    requires: (s) => s.level >= 3 && !s.activeOaths.includes('blood_sword'),
-    previewDelta: () => '⚠️ 全伤害 +55% ｜ 最大气血 -30% · 剑心蓄能 +25%',
+    tradeoffText: '增益：全伤害 +40% ｜ 代价：护山气血上限永久 -30%',
+    description: '立下血祭剑心誓约：以三成护山阵气血上限为代价，换取全法术与因果伤害永久飙升 +40%！',
+    synergyHint: '高风险极限输出流，配合精准剑意破招与护体剑轮实现刀尖镇山！',
+    requires: (s) => s.level >= 4 && !s.activeOaths.includes('blood_sword'),
+    previewDelta: () => '⚠️ 全伤害 +40% ｜ 护山气血上限 -30% · 剑心蓄能 +20%',
     apply: (ctx) => {
       ctx.applyCursedOath('blood_sword');
-      ctx.addUltimateCharge(25);
+      ctx.addUltimateCharge(20);
     },
   },
   {
@@ -241,14 +241,14 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     element: 'metal',
     unique: true,
     isCursed: true,
-    tradeoffText: '增益：攻速 +45% & 护体剑 +4 ｜ 代价：永久封印所有灵塔',
-    description: '立下孤峰剑意誓约：永久封印灵塔布阵，换取全法术施放攻速 +45% 与 +4 把护体飞剑！',
+    tradeoffText: '增益：急速 +25% & 护体剑 +2 ｜ 代价：永久封印所有灵塔',
+    description: '立下孤峰剑意誓约：永久封印灵塔布阵，换取全法术静态急速 +25% 与 +2 把护体飞剑！',
     synergyHint: '纯剑修孤勇路线：不再刷出灵塔升级卡，全资源聚焦剑诀与因果爆发！',
-    requires: (s) => s.level >= 3 && !s.activeOaths.includes('lone_blade'),
-    previewDelta: () => '⚠️ 攻速 +45% · 护体剑 +4 ｜ 永久封塔 · 剑心 +25%',
+    requires: (s) => s.level >= 4 && !s.activeOaths.includes('lone_blade'),
+    previewDelta: () => '⚠️ 急速 +25% · 护体剑 +2 ｜ 永久封塔 · 剑心 +20%',
     apply: (ctx) => {
       ctx.applyCursedOath('lone_blade');
-      ctx.addUltimateCharge(25);
+      ctx.addUltimateCharge(20);
     },
   },
   {
@@ -261,11 +261,11 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     element: 'earth',
     unique: true,
     isCursed: true,
-    tradeoffText: '增益：范围 +45% & 因果伤害 ×1.75 ｜ 代价：冷却 +35%',
-    description: '立下重器晚成誓约：全法术冷却延长 35%，但作用范围暴涨 +45% 且灵脉反应伤害 ×1.75！',
-    synergyHint: '搭配【因果回溯】减冷或【太极剑心】6 秒双倍攻速，彻底抹平冷却代价！',
-    requires: (s) => s.level >= 3 && !s.activeOaths.includes('heavy_cast'),
-    previewDelta: () => '⚠️ 范围 +45% · 因果 ×1.75 ｜ 冷却 +35% · 剑心 +20%',
+    tradeoffText: '增益：范围 +35% & 因果伤害 +45% ｜ 代价：冷却 +30%',
+    description: '立下重器晚成誓约：全法术冷却延长 30%，但作用范围暴涨 +35% 且灵脉反应伤害 +45%！',
+    synergyHint: '搭配【因果回溯】百分比减冷或【太极剑心】6 秒急速窗口，打出惊天一击！',
+    requires: (s) => s.level >= 4 && !s.activeOaths.includes('heavy_cast'),
+    previewDelta: () => '⚠️ 范围 +35% · 因果 +45% ｜ 冷却 +30% · 剑心 +20%',
     apply: (ctx) => {
       ctx.applyCursedOath('heavy_cast');
       ctx.addUltimateCharge(20);
@@ -281,11 +281,11 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     element: 'void',
     unique: true,
     isCursed: true,
-    tradeoffText: '增益：残阵每损1%血增伤+1.2% & 剑心蓄能+60% ｜ 代价：献祭20%护山阵',
-    description: '立下背水焚舟誓约：即刻献祭 20% 护山阵血量，换取残阵动态增伤与 +60% 剑心大招蓄能速率！',
+    tradeoffText: '增益：残阵每损1%血增伤+0.75% & 剑心蓄能+45% ｜ 代价：献祭20%护山阵',
+    description: '立下背水焚舟誓约：即刻献祭 20% 护山阵血量，换取残阵动态增伤（最高 +60%）与 +45% 剑心大招蓄能速率！',
     synergyHint: '高频开启「太极剑心 · 剑仙真身」全屏万剑天雨，以攻代守镇压山门！',
-    requires: (s) => s.level >= 3 && !s.activeOaths.includes('last_stand'),
-    previewDelta: () => '⚠️ 残阵动态增伤 · 蓄能 +60% ｜ 护山阵 -20% · 剑心 +35%',
+    requires: (s) => s.level >= 4 && !s.activeOaths.includes('last_stand'),
+    previewDelta: () => '⚠️ 残阵动态增伤（上限+60%）· 蓄能 +45% ｜ 护山阵 -20% · 剑心 +30%',
     apply: (ctx) => {
       // applyCursedOath('last_stand') already grants the +35% instant ultimate charge (avoid double grant!)
       ctx.applyCursedOath('last_stand');
@@ -347,29 +347,29 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     element: 'fire',
     unique: true,
     targetSlot: 'sword',
-    description: '激活【护体炎剑】秘传：身周飞剑再增 3 把并常驻/极易点燃为橙红烈焰剑轮，近身切割附带灼烧与强击退！',
+    description: '激活【护体炎剑】秘传：身周飞剑再增 2 把并常驻点燃为橙红烈焰剑轮，近身切割附带灼烧与强击退！',
     synergyHint: '近身灼烧妖潮后接九霄雷链，瞬间满屏引爆【雷火天劫】！',
-    previewDelta: (s) => formatSlotUpgradeDelta(s, 'sword', 1, '护体炎剑 +3'),
+    previewDelta: (s) => formatSlotUpgradeDelta(s, 'sword', 1, '护体炎剑 +2'),
     apply: (ctx) => {
       ctx.enableOrbitFireMastery();
-      ctx.addOrbitSwords(3);
+      ctx.addOrbitSwords(2);
       ctx.levelUpSlot('sword', 1);
     },
   },
   {
     id: 'dash_flame_step',
-    title: '踏火流星步 · 身法焚原',
-    tag: '走位即输出',
+    title: '焚原破招 · 烈焰剑波',
+    tag: '破招焚原',
     icon: '☄️',
     rarity: 'epic',
     archetype: 'sword_fire',
     element: 'fire',
     unique: true,
     targetSlot: 'vortex',
-    description: '每次按 Space 御剑闪避冲刺，沿途留下烈焰火墙并点燃途径妖潮！',
-    synergyHint: '冲刺挂满灼烧后立刻接九霄雷链触发【雷火天劫】或接沧溟冰龙触发【极温蒸爆】！',
+    description: '每次施放⚡剑意破招，沿集火方向劈出十米烈焰剑波，点燃沿途大片火海并灼烧妖潮！',
+    synergyHint: '破招铺火后立刻接九霄雷链引爆【雷火天劫】，或接沧溟冰龙触发【极温蒸爆】！',
     requires: (s) => s.dashElement !== 'fire',
-    previewDelta: (s) => formatSlotUpgradeDelta(s, 'vortex', 1, '闪避留烈焰火墙'),
+    previewDelta: (s) => formatSlotUpgradeDelta(s, 'vortex', 1, '破招劈出烈焰火海'),
     apply: (ctx) => {
       ctx.enableDashElement('fire');
       ctx.levelUpSlot('vortex', 1);
@@ -405,18 +405,13 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     element: 'water',
     unique: true,
     targetSlot: 'ice',
-    description: '同时升级【青云剑诀】与【沧溟冰龙】并提升反应伤害 +18%：飞剑穿过冰霜道淬炼【玄冰剑气】时额外迸发冰棱溅射！',
+    description: '升级【沧溟冰龙】并提升反应伤害 +12%：飞剑穿过冰霜道淬炼【玄冰剑气】时额外迸发冰棱溅射！',
     synergyHint: '沧溟冰龙铺出冰霜长河 + 飞剑穿冰淬刃 → 冰冻 + 碎冰斩 + 冰棱溅射连环清屏！',
-    previewDelta: (s) => {
-      const sw = formatSlotUpgradeDelta(s, 'sword', 1);
-      const ic = s.slotLevels.ice ?? 1;
-      return `${sw} · 沧溟冰龙 第${ic}重 → 第${ic + 1}重 · 玄冰剑气冰棱溅射`;
-    },
+    previewDelta: (s) => formatSlotUpgradeDelta(s, 'ice', 1, '玄冰剑气冰棱溅射 · 反应 +12%'),
     apply: (ctx) => {
-      ctx.levelUpSlot('sword', 1);
       ctx.levelUpSlot('ice', 1);
       ctx.addTriggerToSlot('sword', 'on_hit_split');
-      ctx.boostReactionDamage(1.18);
+      ctx.boostReactionDamage(1.12);
       ctx.enableSwordFrostResonance?.();
     },
   },
@@ -447,28 +442,28 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     archetype: 'ice_thunder',
     element: 'thunder',
     targetSlot: 'lightning',
-    description: '九霄雷链进阶升级，全元素化学反应（含极寒超导与雷火天劫）伤害提升 +28%！',
+    description: '九霄雷链进阶升级，全元素化学反应（含极寒超导与雷火天劫）伤害提升 +20%！',
     synergyHint: '雷击冻结目标必触发【极寒超导】叠加 35% 易伤，让后续飞剑爆发翻倍！',
-    previewDelta: (s) => formatSlotUpgradeDelta(s, 'lightning', 1, '反应伤害 +28%'),
+    previewDelta: (s) => formatSlotUpgradeDelta(s, 'lightning', 1, '反应伤害 +20%'),
     apply: (ctx) => {
       ctx.levelUpSlot('lightning', 1);
-      ctx.boostReactionDamage(1.28);
+      ctx.boostReactionDamage(1.2);
     },
   },
   {
     id: 'dash_thunder_step',
-    title: '缩地雷闪 · 跨场电弧',
-    tag: '走位拉电弧',
+    title: '九霄破招 · 紫电雷弧',
+    tag: '破招引雷',
     icon: '🌩️',
     rarity: 'epic',
     archetype: 'ice_thunder',
     element: 'thunder',
     unique: true,
     targetSlot: 'lightning',
-    description: '每次按 Space 冲刺，起点与终点间拉出高压紫电弧，劈穿冰道上所有冻结妖魔！',
-    synergyHint: '穿梭沧溟冰龙铺出的冰霜道时，一闪触发全段【冰面导电】与【极寒超导】！',
+    description: '每次施放⚡剑意破招，沿集火方向贯穿高压紫电雷弧，劈穿冰道上所有冻结妖魔！',
+    synergyHint: '搭配沧溟冰龙铺出的冰霜长河，一记破招触发全段【冰面导电】与【极寒超导】！',
     requires: (s) => s.dashElement !== 'thunder',
-    previewDelta: (s) => formatSlotUpgradeDelta(s, 'lightning', 1, '闪避拉高压紫电'),
+    previewDelta: (s) => formatSlotUpgradeDelta(s, 'lightning', 1, '破招劈出高压紫电'),
     apply: (ctx) => {
       ctx.enableDashElement('thunder');
       ctx.levelUpSlot('lightning', 1);
@@ -541,13 +536,13 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     archetype: 'causal_chain',
     element: 'void',
     unique: true,
-    description: '每次触发元素反应或跨法术因果，全法术冷却立刻返还 0.28 秒，且反应伤害 +18%！',
-    synergyHint: '因果连击越快技能刷新越快，轻松打成永动法术连招并极速充满太极剑心！',
+    description: '每次触发元素反应或跨法术因果，全法术返还 4.5% 基础调息（0.55 秒内置冷却，单循环最高 25%），且反应伤害 +14%！',
+    synergyHint: '配合冰雷/剑火高频触发因果，让重招循环更丝滑，稳定提速却不乱拍！',
     requires: (s) => s.level >= 2 || s.causalCount >= 2,
-    previewDelta: () => '全因果触发返还 0.28 秒冷却 · 反应伤害 +18%',
+    previewDelta: () => '全因果触发返还 4.5% 调息 · 反应伤害 +14%',
     apply: (ctx) => {
-      ctx.enableCausalCdRefund(0.28);
-      ctx.boostReactionDamage(1.18);
+      ctx.enableCausalCdRefund(0.045);
+      ctx.boostReactionDamage(1.14);
     },
   },
   {
@@ -560,16 +555,16 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     element: 'metal',
     unique: true,
     targetSlot: 'custom',
-    description: '激活【剑域回响】圆满共鸣：站于八卦剑域内释法必从阵眼拉出金芒额外回响一轮副剑/副雷，全体伤害 +12%！',
+    description: '激活【剑域回响】圆满共鸣：山门八卦阵眼常驻共鸣，每次释法必拉出金芒额外回响一轮副剑或副雷，全体伤害 +10%！',
     synergyHint: '与万法参悟「八卦剑域」绝配；若尚未创法则随机强化一项已习得核心主法术！',
     previewDelta: (s) =>
       s.hasCustomSpell
-        ? formatSlotUpgradeDelta(s, 'custom', 1, '阵眼必发回响 +12% 伤害')
-        : '剑域阵眼必发回响 · 随机核心法术 +1 级 · 伤害 +12%',
+        ? formatSlotUpgradeDelta(s, 'custom', 1, '阵眼必发回响 +10% 伤害')
+        : '剑域阵眼必发回响 · 随机核心法术 +1 级 · 伤害 +10%',
     apply: (ctx) => {
       ctx.enableDomainEcho();
       ctx.levelUpCustomOrRandom(1);
-      ctx.boostGlobalDamage(1.12);
+      ctx.boostGlobalDamage(1.1);
     },
   },
 
@@ -654,11 +649,11 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     synergyHint: '围绕中场呈三角形摆出 3 座灵塔，大阵持续输出 + 光栅导电引印 + 阵塔协击三重爆发！',
     requires: (s) =>
       !s.towerSealed && (s.activeTowerCount >= 1 || s.level >= 3 || s.unlockedTowers.length >= 2),
-    previewDelta: (s) => `激活三塔诛仙阵增幅 · 灵塔 +2（当前场上 ${s.activeTowerCount} 座）· 伤害 +12%`,
+    previewDelta: (s) => `激活三塔诛仙阵增幅 · 灵塔 +2（当前场上 ${s.activeTowerCount} 座）· 伤害 +10%`,
     apply: (ctx) => {
       ctx.enableTriTowerArray();
       ctx.grantTurretCharges(2);
-      ctx.boostGlobalDamage(1.12);
+      ctx.boostGlobalDamage(1.1);
     },
   },
   {
@@ -711,12 +706,12 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     archetype: 'sword_fire',
     element: 'metal',
     targetSlot: 'sword',
-    description: '打磨本命【青云剑诀】升级进阶，立刻追加 +2 把护体飞剑并充能 +15% 太极剑心！',
-    synergyHint: '极速冲向 2阶【御剑追踪】与 3阶【大道分歧】（破空巨剑 / 旋风剑轮 / 万剑归宗）质变！',
-    previewDelta: (s) => formatSlotUpgradeDelta(s, 'sword', 1, '护体剑 +2 · 剑心 +15%'),
+    description: '打磨本命【青云剑诀】升级进阶，立刻追加 +1 把护体飞剑并充能 +15% 太极剑心！',
+    synergyHint: '稳步冲向 2阶【御剑追踪】与 3阶【大道分歧】（破空巨剑 / 旋风剑轮 / 万剑归宗）质变！',
+    previewDelta: (s) => formatSlotUpgradeDelta(s, 'sword', 1, '护体剑 +1 · 剑心 +15%'),
     apply: (ctx) => {
       ctx.levelUpSlot('sword', 1);
-      ctx.addOrbitSwords(2);
+      ctx.addOrbitSwords(1);
       ctx.addUltimateCharge(15);
     },
   },
@@ -741,20 +736,20 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
   },
   {
     id: 'dao_insight_boost',
-    title: '大道共鸣 · 全域+22% + 创法',
+    title: '大道共鸣 · 全域+15% + 创法',
     tag: '全流派增幅',
     icon: '☯️',
     rarity: 'rare',
     archetype: 'universal',
     element: 'void',
-    description: '所有法术与连环因果伤害 +22%，并赠送 +1 次免费万法参悟创法、35% 气血回复与 +20% 剑心蓄能！',
+    description: '所有法术与连环因果伤害 +15%，并赠送 +1 次免费万法参悟创法、25% 气血回复与 +15% 剑心蓄能！',
     synergyHint: '百搭核心卡：用免费创法锻造克制当前大妖的神通，瞬间扭转战局！',
-    previewDelta: () => '全伤害 +22% · 免费创法 +1 · 回复 35% · 剑心 +20%',
+    previewDelta: () => '全伤害 +15% · 免费创法 +1 · 回复 25% · 剑心 +15%',
     apply: (ctx) => {
-      ctx.boostGlobalDamage(1.22);
+      ctx.boostGlobalDamage(1.15);
       ctx.grantFreeForge(1);
-      ctx.healSanctuaryAndHero(35);
-      ctx.addUltimateCharge(20);
+      ctx.healSanctuaryAndHero(25);
+      ctx.addUltimateCharge(15);
     },
   },
 
@@ -767,13 +762,13 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     rarity: 'mythic',
     archetype: 'universal',
     element: 'void',
-    description: '突破五阶圆满步入化境！全法术化境层数叠加，基础施法间隔缩减 6% 且全域伤害 +12%！',
-    synergyHint: '无尽试炼核心成长词条，可无限叠层让满阶神通持续越战越强！',
+    description: '突破五阶圆满步入化境！全法术化境层数叠加，静态急速 +4% 且全域伤害 +10%！',
+    synergyHint: '无尽试炼核心成长词条，可稳定叠层让满阶神通越战越强！',
     requires: (s) => hasTranscendenceEligibleSlot(s),
-    previewDelta: () => '✦ 化境叠层 +1 · 全冷却 -6% · 全伤害 +12%',
+    previewDelta: () => '✦ 化境叠层 +1 · 静态急速 +4% · 全伤害 +10%',
     apply: (ctx) => {
       ctx.grantTranscensionAffix?.('cd_haste');
-      ctx.boostGlobalDamage(1.12);
+      ctx.boostGlobalDamage(1.1);
     },
   },
   {
@@ -802,7 +797,7 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     archetype: 'causal_chain',
     element: 'thunder',
     description: '灵脉因果登峰造极！化境叠层 +1，全元素反应与跨法术因果伤害再增 +24%！',
-    synergyHint: '冲刺 30/50 连击【因果改写】与【鸿蒙天劫】天道异象的终极倍增器！',
+    synergyHint: '冲击 30/50 连击【因果改写】与【鸿蒙天劫】天道异象的终极倍增器！',
     requires: (s) => hasTranscendenceEligibleSlot(s),
     previewDelta: () => '✦ 化境叠层 +1 · 灵脉因果与反应伤害 +24%',
     apply: (ctx) => {
@@ -818,13 +813,13 @@ export const UPGRADE_POOL: UpgradeSpec[] = [
     rarity: 'mythic',
     archetype: 'sword_fire',
     element: 'fire',
-    description: '斩破天地护盾！化境叠层 +1，全法术伤害 +18% 且对大妖护盾破坏力额外 +25%！',
+    description: '斩破天地护盾！化境叠层 +1，全法术伤害 +14% 且对大妖护盾破坏力额外 +15%！',
     synergyHint: '专治无尽模式高血厚盾大妖二阶段狂暴，一轮合道爆发直接碎盾！',
     requires: (s) => hasTranscendenceEligibleSlot(s),
-    previewDelta: () => '✦ 化境叠层 +1 · 全伤害 +18% · 破盾效率 +25%',
+    previewDelta: () => '✦ 化境叠层 +1 · 全伤害 +14% · 破盾效率 +15%',
     apply: (ctx) => {
       ctx.grantTranscensionAffix?.('shield_break');
-      ctx.boostGlobalDamage(1.18);
+      ctx.boostGlobalDamage(1.14);
     },
   },
 ];
@@ -845,9 +840,9 @@ function computeUpgradeWeight(u: UpgradeSpec, state: UpgradeBuildState): number 
     w += state.unlockedSlots.length <= 2 ? 2.4 : 1.3;
   }
 
-  // Elevate double-edged cursed oaths from Lv3+
-  if (u.isCursed && state.level >= 3) {
-    w += 1.45;
+  // Elevate double-edged cursed oaths from Lv4+ (protecting early novice comprehension)
+  if (u.isCursed && state.level >= 4) {
+    w += 1.25;
   }
 
   // Build archetype momentum
@@ -1024,13 +1019,13 @@ export function rollUpgrades(
     }
   }
 
-  // 2. High-Stakes Cursed Oath Dilemma (from Lv3+, reserve 1 slot frequently if oaths remain)
+  // 2. High-Stakes Cursed Oath Dilemma (from Lv4+, reserve 1 slot periodically if oaths remain)
   const cursedPool = pool.filter((u) => u.isCursed);
   if (
-    state.level >= 3 &&
+    state.level >= 4 &&
     cursedPool.length > 0 &&
     picked.length < count &&
-    (state.level % 2 === 1 || Math.random() < 0.45)
+    (state.level % 2 === 0 || Math.random() < 0.38)
   ) {
     takeFrom(cursedPool);
   }

@@ -17,15 +17,24 @@ import {
   getTieredElementMultiplier,
   getWeaknessElement,
 } from '../src/xianxia/content/elements';
-import { BOSS_CATALOG, ENEMY_ARCHETYPES, STAGE_CATALOG } from '../src/xianxia/content/enemies';
+import { BOSS_CATALOG, ENEMY_ARCHETYPES, STAGE_CATALOG, getStageWaveSpec } from '../src/xianxia/content/enemies';
+import { BUILTIN_SPELLS } from '../src/xianxia/content/spells';
 import {
+  DYNAMIC_TICK_CAP_NORMAL,
+  DYNAMIC_TICK_CAP_ULT,
+  ELITE_MIN_BASE_HP,
+  PER_CYCLE_CD_REFUND_CAP_RATIO,
+  STATIC_HASTE_CAP,
   WAVE_XP_BUDGETS,
   computeAdaptiveBossCap,
   computeBossWaveMultiplier,
+  computeDynamicCdTickRate,
   computeEliteHpMultiplier,
   computeQualityDensityProfile,
+  computeSlotMinCooldownFloor,
   computeTowerFloorHpMult,
   computeUnifiedCombatPower,
+  computeUnifiedStaticCooldown,
   computeWaveMinionHpScale,
   computeWaveXpDropChance,
   formatChineseNumber,
@@ -279,7 +288,7 @@ function computeProfileStats(p: LifecycleSnapshot) {
   const artCrownReactPct = p.artifactLv * 0.01112 * p.artifactQMult;
 
   const damageMult = (1 + sectAtkPct + p.beastAtk + p.codexAtk) * artSwordMult * realm.damageMult;
-  const cooldownMult = Math.max(0.55, (1 - sectCdr) * (1 - p.runeCdr));
+  const cooldownMult = Math.max(0.62, (1 - sectCdr) * (1 - p.runeCdr));
   const speedMult = 1 / cooldownMult;
   const critChance = Math.min(0.65, artCritChance + p.beastCrit);
   const critExpect = 1 + critChance * (0.5 + artCritDmg);
@@ -325,7 +334,7 @@ console.log(
 console.log('========================================================================\n');
 
 // 1. 7x7 Elemental Matrix & 9-Boss Zero-Deadlock Audit
-console.log('【1/6】7×7 元素克制矩阵与 9 大山海经 Boss 防死锁校验');
+console.log('【1/7】7×7 元素克制矩阵与 9 大山海经 Boss 防死锁校验');
 for (const boss of Object.values(BOSS_CATALOG)) {
   const weak = getWeaknessElement(boss.element);
   const counterOk = doesCounter(weak, boss.element);
@@ -354,7 +363,7 @@ assertCheck(
 );
 
 // 2. 3-Track Elemental Reaction Parity Check
-console.log('\n【2/6】三轨元素反应伤害收敛与平权校验');
+console.log('\n【2/7】三轨元素反应伤害收敛与平权校验');
 const reactionIndices = IS_V1_LITE ? [0, 2, 3] : [0, 4, 7];
 for (const idx of reactionIndices) {
   const p = ACTIVE_PROFILES[idx];
@@ -401,8 +410,8 @@ for (const idx of reactionIndices) {
 // 3. Lifecycle Checkpoints × 4 Build Archetypes TTK Heatmap
 console.log(
   IS_V1_LITE
-    ? '\n【3/6】v1.0 精简养成（3灵脉 + 一键破境 + 1灵兽，0法宝0道纹）Ch.1-Ch.10 TTK 热力图'
-    : '\n【3/6】D1 -> D30 全周期咬合度 × 4 流派 TTK & 策略杠杆热力图'
+    ? '\n【3/7】v1.0 精简养成（3灵脉 + 一键破境 + 1灵兽，0法宝0道纹）Ch.1-Ch.10 TTK 热力图'
+    : '\n【3/7】D1 -> D30 全周期咬合度 × 4 流派 TTK & 策略杠杆热力图'
 );
 console.log('节点       | 章节  | 血量倍率 | 玩家战力 / 推荐战力 (R)  | 有效DPS | 山门耐撞 | 终关Boss击杀(中立/克制) | 策略杠杆 | 4流派均值');
 console.log('-----------|-------|----------|--------------------------|---------|----------|-------------------------|----------|----------');
@@ -470,7 +479,7 @@ if (IS_V1_LITE) {
 }
 
 // 4. Verify W4 Peak Musou & Elite Scaling & Adaptive Boss Cap Release
-console.log('\n【4/6】波次韧性曲线、画质同屏补偿 & 自适应 Boss 软帽校验');
+console.log('\n【4/7】波次韧性曲线、画质同屏补偿 & 自适应 Boss 软帽校验');
 const w3Scale = computeWaveMinionHpScale(3);
 const w4Scale = computeWaveMinionHpScale(4);
 const w5Scale = computeWaveMinionHpScale(5);
@@ -500,16 +509,16 @@ assertCheck(
   `自适应 Boss 软帽三档：R=1.0(${capChallenge.dpsWindowCapRatio * 100}%/s) -> R=1.6(${capRevenge.dpsWindowCapRatio * 100}%/s) -> R=2.5(完全解除限流)`
 );
 
-const xpLow = computeWaveXpDropChance(10, WAVE_XP_BUDGETS[0]);
-const xpMid = computeWaveXpDropChance(40, WAVE_XP_BUDGETS[0]);
-const xpOver = computeWaveXpDropChance(70, WAVE_XP_BUDGETS[0]);
+const xpLow = computeWaveXpDropChance(Math.round(WAVE_XP_BUDGETS[0] * 0.3), WAVE_XP_BUDGETS[0]);
+const xpMid = computeWaveXpDropChance(Math.round(WAVE_XP_BUDGETS[0] * 0.8), WAVE_XP_BUDGETS[0]);
+const xpOver = computeWaveXpDropChance(Math.round(WAVE_XP_BUDGETS[0] * 1.25), WAVE_XP_BUDGETS[0]);
 assertCheck(
   xpLow === 0.55 && xpMid === 0.36 && xpOver === 0.1,
-  `波次经验软帽防马太效应：欠产=${xpLow * 100}% | 正常=${xpMid * 100}% | 溢出=${xpOver * 100}%`
+  `波次经验软帽防马太效应：欠产=${Math.round(xpLow * 100)}% | 正常=${Math.round(xpMid * 100)}% | 溢出=${Math.round(xpOver * 100)}%`
 );
 
 // 5. 100-Floor Sword Tower Calibration Check
-console.log('\n【5/6】通天剑塔 100 层四段指数曲线校验');
+console.log('\n【5/7】通天剑塔 100 层四段指数曲线校验');
 const towerCheckpoints = [1, 10, 25, 40, 50, 75, 100];
 const towerLine = towerCheckpoints.map((f) => `F${f}=${computeTowerFloorHpMult(f)}×`).join(' | ');
 assertCheck(
@@ -521,7 +530,7 @@ assertCheck(
 );
 
 // 6. Economy Inflow vs Defeat-Revenge Upgrade Gap
-console.log('\n【6/6】卡点翻车 1–2 局显性变强经济产销校验');
+console.log('\n【6/7】卡点翻车 1–2 局显性变强经济产销校验');
 const econCheckpoints = IS_V1_LITE
   ? [
       { name: 'v1-Ch.4 卡点', chapter: 4, sectLv: 4, artLv: 0 },
@@ -552,9 +561,97 @@ for (const ec of econCheckpoints) {
   );
 }
 
+// 7. In-Run Plan A Cooldown Cadence, 3-Gate Ceiling & W1->W5 Pacing Audit
+console.log('\n【7/7】局内释放 CD 三道闸门、技能节拍分层 & W1→W5 节奏校验');
+const swordLv1Cd = computeUnifiedStaticCooldown({ baseCooldown: BUILTIN_SPELLS.sword.baseCooldown, level: 1 });
+const swordD30Cd = computeUnifiedStaticCooldown({
+  baseCooldown: BUILTIN_SPELLS.sword.baseCooldown,
+  level: 5,
+  hasRapid: true,
+  metaCooldownMult: 0.62,
+  extraStaticHaste: 0.33,
+  ascendStacks: 6,
+});
+const vortexD30Cd = computeUnifiedStaticCooldown({
+  baseCooldown: BUILTIN_SPELLS.vortex.baseCooldown,
+  level: 5,
+  hasRapid: true,
+  metaCooldownMult: 0.62,
+  extraStaticHaste: 0.33,
+  ascendStacks: 6,
+});
+const swordFloor = computeSlotMinCooldownFloor(BUILTIN_SPELLS.sword.baseCooldown);
+const vortexFloor = computeSlotMinCooldownFloor(BUILTIN_SPELLS.vortex.baseCooldown);
+assertCheck(
+  swordLv1Cd >= 1.35 && swordD30Cd >= swordFloor && swordD30Cd >= 0.72 && vortexD30Cd >= vortexFloor && vortexD30Cd >= 4.0,
+  `闸门1 静态急速上限 (+${STATIC_HASTE_CAP * 100}%): 青云剑诀 ${swordLv1Cd}s→${swordD30Cd}s (地板${swordFloor}s) | 八卦火域 ${BUILTIN_SPELLS.vortex.baseCooldown}s→${vortexD30Cd}s (地板${vortexFloor}s)`
+);
+
+const normalTickMax = computeDynamicCdTickRate({
+  inDomainBuff: true,
+  perfectDashActive: true,
+  thunderPylonActive: true,
+  ultimateActive: false,
+});
+const ultTickMax = computeDynamicCdTickRate({
+  inDomainBuff: true,
+  perfectDashActive: true,
+  thunderPylonActive: true,
+  ultimateActive: true,
+});
+assertCheck(
+  normalTickMax === DYNAMIC_TICK_CAP_NORMAL && ultTickMax === DYNAMIC_TICK_CAP_ULT && PER_CYCLE_CD_REFUND_CAP_RATIO === 0.25,
+  `闸门2/3 动态倍速与单循环返还: 常态封顶 ${normalTickMax}× | 大招封顶 ${ultTickMax}× | 单循环返还上限 ${PER_CYCLE_CD_REFUND_CAP_RATIO * 100}%`
+);
+
+const swordLv1Dps = (BUILTIN_SPELLS.sword.baseDamage * BUILTIN_SPELLS.sword.baseCount) / BUILTIN_SPELLS.sword.baseCooldown;
+const swordLv2Dps = (BUILTIN_SPELLS.sword.baseDamage * 1.22 * 3) / computeUnifiedStaticCooldown({ baseCooldown: BUILTIN_SPELLS.sword.baseCooldown, level: 2 });
+const lv2JumpRatio = swordLv2Dps / swordLv1Dps;
+assertCheck(
+  swordLv1Dps >= 44 && swordLv1Dps <= 52 && lv2JumpRatio >= 1.65 && lv2JumpRatio <= 2.2,
+  `青云剑诀平滑起步: Lv.1=${swordLv1Dps.toFixed(1)} DPS (降频提质守恒) → Lv.2=${swordLv2Dps.toFixed(1)} DPS (跳幅 ${lv2JumpRatio.toFixed(2)}×, 告别3.8×断崖)`
+);
+
+const totalRunSec = [1, 2, 3, 4, 5].reduce((acc, w) => acc + getStageWaveSpec('stage_qingyun', w).durationSec, 0);
+const ch3RunSec = [1, 2, 3, 4, 5].reduce((acc, w) => acc + getStageWaveSpec(STAGE_CATALOG[2].id, w).durationSec, 0);
+assertCheck(
+  totalRunSec >= 180 && totalRunSec <= 215 && ch3RunSec >= 220 && ch3RunSec <= 265 && w5Scale >= 5.0 && w5Scale <= 6.5,
+  `5波黄金3分钟起承转合: 首章 ${totalRunSec}s (${(totalRunSec / 60).toFixed(1)}分) / 第3章+ ${ch3RunSec}s | W1→W5 小怪韧性 1.00×→${computeWaveMinionHpScale(2)}×→${w3Scale}×→${w4Scale}×→${w5Scale.toFixed(2)}×`
+);
+
+// Mid-game (W2-W5) Minion Hits-To-Kill (HTK) & Elite Durability Check (Ch.1 baseline, single-hit non-crit vs fodder/heavy/elite)
+const waveHitModel = [
+  { wave: 1, avgHit: 36, targetMinHtk: 0.7, targetMaxHtk: 1.5 },
+  { wave: 2, avgHit: 54, targetMinHtk: 1.1, targetMaxHtk: 2.5 },
+  { wave: 3, avgHit: 82, targetMinHtk: 1.2, targetMaxHtk: 2.8 },
+  { wave: 4, avgHit: 108, targetMinHtk: 0.9, targetMaxHtk: 2.2 },
+  { wave: 5, avgHit: 135, targetMinHtk: 1.0, targetMaxHtk: 2.6 },
+];
+let allMidWaveHtkHealthy = true;
+const waveHtkNotes: string[] = [];
+for (const wm of waveHitModel) {
+  const scStart = computeWaveMinionHpScale(wm.wave, 0);
+  const scMid = computeWaveMinionHpScale(wm.wave, 0.5);
+  const fodderHp = Math.round(ENEMY_ARCHETYPES[0].baseHp * scMid); // crimson_imp (26)
+  const heavyHp = Math.round(ENEMY_ARCHETYPES[3].baseHp * scMid); // crimson_brute (78)
+  const eliteFloorHp = Math.round(ELITE_MIN_BASE_HP * scMid * computeEliteHpMultiplier(1));
+  const fodderHtk = fodderHp / wm.avgHit;
+  const heavyHtk = heavyHp / wm.avgHit;
+  if (fodderHtk < wm.targetMinHtk || fodderHtk > wm.targetMaxHtk) {
+    allMidWaveHtkHealthy = false;
+  }
+  waveHtkNotes.push(
+    `W${wm.wave}(${scStart}×→${computeWaveMinionHpScale(wm.wave, 1)}×): 杂兵${fodderHp}血(${fodderHtk.toFixed(1)}刀)/重甲${heavyHp}血(${heavyHtk.toFixed(1)}刀)/精英底线${eliteFloorHp}血`
+  );
+}
+assertCheck(
+  allMidWaveHtkHealthy && computeWaveMinionHpScale(2, 0) >= 2.2 && computeWaveMinionHpScale(3, 0) >= 3.8 && computeWaveMinionHpScale(4, 0) >= 3.4,
+  `中后期小怪与精英承伤走廊健康: ${waveHtkNotes.join(' | ')}`
+);
+
 console.log('\n========================================================================');
 if (failures === 0) {
-  console.log('🎉 全部 6 大模块数值闭环校验 100% 通过（0 项异常）！');
+  console.log('🎉 全部 7 大模块数值闭环校验 100% 通过（0 项异常）！');
 } else {
   console.error(`⚠️ 检测到 ${failures} 项数值偏离，请根据上述报告微调公式！`);
   process.exit(1);

@@ -237,7 +237,7 @@ export const CAUSAL_SYNERGY_CODEX: CausalSynergyCodexEntry[] = [
     archetype: 'causal_chain',
     color: '#fde047',
     effect: '阵眼拉出金芒共鸣，35% 基础概率（升级后必发）额外回响一轮副飞剑或副雷链！',
-    tip: '万法参悟首选「八卦剑域」，站定阵眼内配合 47% 攻速加成触发机关枪式回响！',
+    tip: '万法参悟首选「八卦剑域」，站定阵眼内配合 +25% 急速与回响打出清晰节奏连招！',
   },
   {
     id: 'domino_corpse',

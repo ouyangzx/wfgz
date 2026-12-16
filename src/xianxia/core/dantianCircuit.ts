@@ -78,8 +78,8 @@ export const DANTIAN_CIRCUITS: readonly DantianCircuitSpec[] = [
     accentHex: 0x34d399,
     accentCss: '#34d399',
     chainLabel: '木火土金水循环相生 → 灵脉生息',
-    passiveSummary: '触发任意五行相生即全槽调息缩减 12%，并加速周天充能',
-    surgeSummary: '周天圆满：引动翠金生息灵潮，恢复护山大阵 4% 气血并充能',
+    passiveSummary: '触发任意五行相生即全槽返还 6% 调息（受循环上限保护），并加速周天充能',
+    surgeSummary: '周天圆满：引动翠金生息灵潮，恢复护山大阵 4% 气血并返还 15% 调息',
   },
   {
     id: 'void_earth_collapse',
@@ -128,7 +128,7 @@ export const GENERATING_CYCLE_CODEX: readonly GeneratingCycleCodexEntry[] = [
     icon: '⚔️❄️',
     elementsLabel: '庚金剑域 → 玄冰弱水',
     clue: '金铁剑意所凝之处遇玄冰寒潮，寒泉涌动、灵气回流。',
-    effectDesc: '立回 6% 太极剑心灵气并缩减当前全部仙法 10% 调息。',
+    effectDesc: '立回 6% 太极剑心灵气并返还当前全部仙法 6% 调息。',
     colorCss: '#38bdf8',
   },
   {
@@ -265,7 +265,7 @@ export class DantianCircuitRuntime {
   }
 
   public getGeneratingCooldownTrim(): number {
-    return this.activeId === 'five_elements_sheng' ? 0.12 : 0;
+    return this.activeId === 'five_elements_sheng' ? 0.06 : 0;
   }
 
   public getSnapshot(): DantianCircuitSnapshot {

@@ -26,8 +26,8 @@ export const BUILTIN_SPELLS: Record<string, SpellSpec> = {
     trajectory: 'straight', // Humble mortal start -> upgrades into homing / boomerang / Giant Sword or Tempest Blades!
     modifiers: [],
     triggers: [],
-    baseCooldown: 0.9,
-    baseDamage: 22,
+    baseCooldown: 1.45,
+    baseDamage: 34,
     baseRadius: 1.2,
     baseCount: 2,
     pierce: 1,
@@ -45,8 +45,8 @@ export const BUILTIN_SPELLS: Record<string, SpellSpec> = {
     trajectory: 'slither',
     modifiers: ['pierce'],
     triggers: ['on_kill_explode'],
-    baseCooldown: 3.4,
-    baseDamage: 36,
+    baseCooldown: 5.8,
+    baseDamage: 58,
     baseRadius: 4.2,
     baseCount: 1,
     pierce: 99,
@@ -64,10 +64,10 @@ export const BUILTIN_SPELLS: Record<string, SpellSpec> = {
     trajectory: 'straight',
     modifiers: ['split'],
     triggers: ['on_crit_lightning'],
-    baseCooldown: 2.7,
-    baseDamage: 38,
+    baseCooldown: 4.8,
+    baseDamage: 64,
     baseRadius: 15.0,
-    baseCount: 12,
+    baseCount: 8,
     pierce: 1,
     icdGroup: 'zero_icd',
     gaugeUnits: 1.0,
@@ -83,8 +83,8 @@ export const BUILTIN_SPELLS: Record<string, SpellSpec> = {
     trajectory: 'straight',
     modifiers: ['vortex'],
     triggers: ['on_expire_nova'],
-    baseCooldown: 4.9,
-    baseDamage: 22,
+    baseCooldown: 7.8,
+    baseDamage: 34,
     baseRadius: 5.0,
     baseCount: 1,
     pierce: 99,
@@ -110,7 +110,7 @@ export const SKILL_BRANCHES: Record<CoreSlotKey, SkillBranchSpec[]> = {
       icon: '🗡️',
       accent: '#fbbf24',
       pros: '正中必斩 6 米实体金色破空巨剑，超高单体破盾与全图贯穿伤害',
-      cons: '齐发小飞剑数 -2，施法冷却 +18%',
+      cons: '副飞剑保持 2 柄，施法冷却 +20%',
       summary: '放弃剑海数量，以惊世巨剑一剑贯阵、专斩大妖与重甲强敌！',
     },
     {
@@ -122,7 +122,7 @@ export const SKILL_BRANCHES: Record<CoreSlotKey, SkillBranchSpec[]> = {
       icon: '🪃',
       accent: '#38bdf8',
       pros: '飞剑进化为高速回旋剑轮，命中分裂 3 枚追踪子刃且高频穿火/穿冰',
-      cons: '单柄飞剑基础伤害 -18%，单体硬破盾略逊于巨剑',
+      cons: '单柄飞剑基础伤害 -28%，单体硬破盾略逊于巨剑',
       summary: '以极速回旋剑雨织成天罗地网，极速触发剑过火海与玄冰剑气！',
     },
     {
@@ -133,9 +133,9 @@ export const SKILL_BRANCHES: Record<CoreSlotKey, SkillBranchSpec[]> = {
       subtitle: '凌霄悬剑 · 追踪连杀',
       icon: '✨',
       accent: '#67e8f9',
-      pros: '背后凌霄剑环悬空齐发 7–12 柄强追踪仙剑，防溢伤智能分摊锁敌，穿敌急转折返连追并绕斩大妖',
-      cons: '单剑击退力 -40%，不附带巨剑霸体震击',
-      summary: '浮空成阵、弧线强追踪、穿敌折返连杀！满阶每三轮更唤 18 柄双环诛仙剑海！',
+      pros: '背后凌霄剑环悬空齐发 5–7 柄强追踪仙剑，防溢伤智能分摊锁敌，穿敌急转折返连追并绕斩大妖',
+      cons: '单剑基础伤害 -22% 且击退力 -40%，不附带巨剑霸体震击',
+      summary: '浮空成阵、弧线强追踪、穿敌折返连杀！满阶每三轮更唤 14 柄双环诛仙剑海！',
     },
   ],
   ice: [
@@ -237,23 +237,23 @@ export const SPELL_LV4_IMPRINTS: Record<CoreSlotKey | 'custom', SpellLv4ImprintS
   sword: {
     id: 'sword_cd_refund',
     slotKey: 'sword',
-    title: '剑意回流',
+    title: '剑势蓄锋',
     icon: '⚔️',
-    desc: '飞剑命中带元素状态妖魔时，为全队法术返还 0.06 秒冷却并强化破盾穿透',
+    desc: '飞剑命中带元素状态妖魔时，为全队叠 1 层【剑势】（下次释法增伤 +4%，上限 6 层）并强化破盾穿透 +25%',
   },
   ice: {
     id: 'ice_tower_haste',
     slotKey: 'ice',
     title: '寒脉聚塔',
     icon: '❄️',
-    desc: '冰域范围内的友方灵塔攻速 +30%，飞剑穿过冰霜道额外增伤 +20%',
+    desc: '冰域范围内的友方灵塔攻速 +22%，飞剑穿过冰霜道额外增伤 +20%',
   },
   lightning: {
     id: 'lightning_tower_volley',
     slotKey: 'lightning',
     title: '引雷共鸣',
     icon: '⚡',
-    desc: '九霄雷链每次触发元素反应时，驱动最近一座灵塔立即额外齐射一轮',
+    desc: '九霄雷链触发元素反应时，驱动最近一座灵塔额外齐射一轮（2.5 秒调息）',
   },
   vortex: {
     id: 'vortex_fire_pill',
@@ -279,55 +279,55 @@ export const BRANCH_LV5_CAPSTONES: Record<SkillBranchId, BranchCapstoneSpec> = {
     branchId: 'sword_giant',
     title: '天剑斩仙',
     icon: '🗡️',
-    desc: '破空巨剑升华为天剑真形，每 3 轮额外唤落镇地天剑震荡波重创大妖护盾',
+    desc: '破空巨剑升华为天剑真形，每第 3 轮额外唤落镇地天剑震荡波重创大妖护盾',
   },
   sword_tempest: {
     branchId: 'sword_tempest',
     title: '天罗剑狱',
     icon: '🪃',
-    desc: '旋风剑轮圆满触发 360° 环形剑幕齐发，与护体飞剑同步共振清屏',
+    desc: '旋风剑轮圆满蓄势，每第 3 轮触发 360° 十剑环形剑幕齐发清屏',
   },
   sword_myriad: {
     branchId: 'sword_myriad',
     title: '万剑归宗 · 诛仙剑海',
     icon: '✨',
-    desc: '每第 3 轮背后升起 18 柄金青双环仙剑蓄势齐射，追踪穿火或穿冰额外化出 1 道追踪剑影分身',
+    desc: '每第 3 轮背后升起 14 柄金青双环仙剑蓄势齐射，追踪穿火或穿冰额外化出 1 道追踪剑影分身',
   },
   ice_twin: {
     branchId: 'ice_twin',
     title: '沧溟冰海',
     icon: '🐉',
-    desc: '双龙冰原大幅扩容，消散时向四周齐炸 12 道追踪冰棱并补满全图冰域',
+    desc: '双龙冰原大幅扩容，每第 2 轮消散时向四周齐炸 10 道追踪冰棱并补满全图冰域',
   },
   ice_meteor: {
     branchId: 'ice_meteor',
     title: '绝对零度',
     icon: '🧊',
-    desc: '玄冰陨笋极速穿刺并触发全域碎冰处决（低于 18% 气血小妖即死）',
+    desc: '玄冰陨笋极速穿刺，每第 2 轮触发全域碎冰处决（低于 18% 气血小妖即死）',
   },
   thunder_pillar: {
     branchId: 'thunder_pillar',
     title: '太虚紫霄劫',
     icon: '🌩️',
-    desc: '九霄天雷柱增至 4 道并附带无视大妖 50% 护盾减伤的渡劫真伤',
+    desc: '每第 2 轮九霄天雷柱跃升至 4 道，并附带无视大妖 50% 护盾减伤的渡劫真伤',
   },
   thunder_grid: {
     branchId: 'thunder_grid',
     title: '雷域永动',
     icon: '⚡',
-    desc: '全图超导电弧跳跃与分叉数再跃迁，在感电目标间形成持续高压电网',
+    desc: '全图超导电弧跳跃再跃迁，每第 2 轮引爆全域紫霄震荡环形成高压电网',
   },
   vortex_furnace: {
     branchId: 'vortex_furnace',
     title: '红莲业火阵',
     icon: '🌋',
-    desc: '太古炎炉消散陨火增至 5 枚，并将阵内灼烧一次性折算为 280% 业火真伤',
+    desc: '太古炎炉每第 2 轮消散陨火增至 4 枚，并将阵内灼烧一次性折算为 250% 业火真伤',
   },
   vortex_twin: {
     branchId: 'vortex_twin',
     title: '焚天火海',
     icon: '🔥',
-    desc: '双旋龙卷消散炸出 3 枚流星火陨并铺开持续 6 秒的全域焚世火海',
+    desc: '双旋龙卷每第 2 轮消散炸出 3 枚流星火陨并铺开持续 5 秒的全域焚世火海',
   },
 };
 
@@ -362,12 +362,13 @@ export function computeTranscensionStats(level: number, ascendStacks = 0): Trans
       shieldBreakMult: 1,
     };
   }
+  const hasteBonus = Math.min(0.24, extraLevels * 0.04);
   return {
     extraLevels,
-    damageMult: 1 + extraLevels * 0.14,
-    cooldownMult: Math.max(0.62, Math.pow(0.94, extraLevels)),
-    extraCount: Math.min(6, Math.floor((extraLevels + 1) / 2)),
-    shieldBreakMult: 1 + extraLevels * 0.25,
+    damageMult: 1 + extraLevels * 0.1,
+    cooldownMult: Number((1 / (1 + hasteBonus)).toFixed(4)),
+    extraCount: Math.min(4, Math.floor((extraLevels + 1) / 2)),
+    shieldBreakMult: 1 + extraLevels * 0.15,
   };
 }
 
@@ -380,10 +381,10 @@ export function isTranscendedLevel(level: number, ascendStacks = 0): boolean {
  */
 export const SPELL_MILESTONES: Record<string, SpellMilestoneSpec[]> = {
   sword: [
-    { level: 2, title: '御剑追踪', desc: '飞剑增至 4 柄、解锁自动锁敌追踪与穿透强化' },
+    { level: 2, title: '御剑追踪', desc: '飞剑增至 3 柄、解锁自动锁敌追踪与穿透强化' },
     { level: 3, title: '大道分歧', desc: '三选一：【破空巨剑】贯场破盾 / 【旋风剑轮】回旋分裂 / 【万剑归宗】悬剑强追踪连杀' },
-    { level: 4, title: '因果铸印·剑意回流', desc: SPELL_LV4_IMPRINTS.sword.desc },
-    { level: 5, title: '天剑 / 天罗 / 诛仙剑海', desc: '按分支圆满：【天剑斩仙】/【天罗剑狱】/【万剑归宗 · 诛仙剑海】' },
+    { level: 4, title: '因果铸印·剑势蓄锋', desc: SPELL_LV4_IMPRINTS.sword.desc },
+    { level: 5, title: '天剑 / 天罗 / 诛仙剑海', desc: '按分支每 3 轮圆满爆发：【天剑斩仙】/【天罗剑狱】/【万剑归宗 · 诛仙剑海】' },
   ],
   ice: [
     { level: 2, title: '极寒长河', desc: '冰霜道更宽更持久，轻松覆盖 288 格灵脉场域' },
@@ -446,7 +447,7 @@ export function formatNextMilestone(
 ): string | undefined {
   const next = getNextSpellMilestone(slotKey, level, branch);
   if (!next) {
-    return level >= 5 ? `化境无极（第 ${Math.max(1, level - 4)} 重）：每重冷却 -6% · 伤害 +14%` : undefined;
+    return level >= 5 ? `化境无极（第 ${Math.max(1, level - 4)} 重）：每重急速 +4% · 伤害 +10%` : undefined;
   }
   return `第${next.level}阶「${next.title}」：${next.desc}`;
 }

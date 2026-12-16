@@ -53,7 +53,7 @@ export interface DaoIntentSealSpec {
 }
 
 export const DAO_FORM_SEALS: readonly DaoFormSealSpec[] = [
-  { id: 'sword_domain', name: '剑域阵', icon: '☯️', carrier: 'sword_domain', tagline: '站阵提速+回响连发', roleTag: 'off_field' },
+  { id: 'sword_domain', name: '剑域阵', icon: '☯️', carrier: 'sword_domain', tagline: '山门阵眼+回响连发', roleTag: 'off_field' },
   { id: 'sword_rain', name: '天剑雨', icon: '⚔️', carrier: 'sword_rain', tagline: '漫天剑落+齐爆割草', roleTag: 'on_field' },
   { id: 'ice_dragon', name: '真龙相', icon: '🐉', carrier: 'ice_dragon', tagline: '跃潜游龙+长河挂脉', roleTag: 'primer' },
   { id: 'frost_wave', name: '寒潮浪', icon: '🌊', carrier: 'frost_wave', tagline: '宽幅推浪+破盾控场', roleTag: 'primer' },
@@ -97,9 +97,9 @@ export const DAO_INTENT_SEALS: readonly DaoIntentSealSpec[] = [
   },
   {
     id: 'dash_surge',
-    name: '身法借法',
+    name: '破招借法',
     icon: '💨',
-    tagline: '御剑冲刺联动免费唤法 + 终结环爆',
+    tagline: '剑意破招联动免费唤法 + 终结环爆',
     trajectory: 'slither',
     modifiers: ['rapid', 'split'],
     triggers: ['on_dash_cast', 'on_expire_nova'],

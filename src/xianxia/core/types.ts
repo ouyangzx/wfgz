@@ -545,6 +545,10 @@ export interface EquippedSpellSlot {
   branch?: AnySkillBranchId;
   infusedCore?: SoulCoreInfusion;
   ascendStacks?: number;
+  /** Number of non-echo casts completed for periodic Lv.5 grand bursts. */
+  castCount?: number;
+  /** Cooldown seconds already refunded during the current cast cycle (capped at 25% of maxCooldown). */
+  refundedThisCycle?: number;
 }
 
 export interface TowerSpec {
@@ -746,6 +750,16 @@ export interface SpellSlotHud {
   lv4ImprintTitle?: string;
 }
 
+export interface FocusTargetHud {
+  mode: 'boss' | 'minion' | 'point';
+  name: string;
+  hpRatio: number;
+  timeLeft: number;
+  isBoss: boolean;
+  isElite: boolean;
+  element?: ElementType;
+}
+
 export interface GameHudSnapshot {
   stageId: string;
   stageName: string;
@@ -769,11 +783,16 @@ export interface GameHudSnapshot {
   towerLinkCount: number;
   maxTowers: number;
   towerCharges: number;
+  towerMaxCharges?: number;
+  towerRechargeRatio?: number;
+  towerRechargeSecLeft?: number;
   selectedTowerKind: TowerKind;
   inDomainBuff: boolean;
   dashElement: ElementType | null;
   speed2x: boolean;
   dashCooldownRatio: number;
+  parryDangerActive?: boolean;
+  focusTarget?: FocusTargetHud | null;
   boss: BossHudInfo | null;
   slots: SpellSlotHud[];
   customSpell: SpellSpec | null;
@@ -849,6 +868,10 @@ export interface CombatContext {
   activeFusions?: FusionRecipeId[];
   omniscientElement?: ElementType | null;
   myriadVolleyIndex?: number;
+  /** 1-based cast index of the currently executing slot (drives periodic Lv.5 grand bursts). */
+  slotCastIndex?: number;
+  /** True when the current cast triggers the slot's periodic Lv.5 Capstone climax. */
+  isLv5CapstoneCast?: boolean;
   findNearestEnemy: (x: number, z: number, maxRange: number) => { x: number; z: number } | null;
   findDensestCluster: () => { x: number; z: number };
   getBossPosition: () => { x: number; z: number } | null;
@@ -929,6 +952,7 @@ export interface CombatContext {
     phaseOffset?: number;
     frostDuration?: number;
     branch?: AnySkillBranchId;
+    isCapstoneCast?: boolean;
   }) => void;
   spawnSwordDomain: (opts: {
     x: number;
@@ -944,6 +968,7 @@ export interface CombatContext {
     triggers?: SpellTrigger[];
     level?: number;
     branch?: AnySkillBranchId;
+    isCapstoneCast?: boolean;
   }) => void;
   spawnVortex: (opts: {
     kind: 'vortex' | 'black_hole';
@@ -962,6 +987,7 @@ export interface CombatContext {
     triggers?: SpellTrigger[];
     level?: number;
     branch?: AnySkillBranchId;
+    isCapstoneCast?: boolean;
   }) => void;
   spawnMeteorDrop: (opts: {
     x: number;
@@ -990,6 +1016,7 @@ export interface CombatContext {
     level?: number;
     branchCount?: number;
     branch?: AnySkillBranchId;
+    isCapstoneCast?: boolean;
   }) => number;
   deployTower: (
     kind: TowerKind,

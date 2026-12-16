@@ -102,6 +102,7 @@ const EVENT_ZH_LABELS: Partial<Record<BiEventName, string>> = {
   prologue_complete: '序章演示完成',
   stage_start: '关卡出战',
   wave_reach: '波次推进',
+  wave_combat_summary: '分波数值观测',
   level_up_pick: '突破三选一',
   branch_evolve_pick: '三阶分道择脉',
   ultimate_cast: '施放太极剑心',
@@ -1214,6 +1215,12 @@ export class CommercialUiController {
       avg_fps: '均帧',
       p99_ms: '尾帧毫秒',
       kills: '斩妖',
+      avg_hp: '均血',
+      avg_htk: '均刀',
+      one_shot_pct: '一刀秒%',
+      overkill_pct: '溢出%',
+      realized_dps: '秒伤',
+      status: '判定',
       placement: '观礼点位',
       input_type: '推演方式',
       mantra_len: '口诀字数',
@@ -1264,6 +1271,10 @@ export class CommercialUiController {
                       dungeon: '秘境试炼',
                       gacha: '灵兽祈愿',
                       rune: '道纹祭坛',
+                      squishy: '偏脆',
+                      healthy: '健康',
+                      spongy: '偏硬',
+                      idle: '待采',
                     };
                     let zhVal = zhValueMap[rawVal];
                     if (!zhVal && k === 'placement' && rawVal in AD_PLACEMENT_LABELS) {
@@ -1771,6 +1782,103 @@ export class CommercialUiController {
 
   private buildFeelDiagnosisTabHtml(): string {
     const report = feelTelemetry.computeFeelHealthScore();
+    const balanceRep = feelTelemetry.getWaveCombatReport(0);
+    const mid = balanceRep.midGameSummary;
+    const statusLabel = (st: 'squishy' | 'healthy' | 'spongy' | 'idle') =>
+      st === 'squishy' ? '🔴 纸糊偏脆' : st === 'spongy' ? '🟠 刮痧偏硬' : st === 'healthy' ? '🟢 韧性健康' : '⚪ 待采样';
+    const waveRowsHtml =
+      balanceRep.waves.length === 0
+        ? `<tr><td colspan="13" style="text-align:center;color:rgba(185,228,226,0.68);padding:12px">进入任意主线关卡出战后，将实时采集各波怪物均血、存活时长、击杀刀数、一刀秒率与溢出伤害。</td></tr>`
+        : balanceRep.waves
+            .map(
+              (w) => `
+                <tr class="is-wave-${w.status}">
+                  <td><strong>第${w.wave}波</strong><small class="comm-bal-sub">${w.durationSec}秒</small></td>
+                  <td>${w.killed}/${w.spawned}</td>
+                  <td><strong>${w.avgMinionMaxHp}</strong></td>
+                  <td>${w.avgLifespanSec}秒 / ${w.avgCombatTtkSec}秒</td>
+                  <td><strong>${w.avgHitsToKill}</strong></td>
+                  <td class="${w.wave >= 2 && w.oneShotKillPct >= 62 ? 'comm-bal-alert' : ''}">${w.oneShotKillPct}%</td>
+                  <td class="${w.wave >= 2 && w.avgOverkillPct >= 140 ? 'comm-bal-alert' : ''}">${w.avgOverkillPct}%</td>
+                  <td>${w.reactionKillCoveragePct}%</td>
+                  <td>${w.avgDeathX} / ${w.minReachedX}</td>
+                  <td>${w.eliteKilled > 0 ? `${w.avgEliteTtkSec}秒(${w.avgEliteHits}刀)` : '--'}</td>
+                  <td>${w.realizedDps}/秒</td>
+                  <td>Lv.${w.playerLevelEnd} · ×${w.effDmgMultEnd}</td>
+                  <td><span class="comm-bal-badge is-${w.status}">${statusLabel(w.status)}</span></td>
+                </tr>
+              `
+            )
+            .join('');
+
+    const balanceObserverHtml = `
+      <div class="comm-balance-card">
+        <div class="comm-card-head">
+          <div>
+            <h3>⚔️ 分波怪物韧性与数值观测（W1–W5+）</h3>
+            <p class="comm-sub" style="margin:3px 0 0">
+              中期（第2–4波）综合判定：
+              <span class="comm-bal-badge is-${mid.status}">${statusLabel(mid.status)}</span>
+              · ${escapeHtml(mid.recommendation)}
+            </p>
+          </div>
+          <div class="comm-head-actions">
+            <button type="button" class="btn-outline comm-tiny-btn" id="btn-comm-bal-copy-md">📋 复制战报文本</button>
+            <button type="button" class="btn-outline comm-tiny-btn" id="btn-comm-bal-copy-json">🧾 复制原始数据</button>
+            <button type="button" class="btn-outline comm-tiny-btn" id="btn-comm-bal-console">🖥️ 控制台打印表</button>
+          </div>
+        </div>
+        <div class="comm-bal-kpis">
+          <div class="comm-bal-kpi">
+            <small>中期均血量</small>
+            <strong>${mid.totalKilled > 0 ? mid.avgMinionMaxHp : '--'}</strong>
+          </div>
+          <div class="comm-bal-kpi">
+            <small>中期均刀数（目标 1.8–4.5）</small>
+            <strong>${mid.totalKilled > 0 ? `${mid.avgHitsToKill} 刀` : '--'}</strong>
+          </div>
+          <div class="comm-bal-kpi">
+            <small>中期一刀秒率（目标 &lt;55%）</small>
+            <strong>${mid.totalKilled > 0 ? `${mid.oneShotKillPct}%` : '--'}</strong>
+          </div>
+          <div class="comm-bal-kpi">
+            <small>中期溢出伤（目标 25%–85%）</small>
+            <strong>${mid.totalKilled > 0 ? `${mid.avgOverkillPct}%` : '--'}</strong>
+          </div>
+          <div class="comm-bal-kpi">
+            <small>存活 / 交战耗时</small>
+            <strong>${mid.totalKilled > 0 ? `${mid.avgLifespanSec}秒 / ${mid.avgCombatTtkSec}秒` : '--'}</strong>
+          </div>
+          <div class="comm-bal-kpi">
+            <small>均死位置（出生25→门-11）</small>
+            <strong>${mid.totalKilled > 0 ? `横轴 ${mid.avgDeathX}` : '--'}</strong>
+          </div>
+        </div>
+        <div class="comm-bal-table-scroll">
+          <table class="comm-bal-table">
+            <thead>
+              <tr>
+                <th>波次</th>
+                <th>斩/刷</th>
+                <th>均血量</th>
+                <th>存活/交战</th>
+                <th>均刀数</th>
+                <th>一刀秒</th>
+                <th>溢出伤</th>
+                <th>反应覆</th>
+                <th>均死/最近</th>
+                <th>精英耗时</th>
+                <th>实测秒伤</th>
+                <th>境界/倍率</th>
+                <th>韧性判定</th>
+              </tr>
+            </thead>
+            <tbody>${waveRowsHtml}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
     const groups: Array<'触达节奏' | '割草峰值' | '好奇探索' | '成瘾闭环'> = [
       '触达节奏',
       '割草峰值',
@@ -1840,6 +1948,7 @@ export class CommercialUiController {
           </div>
           <button type="button" class="btn-outline comm-tiny-btn" id="btn-comm-feel-clear">清空采样历史</button>
         </div>
+        ${balanceObserverHtml}
         ${groupsHtml}
       </div>
     `;
@@ -2602,6 +2711,47 @@ export class CommercialUiController {
       feelTelemetry.clearHistory();
       this.callbacks.onShowToast('🩺 爽点采样历史记录已清空');
       this.renderHub();
+    });
+
+    this.modalWrap.querySelector('#btn-comm-bal-copy-md')?.addEventListener('click', () => {
+      const md = feelTelemetry.exportBalanceReportMarkdown(0);
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard
+          .writeText(md)
+          .then(() => this.callbacks.onShowToast('📋 已复制分波数值战报到剪贴板！'))
+          .catch(() => {
+            // eslint-disable-next-line no-console
+            console.log(md);
+            this.callbacks.onShowToast('📋 剪贴板受限，战报已输出至开发者控制台');
+          });
+      } else {
+        // eslint-disable-next-line no-console
+        console.log(md);
+        this.callbacks.onShowToast('📋 战报已输出至开发者控制台');
+      }
+    });
+
+    this.modalWrap.querySelector('#btn-comm-bal-copy-json')?.addEventListener('click', () => {
+      const raw = feelTelemetry.exportBalanceReportJson(true);
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard
+          .writeText(raw)
+          .then(() => this.callbacks.onShowToast('🧾 已复制全量数值采样数据到剪贴板！'))
+          .catch(() => {
+            // eslint-disable-next-line no-console
+            console.log(raw);
+            this.callbacks.onShowToast('🧾 剪贴板受限，数据已输出至开发者控制台');
+          });
+      } else {
+        // eslint-disable-next-line no-console
+        console.log(raw);
+        this.callbacks.onShowToast('🧾 数据已输出至开发者控制台');
+      }
+    });
+
+    this.modalWrap.querySelector('#btn-comm-bal-console')?.addEventListener('click', () => {
+      feelTelemetry.printWaveTable(0);
+      this.callbacks.onShowToast('🖥️ 已在开发者控制台打印分波数值表！');
     });
 
     // Telemetry tab actions

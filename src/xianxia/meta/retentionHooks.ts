@@ -239,9 +239,11 @@ export function computeZeigarnikGoals(ctx?: ZeigarnikContext): ZeigarnikGoal[] {
 // ==================== 2. VARIABLE-RATIO「天胡暴击」ROLLER (DOC-06 §3.2) ====================
 
 /**
- * Variable-ratio dopamine jackpot roller:
- * - Standard level-up: 12% base chance (16% on Wave 3+, 18% on Wave 4+)
- * - Treasure Chest roulette (`isChest=true`): 6% 五气朝元 (5 picks) / 22% 三花聚顶 (3 picks)
+ * Variable-ratio dopamine jackpot roller (Plan A restrained to protect W2-W3 build curve):
+ * - Standard level-up: 10% flat chance from Lv.2+ (W2+); avoids Lv.1 noise
+ * - Treasure Chest roulette (`isChest=true`):
+ *   - 6% 五气朝元 (2 picks + mega spirit/stone/ult bounty!)
+ *   - 22% 三花聚顶 (1 chosen card + +18% in-run spirit bounty + 40% Ult + 25 Stones!)
  */
 export function rollUpgradeJackpot(
   level: number,
@@ -256,17 +258,17 @@ export function rollUpgradeJackpot(
         triggered: true,
         bonusKind: 'rarity_up',
         label: '🌈 五气朝元 · 彩光天胡！',
-        desc: '仙宝灵匣绽放五彩鸿蒙光柱，本轮灵诀暴走赐福！',
-        extraPicks: 5,
+        desc: '仙宝灵匣绽放五彩鸿蒙光柱：本轮额外再收 1 门仙法，并获赠灵魄增伤 +18% 与 35 灵石！',
+        extraPicks: 2,
       };
     }
     if (r < 0.28) {
       return {
         triggered: true,
         bonusKind: 'double_level',
-        label: '✨ 三花聚顶 · 灵匣三连！',
-        desc: '八卦灵匣共振触发三花聚顶，额外斩获三倍灵气强化！',
-        extraPicks: 3,
+        label: '✨ 三花聚顶 · 灵魄赐福！',
+        desc: '八卦灵匣共振触发三花聚顶：择一仙法外，额外赐福全伤害 +18% 灵魄、40% 剑心与 25 宗门灵石！',
+        extraPicks: 1,
       };
     }
     return {
@@ -278,8 +280,8 @@ export function rollUpgradeJackpot(
     };
   }
 
-  // Standard level-up variable-ratio jackpot (avoid Lv.1 tutorial distraction)
-  if (level <= 1) {
+  // Standard level-up variable-ratio jackpot (avoid Lv.1 / Wave 1 pacing disruption)
+  if (level <= 1 || wave < 2) {
     return {
       triggered: false,
       bonusKind: 'rarity_up',
@@ -289,7 +291,7 @@ export function rollUpgradeJackpot(
     };
   }
 
-  const chance = wave >= 4 ? 0.18 : wave >= 3 ? 0.16 : 0.12;
+  const chance = 0.1;
   if (r >= chance) {
     return {
       triggered: false,
@@ -315,7 +317,7 @@ export function rollUpgradeJackpot(
       triggered: true,
       bonusKind: 'double_level',
       label: '🔥 顿悟双升 · 灵脉贯通！',
-      desc: '天胡暴击触发双倍顿悟，所选核心神通额外再跃升一重！',
+      desc: '天胡暴击触发顿悟共鸣：所选槽位若未满 5 阶额外 +1 重（已满则化作 +15% 全伤害灵魄）！',
       extraPicks: 1,
     };
   }
@@ -323,7 +325,7 @@ export function rollUpgradeJackpot(
     triggered: true,
     bonusKind: 'ult_surge',
     label: '☯ 剑心骤满 · 天道灌顶！',
-    desc: '天胡暴击直灌四十五点太极剑心并回复护山气血！',
+    desc: '天胡暴击直灌 35 点太极剑心并回复护山气血！',
     extraPicks: 1,
   };
 }

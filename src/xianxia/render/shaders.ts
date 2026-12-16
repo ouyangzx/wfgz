@@ -877,9 +877,11 @@ export function createElementalFieldGroundShaderMaterial(
             voidCol * voidAlpha +
             shengCol * shengAlpha) / totalW;
 
+        // P1-4 Muted Readability Ceiling: clamp ground field luminance & alpha so Wave 4-5 overlap never hides mobs or Boss telegraphs!
+        col = min(col, vec3(0.86));
         float maxA = max(max(iceAlpha, fireAlpha), max(thunderAlpha, max(poisonAlpha, flashAlpha)));
         float maxB = max(max(metalAlpha, earthAlpha), max(voidAlpha, shengAlpha));
-        float alpha = clamp(max(maxA, maxB) + 0.14 * min(iceAlpha, thunderAlpha) + 0.10 * shengAlpha, 0.0, 0.78) * edgeMask;
+        float alpha = clamp(max(maxA, maxB) + 0.10 * min(iceAlpha, thunderAlpha) + 0.08 * shengAlpha, 0.0, 0.56) * edgeMask;
         if (alpha < 0.015) discard;
 
         gl_FragColor = vec4(col, alpha);

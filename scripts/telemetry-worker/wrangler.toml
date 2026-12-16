@@ -1,0 +1,17 @@
+name = "wanfa-telemetry"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+# 部署步骤（全免费 Cloudflare Free Tier，¥0）：
+# 1. npx wrangler login
+# 2. npx wrangler kv namespace create FUNNEL_KV
+# 3. 将输出的 id 填到下方 [[kv_namespaces]] 并设置 ADMIN_KEY
+# 4. npx wrangler deploy
+# 5. 将部署后的 https://wanfa-telemetry.<你的子域>.workers.dev/collect 填入构建环境变量 VITE_TELEMETRY_ENDPOINT
+
+# [[kv_namespaces]]
+# binding = "FUNNEL_KV"
+# id = "替换为你的KV_NAMESPACE_ID"
+
+[vars]
+ADMIN_KEY = "change-me-before-deploy"

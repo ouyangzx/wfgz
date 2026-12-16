@@ -97,6 +97,7 @@ function bootstrap(): void {
     onUpdateTowerDrag: (x, y) => engine?.updateTowerDrag(x, y),
     onCommitTowerDrag: (x, y, wasDragged) => engine?.commitTowerDrag(x, y, wasDragged) ?? false,
     onCancelTowerDrag: () => engine?.cancelTowerDrag(),
+    onClearFocusTarget: () => engine?.clearFocusTarget(),
     onRestart: () => {
       if (!engine) return;
       const mode = engine.getRunMode();
@@ -251,9 +252,14 @@ function bootstrap(): void {
   };
 
   // Lifecycle pause & attribution tracking for mini-game / mobile web
+  analytics.startHeartbeat(platform.kind);
   platform.onLifecycle({
-    onHide: () => engine?.setPaused(true),
+    onHide: () => {
+      analytics.pauseHeartbeat();
+      engine?.setPaused(true);
+    },
     onShow: (showQuery) => {
+      analytics.resumeHeartbeat();
       const merged: Record<string, string | undefined> = {
         ...showQuery.raw,
         ...(showQuery.shareSpellCode ? { spell: showQuery.shareSpellCode } : {}),
@@ -284,6 +290,11 @@ function bootstrap(): void {
     channel: launchQuery.channel ?? 'direct',
     share_inviter: launchQuery.inviterOpenId,
     platform: platform.kind,
+  });
+  analytics.track('first_frame_rendered', {
+    duration_ms: Math.max(0, Date.now() - bootStart),
+    device_tier: dpr >= 2 ? 'high' : dpr >= 1.3 ? 'medium' : 'low',
+    channel: launchQuery.channel ?? 'direct',
   });
 
   // Float Guochao Title & Stage Select cleanly over the live animated 3D Qingyun Courtyard

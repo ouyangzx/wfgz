@@ -13,6 +13,8 @@ class XianxiaAudioEngine {
   private activeNoiseVoices = 0;
   private lastVoiceResetTs = 0;
   private muted = false;
+  private adSilenced = false;
+  private hiddenSuspended = false;
   private lastSliceTs = 0;
   private lastElemHitTs = 0;
   private lastXpTs = 0;
@@ -23,11 +25,29 @@ class XianxiaAudioEngine {
 
   constructor() {
     platform.onLifecycle({
+      onHide: () => {
+        this.hiddenSuspended = true;
+        if (this.ctx && typeof this.ctx.suspend === 'function' && this.ctx.state === 'running') {
+          void Promise.resolve(this.ctx.suspend()).catch(() => {});
+        }
+      },
       onShow: () => {
-        if (!this.muted && this.ctx?.state === 'suspended') {
+        this.hiddenSuspended = false;
+        if (!this.muted && !this.adSilenced && this.ctx?.state === 'suspended') {
           void Promise.resolve(this.ctx.resume()).catch(() => {});
         }
       },
+    });
+    platform.onAdPlaybackStateChange((playing) => {
+      this.adSilenced = playing;
+      if (!this.ctx) return;
+      if (playing) {
+        if (typeof this.ctx.suspend === 'function' && this.ctx.state === 'running') {
+          void Promise.resolve(this.ctx.suspend()).catch(() => {});
+        }
+      } else if (!this.muted && !this.hiddenSuspended && this.ctx.state === 'suspended') {
+        void Promise.resolve(this.ctx.resume()).catch(() => {});
+      }
     });
   }
 
@@ -40,7 +60,7 @@ class XianxiaAudioEngine {
   }
 
   public unlock(): void {
-    if (this.muted) return;
+    if (this.muted || this.adSilenced || this.hiddenSuspended) return;
     const ctx = this.ensure();
     if (ctx && ctx.state === 'suspended') {
       void Promise.resolve(ctx.resume()).catch(() => {});
@@ -48,7 +68,7 @@ class XianxiaAudioEngine {
   }
 
   private ensure(): AudioContext | null {
-    if (this.muted) return null;
+    if (this.muted || this.adSilenced || this.hiddenSuspended) return null;
     if (!this.ctx) {
       this.ctx = platform.createAudioContext();
       if (!this.ctx) return null;

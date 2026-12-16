@@ -81,6 +81,27 @@ import {
 import { runeStore } from './meta/runes';
 import { staminaPatrol } from './meta/staminaPatrol';
 import { CommercialHubTab, CommercialUiController } from './uiCommercial';
+import {
+  bi,
+  isEn,
+  locArchetype,
+  locBossName,
+  locBossTrait,
+  locBranch,
+  locCultivation,
+  locDantianName,
+  locElement,
+  locFocusName,
+  locFusion,
+  locRealmTab,
+  locSpellName,
+  locStageTitle,
+  locTowerName,
+  locTowerShort,
+  locUpgrade,
+  onUiLangChange,
+  toggleUiLang,
+} from './i18n';
 
 export type VictoryModalInfo = VictorySummaryInfo;
 
@@ -103,6 +124,7 @@ export interface UiHandlers {
   onUpdateTowerDrag?: (x: number, y: number) => void;
   onCommitTowerDrag?: (x: number, y: number, wasDragged: boolean) => boolean;
   onCancelTowerDrag?: () => void;
+  onClearFocusTarget?: () => void;
   onToggleAutoPilot?: () => boolean;
   isAutoPilotEnabled?: () => boolean;
   onRestart: () => void;
@@ -154,7 +176,7 @@ const ASSET_ICONS = {
 } as const;
 
 const BOSS_PORTRAIT_MAP: Record<string, string> = {
-  flame_lord: `${SPRITE_BASE}/boss_flame_lord.png`,
+  flame_lord: `${SPRITE_BASE}/boss_flame_lord.webp`,
   ancient_treant: `${SPRITE_BASE}/boss_ancient_treant.png`,
   iron_golem: `${SPRITE_BASE}/boss_iron_golem.png`,
   abyss_dragon: `${SPRITE_BASE}/boss_abyss_dragon.png`,
@@ -187,12 +209,22 @@ function isQaDebugEnabled(): boolean {
   );
 }
 
-const GUIDE_STEPS: { badge: string; text: string }[] = [
-  { badge: '①', text: '点击战场妖魔锁定 3D 集火阵眼，点戳灵匣/阵眼直接引渡收割' },
-  { badge: '②', text: '按 E 智能布阵，或按住「灵塔」按钮直接拖放至战场任意位置落阵' },
-  { badge: '③', text: '妖群逼近 / 红圈预警按 Space 释放「⚡ 剑意破招」触发万剑反斩' },
-  { badge: '④', text: '剑心蓄满按 Q 显化「☯ 剑仙金光法相」，或点右下「万法参悟」配装流派' },
-];
+function getGuideSteps(): { badge: string; text: string }[] {
+  if (isEn()) {
+    return [
+      { badge: '1', text: 'Click any demon or Boss to Focus Lock (+18% Vuln / +25% Shield Shred)' },
+      { badge: '2', text: 'Press E or drag Spirit Tower onto the lane — auto-recharges every 18s (cap 3)' },
+      { badge: '3', text: 'When Parry flashes gold (red rings / rushers), press Space for Perfect Counter!' },
+      { badge: '4', text: 'Press Q at 100% Sword Heart for Avatar burst, or F for Dao Comprehension' },
+    ];
+  }
+  return [
+    { badge: '①', text: '点选妖魔或大妖锁定集火（易伤+18% · 破盾+25%），点戳灵匣直接引渡' },
+    { badge: '②', text: '按 E 或拖放部署灵塔，每 18 秒自动蓄能（上限 3 座），两塔连成光栅' },
+    { badge: '③', text: '红圈亮起或破招按钮闪金时，按 Space 触发「⚡ 完美反斩」破招反击' },
+    { badge: '④', text: '剑心蓄满按 Q 显化「☯ 剑仙法相」，或按 F 打开「万法参悟」配装流派' },
+  ];
+}
 
 const SLOT_ICON_MAP: Record<string, string> = {
   sword: ASSET_ICONS.spellSword,
@@ -349,6 +381,8 @@ export class XianxiaUiController {
   private tooltipEl: HTMLElement | null = null;
   private keyPulseTimers = new WeakMap<HTMLElement, number>();
   private keydownBound = false;
+  private showBalanceOverlay = false;
+  private lastBalanceOverlayPaintAt = 0;
 
   constructor(root: HTMLElement, handlers: UiHandlers) {
     this.root = root;
@@ -408,10 +442,51 @@ export class XianxiaUiController {
     this.bindBackdropDismiss();
     this.bindGlobalKeyboardShortcuts();
     this.refreshCodexDot(compendium.getUnclaimedCount());
+    this.syncHudStaticLang();
+    onUiLangChange(() => {
+      this.syncHudStaticLang();
+      if (this.lastHud) this.updateHud(this.lastHud);
+      if (this.modalWrap.classList.contains('active') && this.modalWrap.querySelector('#start-screen')) {
+        this.openStartScreen();
+      }
+    });
 
     platform.registerWebAdSimulator((placement, label) =>
       this.openSimulatedAdModal(placement, label)
     );
+    feelTelemetry.registerOverlayToggle(() => this.toggleBalanceOverlay());
+  }
+
+  public toggleBalanceOverlay(): boolean {
+    this.showBalanceOverlay = !this.showBalanceOverlay;
+    const strip = this.hudWrap.querySelector('#hud-balance-observer') as HTMLElement | null;
+    if (strip) {
+      strip.classList.toggle('hidden', !this.showBalanceOverlay);
+    }
+    this.lastBalanceOverlayPaintAt = 0;
+    this.updateBalanceObserverStrip(true);
+    return this.showBalanceOverlay;
+  }
+
+  private updateBalanceObserverStrip(force = false): void {
+    if (!this.showBalanceOverlay) return;
+    const now = performance.now();
+    if (!force && now - this.lastBalanceOverlayPaintAt < 450) return;
+    this.lastBalanceOverlayPaintAt = now;
+    const strip = this.hudWrap.querySelector('#hud-balance-observer') as HTMLElement | null;
+    if (!strip) return;
+    const snap = feelTelemetry.getLiveBalanceSnapshot();
+    const lamp =
+      snap.status === 'squishy'
+        ? '🔴偏脆'
+        : snap.status === 'spongy'
+          ? '🟠偏硬'
+          : snap.status === 'healthy'
+            ? '🟢健康'
+            : '⚪采样中';
+    strip.classList.remove('is-squishy', 'is-healthy', 'is-spongy', 'is-idle');
+    strip.classList.add(`is-${snap.status}`);
+    strip.textContent = `🔬 第${snap.wave}波 · 均血 ${snap.avgHp} · 均刀 ${snap.avgHitsToKill} · 一刀秒 ${snap.oneShotKillPct}% · 溢出 ${snap.avgOverkillPct}% · 存活 ${snap.avgLifespanSec}秒 · 均死X ${snap.avgDeathX} · 秒伤 ${snap.realizedDps} · ${lamp}`;
   }
 
   public getModalWrap(): HTMLElement {
@@ -527,7 +602,7 @@ export class XianxiaUiController {
                 <span class="kill-stat" id="hud-kills">斩妖 0 · 同屏 0</span>
               </div>
               <div class="bar-group">
-                <div class="bar-label"><span>⛩️ 护山气血</span><strong id="hud-gate-txt">100/100</strong></div>
+                <div class="bar-label"><span id="hud-gate-label">⛩️ 护山气血</span><strong id="hud-gate-txt">100/100</strong></div>
                 <div class="bar-track"><div class="bar-fill gate-fill" id="hud-gate-bar"></div></div>
               </div>
               <div class="bar-group hidden" aria-hidden="true">
@@ -579,6 +654,14 @@ export class XianxiaUiController {
 
         <div class="hud-center-panel">
           <div class="wave-pill" id="hud-wave">第一重·青云山门 · 第 1/5 波</div>
+          <button type="button" class="focus-target-pill hidden" id="hud-focus-pill" title="点击取消当前集火锁定">
+            <span class="focus-pill-head">
+              <span class="focus-pill-name" id="hud-focus-name">🎯 集火锁定</span>
+              <span class="focus-pill-bonus" id="hud-focus-bonus">易伤+18%</span>
+            </span>
+            <span class="focus-pill-track"><i class="focus-pill-fill" id="hud-focus-fill"></i></span>
+          </button>
+          <div class="balance-observer-strip hidden" id="hud-balance-observer" title="实时怪物韧性与伤害观测（可在性能面板关闭）"></div>
           <div class="hud-mode-strip hidden" id="hud-mode-strip">
             <span class="hud-terrain-chip hidden" id="hud-terrain-chip"></span>
             <span class="hud-fork-chip hidden" id="hud-fork-chip"></span>
@@ -586,9 +669,9 @@ export class XianxiaUiController {
             <span class="hud-portal-chip hidden" id="hud-portal-chip">🌀 乾坤折跃门已开</span>
           </div>
           <div class="buff-pill-row hidden" id="hud-buff-row">
-            <div class="buff-pill ultimate-buff-pill hidden" id="hud-ultimate-buff">✨ 剑仙真身 · 12剑 · 调息减半 · 伤+40%</div>
-            <div class="buff-pill hidden" id="hud-domain-buff">☯ 阵眼增幅 · 全法术攻速 +47% · 伤害 +30%</div>
-            <div class="buff-pill perfect-dash-pill hidden" id="hud-perfect-dash-buff">⚡ 极限剑意 · 攻速+35% 伤害+30%</div>
+            <div class="buff-pill ultimate-buff-pill hidden" id="hud-ultimate-buff">✨ 剑仙真身 · 10剑 · 急速+50% · 伤+35%</div>
+            <div class="buff-pill hidden" id="hud-domain-buff">☯ 阵眼增幅 · 全法术急速 +25% · 伤害 +25%</div>
+            <div class="buff-pill perfect-dash-pill hidden" id="hud-perfect-dash-buff">⚡ 极限剑意 · 急速+20% 伤害+25%</div>
           </div>
           <div class="field-event-pill hidden" id="hud-field-event">
             <span class="field-ev-label" id="hud-field-event-lbl">⛩️ 聚灵阵眼</span>
@@ -627,6 +710,7 @@ export class XianxiaUiController {
             <button class="tool-btn codex-tool-btn" id="btn-codex" title="山海万法图鉴（快捷键 B）">
               📖<span class="codex-red-dot hidden" id="codex-red-dot">1</span>
             </button>
+            <button class="tool-btn lang-tool-btn" id="btn-lang" title="切换中/英界面语言">🌐 英文</button>
             <button class="tool-btn" id="btn-mute" title="开关音效（快捷键 M）">🔊</button>
           </div>
           <button type="button" class="vfx-guard-pill hidden" id="hud-vfx-guard" title="点击打开画质与稳帧面板">🛡️ 流畅护航已开启</button>
@@ -636,21 +720,22 @@ export class XianxiaUiController {
       <div class="hud-skill-tooltip hidden" id="hud-skill-tooltip" role="tooltip"></div>
 
       <div class="guide-pill hidden" id="hud-guide-pill" role="status">
-        <span class="guide-kicker">指引</span>
+        <span class="guide-kicker" id="guide-kicker">指引</span>
         <span class="guide-badge" id="guide-step-badge">①</span>
-        <span class="guide-text" id="guide-step-text">${GUIDE_STEPS[0].text}</span>
+        <span class="guide-text" id="guide-step-text">${getGuideSteps()[0].text}</span>
         <span class="guide-dots" id="guide-step-dots" aria-hidden="true"></span>
         <button class="guide-close-btn" id="btn-guide-close" title="关闭指引">✕</button>
       </div>
 
-      <div class="control-hint" id="hud-control-hint">点击战场集火 · 点戳奇遇 · 拖放落塔/E布阵 · Space剑意破招 · Q剑仙法相 · F参悟 · Esc暂停</div>
+      <div class="control-hint" id="hud-control-hint">点击妖魔集火(+18%易伤) · 拖放落塔/E布阵(18秒自动蓄塔) · 闪金按Space完美破招 · Q剑仙法相 · F参悟</div>
 
       <div class="hud-bottom">
         <div class="spell-dock" id="hud-spell-dock"></div>
         <div class="action-dock">
-          <div class="tower-action-wrap">
+          <div class="tower-action-wrap hidden" id="tower-action-wrap">
             <button class="tower-cycle-pill hidden" id="btn-cycle-tower" title="按 R 切换已解锁灵塔类型">⇄ [R]</button>
             <button class="tower-btn" id="btn-tower" title="点击自动落阵，或按住拖放至战场任意处落塔 (E)">
+              <span class="tower-rech-ring" aria-hidden="true"></span>
               <span class="tower-badge" id="tower-badge">×0</span>
               <span class="action-art-ring tower-art-ring" id="tower-icon">
                 ${renderBespokeImg(ASSET_ICONS.towerPagoda, '⛩️', 'action-art-img', '八卦引雷塔', 'tower-fallback-emoji')}
@@ -661,7 +746,7 @@ export class XianxiaUiController {
           <button class="dash-btn" id="btn-dash" title="按 Space 释放剑意破招波">
             <span class="dash-emblem">
               <span class="dash-icon">⚡</span>
-              <span class="dash-lbl">破招</span>
+              <span class="dash-lbl" id="dash-lbl-txt">破招</span>
             </span>
             <span class="action-key-tag">Space</span>
             <div class="cd-mask" id="dash-cd"></div>
@@ -679,7 +764,7 @@ export class XianxiaUiController {
             <span class="forge-art-ring">
               ${renderBespokeImg(ASSET_ICONS.spellAiForge, '☯', 'forge-art-img', '万法参悟')}
             </span>
-            <span class="forge-lbl">万法参悟</span>
+            <span class="forge-lbl" id="forge-lbl-txt">万法参悟</span>
           </button>
         </div>
       </div>
@@ -711,6 +796,16 @@ export class XianxiaUiController {
       sfx.setMuted(!sfx.isMuted());
       const btn = this.hudWrap.querySelector('#btn-mute');
       if (btn) btn.textContent = sfx.isMuted() ? '🔇' : '🔊';
+    });
+
+    this.hudWrap.querySelector('#btn-lang')?.addEventListener('click', () => {
+      const next = toggleUiLang();
+      this.showToast(next === 'en' ? '🌐 Switched to English UI' : '🌐 已切换为纯中文界面');
+    });
+
+    this.hudWrap.querySelector('#hud-focus-pill')?.addEventListener('click', () => {
+      this.handlers.onClearFocusTarget?.();
+      this.hudWrap.querySelector('#hud-focus-pill')?.classList.add('hidden');
     });
 
     this.hudWrap.querySelector('#btn-speed')?.addEventListener('click', () => {
@@ -923,11 +1018,6 @@ export class XianxiaUiController {
         this.openCompendiumModal('spells');
         return;
       }
-      if (k === 't') {
-        e.preventDefault();
-        this.hudWrap.querySelector<HTMLButtonElement>('#btn-autopilot')?.click();
-        return;
-      }
       if (k === 'm') {
         e.preventDefault();
         this.hudWrap.querySelector<HTMLButtonElement>('#btn-mute')?.click();
@@ -1047,6 +1137,32 @@ export class XianxiaUiController {
     towerBtn?.addEventListener('pointerleave', () => this.hideSkillTooltip());
   }
 
+  private syncHudStaticLang(): void {
+    const q = (sel: string) => this.hudWrap.querySelector(sel) as HTMLElement | null;
+    const langBtn = q('#btn-lang');
+    if (langBtn) langBtn.textContent = bi('🌐 英文', '🌐 中文');
+    const gateLbl = q('#hud-gate-label');
+    if (gateLbl) gateLbl.textContent = bi('⛩️ 护山气血', '⛩️ Gate HP');
+    const ctrlHint = q('#hud-control-hint');
+    if (ctrlHint) {
+      ctrlHint.textContent = bi(
+        '点击妖魔集火(+18%易伤) · 拖放落塔/E布阵(18秒自动蓄塔) · 闪金按Space完美破招 · Q剑仙法相 · F参悟',
+        'Click foe to Focus (+18% Vuln) · Drag/E Tower (18s recharge) · Space on Gold Flash to Parry · Q Avatar · F Dao'
+      );
+    }
+    const forgeLbl = q('#forge-lbl-txt');
+    if (forgeLbl) forgeLbl.textContent = bi('万法参悟', 'Dao Forge');
+    const guideKicker = q('#guide-kicker');
+    if (guideKicker) guideKicker.textContent = bi('指引', 'Tip');
+    const bossCounter = q('#btn-boss-counter');
+    if (bossCounter) bossCounter.textContent = bi('📺 临阵借克制神通破盾！', '📺 Loan Counter Spell to Break Shield!');
+    const domainBuff = q('#hud-domain-buff');
+    if (domainBuff) {
+      domainBuff.textContent = bi('☯ 阵眼增幅 · 全法术急速 +25% · 伤害 +25%', '☯ Terrace Resonance · Haste +25% · DMG +25%');
+    }
+    this.guideLastRenderedStep = -1;
+  }
+
   public openPauseModal(): void {
     if (this.modalWrap.classList.contains('active')) return;
     this.hideSkillTooltip();
@@ -1054,17 +1170,20 @@ export class XianxiaUiController {
     let restartArmed = false;
 
     const hud = this.lastHud;
-    const stageShort = hud?.stageName || getStageSpec(this.handlers.getCurrentStageId()).name;
+    const rawStage = getStageSpec(this.handlers.getCurrentStageId());
+    const stageShort = hud?.chapter
+      ? locStageTitle(hud.chapter, hud.stageName || rawStage.name)
+      : locStageTitle(rawStage.chapter, hud?.stageName || rawStage.name);
     const waveTxt = hud
       ? hud.runMode === 'tower'
-        ? `通天剑塔 · 第 ${hud.towerFloor ?? 1} 层`
+        ? bi(`通天剑塔 · 第 ${hud.towerFloor ?? 1} 层`, `Sword Tower · Floor ${hud.towerFloor ?? 1}`)
         : hud.runMode === 'mine'
-          ? '灵脉矿洞'
+          ? bi('灵脉矿洞', 'Spirit Mine')
           : hud.runMode === 'boss_trial'
-            ? '妖王试炼'
+            ? bi('妖王试炼', 'Boss Trial')
             : hud.runMode === 'weekly_trial'
-              ? '天劫周赛'
-              : `${stageShort} · 第 ${hud.wave}/${hud.totalWaves || 5} 波`
+              ? bi('天劫周赛', 'Weekly Trial')
+              : bi(`${stageShort} · 第 ${hud.wave}/${hud.totalWaves || 5} 波`, `${stageShort} · Wave ${hud.wave}/${hud.totalWaves || 5}`)
       : stageShort;
 
     const unlockedSkillsHtml = (hud?.slots ?? [])
@@ -1072,7 +1191,8 @@ export class XianxiaUiController {
       .map((s) => {
         const em = ELEMENT_META[s.element];
         const bTxt = s.branchName ? `·${escapeAttr(s.branchName)}` : '';
-        return `<span class="pause-skill-chip" style="--pc:${em.cssColor}">${em.icon} ${escapeAttr(s.name)} <b>${s.level}重${bTxt}</b></span>`;
+        const dispName = locSpellName(s.slotKey, s.name);
+        return `<span class="pause-skill-chip" style="--pc:${em.cssColor}">${em.icon} ${escapeAttr(dispName)} <b>${bi(`${s.level}重`, `T${s.level}`)}${bTxt}</b></span>`;
       })
       .join('');
 
@@ -1082,28 +1202,39 @@ export class XianxiaUiController {
       <div class="pause-modal guochao-modal" id="pause-modal">
         <div class="modal-header">
           <div>
-            <h2>⏸ 战局暂歇 · 道心观照</h2>
-            <p class="modal-sub">${waveTxt}${hud ? ` · 第 ${hud.level} 重 ${hud.realmName} · 斩妖 ${hud.kills}` : ''}</p>
+            <h2>${bi('⏸ 战局暂歇 · 道心观照', '⏸ Paused · Build Overview')}</h2>
+            <p class="modal-sub">${waveTxt}${
+              hud
+                ? bi(
+                    ` · 第 ${hud.level} 重 ${hud.realmName} · 斩妖 ${hud.kills}`,
+                    ` · Tier ${hud.level} · Kills ${hud.kills}`
+                  )
+                : ''
+            }</p>
           </div>
-          <button class="close-btn" id="btn-pause-x" data-dismiss-modal title="继续战斗 (Esc)">✕</button>
+          <button class="close-btn" id="btn-pause-x" data-dismiss-modal title="${bi('继续战斗 (Esc)', 'Resume (Esc)')}">✕</button>
         </div>
 
         <div class="pause-build-box">
-          <div class="pause-build-label">当前已修神通与构筑</div>
+          <div class="pause-build-label">${bi('当前已修神通与构筑', 'Active Spells & Build')}</div>
           <div class="pause-skills-wrap">
-            ${unlockedSkillsHtml || '<span class="pause-empty">初入山门 · 仅修青云剑诀</span>'}
+            ${unlockedSkillsHtml || `<span class="pause-empty">${bi('初入山门 · 仅修青云剑诀', 'Starter Build · Azure Flying Swords')}</span>`}
           </div>
         </div>
 
-        ${this.renderDamageBreakdownHtml('本局实时输出占比')}
+        ${this.renderDamageBreakdownHtml(bi('本局实时输出占比', 'Live Damage Breakdown'))}
 
         <div class="pause-actions-grid">
-          <button class="btn-gold pause-resume-btn" id="btn-pause-resume" data-dismiss-modal>▶ 继续守山 <kbd>Esc</kbd></button>
-          <button class="pause-menu-btn" id="btn-pause-sect">🏯 宗门道场</button>
-          <button class="pause-menu-btn" id="btn-pause-codex">📖 山海万法图鉴</button>
-          <button class="pause-menu-btn" id="btn-pause-tel">${isQaDebugEnabled() ? '📊 画质与爽点数据' : '⚙️ 画质与稳帧设置'}</button>
-          <button class="pause-menu-btn is-warn" id="btn-pause-restart">↻ 重开本关</button>
-          <button class="pause-menu-btn is-lobby" id="btn-pause-lobby">🏠 返回山门主界面</button>
+          <button class="btn-gold pause-resume-btn" id="btn-pause-resume" data-dismiss-modal>${bi('▶ 继续守山', '▶ Resume')} <kbd>Esc</kbd></button>
+          <button class="pause-menu-btn" id="btn-pause-sect">${bi('🏯 宗门道场', '🏯 Sect Talents')}</button>
+          <button class="pause-menu-btn" id="btn-pause-codex">${bi('📖 山海万法图鉴', '📖 Compendium')}</button>
+          <button class="pause-menu-btn" id="btn-pause-tel">${
+            isQaDebugEnabled()
+              ? bi('📊 画质与爽点数据', '📊 Quality & Telemetry')
+              : bi('⚙️ 画质与稳帧设置', '⚙️ Graphics Settings')
+          }</button>
+          <button class="pause-menu-btn is-warn" id="btn-pause-restart">${bi('↻ 重开本关', '↻ Restart Stage')}</button>
+          <button class="pause-menu-btn is-lobby" id="btn-pause-lobby">${bi('🏠 返回山门主界面', '🏠 Back to Lobby')}</button>
         </div>
       </div>
     `;
@@ -1237,17 +1368,22 @@ export class XianxiaUiController {
 
     if (kickerEl) {
       kickerEl.textContent = isPhase2
-        ? '✦ 狂暴二阶段 · 护盾重燃 · 闪避红圈反斩 ✦'
-        : '✦ 妖劫降世 · 大妖压境 ✦';
+        ? bi('✦ 狂暴二阶段 · 护盾重燃 · 闪金破招反斩 ✦', '✦ ENRAGED PHASE 2 · SHIELD REIGNITED · PARRY RED RINGS ✦')
+        : bi('✦ 妖劫降世 · 大妖压境 ✦', '✦ DEMON TRIBULATION · BOSS APPROACHING ✦');
     }
-    if (nameEl) nameEl.textContent = `${bMeta.icon} ${boss.name}`;
+    if (nameEl) nameEl.textContent = `${bMeta.icon} ${locBossName(boss.id, boss.name)}`;
     if (originEl) {
       const origin = BOSS_CATALOG[boss.id]?.shanhaiOrigin?.trim() || '';
       originEl.textContent = origin;
-      originEl.classList.toggle('hidden', !origin);
+      originEl.classList.toggle('hidden', !origin || isEn());
     }
-    if (traitEl) traitEl.textContent = boss.traitHint;
-    if (weakEl) weakEl.textContent = `弱点：${wMeta.icon}${wMeta.label} ×300%`;
+    if (traitEl) traitEl.textContent = locBossTrait(boss.id, boss.traitHint);
+    if (weakEl) {
+      weakEl.textContent = bi(
+        `弱点：${wMeta.icon}${wMeta.label} ×300%`,
+        `Weakness: ${wMeta.icon}${locElement(boss.weakness, wMeta.label)} ×300%`
+      );
+    }
 
     this.bossBannerEl.style.setProperty('--boss-accent', bMeta.cssColor);
     this.bossBannerEl.classList.toggle('phase-2', isPhase2);
@@ -1353,7 +1489,7 @@ export class XianxiaUiController {
             title="${rm.name}（第${rm.chapterRange[0]}-${rm.chapterRange[1]}章）"
           >
             <span>${rm.icon}</span>
-            <span>${rm.shortName}</span>
+            <span>${locRealmTab(rm.id, rm.shortName)}</span>
           </button>
         `;
       }).join('');
@@ -1369,17 +1505,19 @@ export class XianxiaUiController {
         const starsHtml = [1, 2, 3]
           .map((n) => `<span class="st-star ${n <= stars ? 'lit' : ''}">★</span>`)
           .join('');
-        const shortName = st.name.split('·').pop()?.trim() ?? st.name;
+        const shortName = isEn()
+          ? locStageTitle(st.chapter, st.name).replace(/^Ch\.\d+\s*·\s*/, '')
+          : st.name.split('·').pop()?.trim() ?? st.name;
 
         return `
           <button class="stage-rail-tile ${selected ? 'is-selected mythic-shimmer' : ''} ${locked ? 'is-locked' : ''} ${st.isMilestone ? 'is-milestone' : ''}" data-stage-id="${st.id}" ${locked ? 'disabled' : ''}>
             <div class="rail-tile-top">
-              <span class="rail-idx">第${st.chapter}章</span>
+              <span class="rail-idx">${bi(`第${st.chapter}章`, `Ch.${st.chapter}`)}</span>
               <span class="rail-stars">${locked ? '🔒' : starsHtml}</span>
             </div>
             <div class="rail-boss-thumb">
               ${renderBespokeImg(finalSprite, '👹', 'stage-boss-img', finalBoss?.name ?? st.name)}
-              ${cleared ? '<span class="rail-cleared-mark" title="已首通">✓</span>' : ''}
+              ${cleared ? `<span class="rail-cleared-mark" title="${bi('已首通', 'Cleared')}">✓</span>` : ''}
             </div>
             <div class="rail-name">${shortName}</div>
             <div class="rail-power-badge">⚔️${formatChineseNumber(st.recCombatPower)}</div>
@@ -1413,19 +1551,20 @@ export class XianxiaUiController {
                   ${renderBespokeImg(ASSET_ICONS.spellAiForge, '☯', 'start-emblem-img', '万法归宗')}
                 </div>
                 <div class="lobby-brand-copy">
-                  <div class="start-kicker">六大秘境三十章 · 288格灵脉因果 · 残卷参悟流派</div>
+                  <div class="start-kicker">${bi('六大秘境三十章 · 288格灵脉因果 · 残卷参悟流派', '3D Xianxia Action-Roguelike Tower Defense · Elemental Combos & Fusions')}</div>
                   <h1 class="start-title start-title-logo-wrap">
-                    <img class="start-title-logo" src="./assets/ui/title_logo_wanfa.webp" alt="万法归宗" decoding="async" onerror="this.style.display='none';if(this.nextElementSibling){this.nextElementSibling.style.display='inline';}" /><span class="start-title-fallback" style="display:none">万 法 归 宗</span>
+                    <img class="start-title-logo" src="./assets/ui/title_logo_wanfa.webp" alt="万法归宗" decoding="async" onerror="this.style.display='none';if(this.nextElementSibling){this.nextElementSibling.style.display='inline';}" /><span class="start-title-fallback" style="display:none">${bi('万 法 归 宗', 'MYRIAD DAO')}</span>
                   </h1>
                 </div>
               </div>
 
               <div class="start-top-bar">
                 <div class="start-stamina-host" id="start-stamina-host"></div>
-                <span class="start-pill lobby-realm-pill" title="主线通关突破大境界，当前全属性倍率 ×${realmCult.current.damageMult.toFixed(2)}">${realmCult.current.icon} <strong>${realmCult.current.name}</strong></span>
+                <span class="start-pill lobby-realm-pill" title="${bi(`主线通关突破大境界，当前全属性倍率 ×${realmCult.current.damageMult.toFixed(2)}`, `Realm Multiplier ×${realmCult.current.damageMult.toFixed(2)}`)}">${realmCult.current.icon} <strong>${locCultivation(realmCult.current.name)}</strong></span>
                 <span class="start-pill">⚡ <strong>${formatChineseNumber(playerPower)}</strong></span>
                 <span class="start-pill">💎 <strong>${formatChineseNumber(profile.spiritStones)}</strong></span>
-                <button class="lobby-mute-btn" id="btn-lobby-mute" title="开关音效">${sfx.isMuted() ? '🔇' : '🔊'}</button>
+                <button class="lobby-lang-btn" id="btn-lobby-lang" title="${bi('切换中/英界面语言', 'Switch Language (ZH/EN)')}">${bi('🌐 英文', '🌐 中文')}</button>
+                <button class="lobby-mute-btn" id="btn-lobby-mute" title="${bi('开关音效', 'Toggle Audio')}">${sfx.isMuted() ? '🔇' : '🔊'}</button>
               </div>
             </div>
 
@@ -1445,8 +1584,8 @@ export class XianxiaUiController {
             <div class="lobby-stage-deck">
               <div class="stage-rail-wrap">
                 <div class="stage-rail-label">
-                  <span>🏔️ 六大秘境择关（← / → 切换 · 双击速开）</span>
-                  <span class="stage-rail-progress">已解锁 ${maxUnlockedIdx + 1} / ${STAGE_CATALOG.length} 章</span>
+                  <span>${bi('🏔️ 六大秘境择关（← / → 切换 · 双击速开）', '🏔️ Select Chapter (← / → · Double-click to Start)')}</span>
+                  <span class="stage-rail-progress">${bi(`已解锁 ${maxUnlockedIdx + 1} / ${STAGE_CATALOG.length} 章`, `Unlocked ${maxUnlockedIdx + 1} / ${STAGE_CATALOG.length}`)}</span>
                 </div>
                 <div class="realm-tab-strip">${realmTabsHtml}</div>
                 <div class="stage-rail-strip is-5col">${stageRailHtml}</div>
@@ -1459,48 +1598,63 @@ export class XianxiaUiController {
                   </div>
                   <div class="spotlight-meta">
                     <div class="spotlight-title-row">
-                      <span class="stage-name">${selSpec.name}</span>
+                      <span class="stage-name">${locStageTitle(selSpec.chapter, selSpec.name)}</span>
                       <span class="stage-stars">${selStarsHtml}</span>
                     </div>
-                    <div class="stage-sub">${selSpec.subtitle} · ${selSpec.totalWaves} 波渡劫 · 大妖：${selMidBoss?.name ?? ''} / <strong>${selFinalBoss?.name ?? ''}</strong>${selSpec.dualBossWave5 ? ' · 👑双王压境' : ''}</div>
+                    <div class="stage-sub">${
+                      isEn()
+                        ? `${selSpec.totalWaves} Waves · Boss: ${locBossName(selSpec.midBossId, selMidBoss?.name ?? '')} / <strong>${locBossName(selSpec.finalBossId, selFinalBoss?.name ?? '')}</strong>${selSpec.dualBossWave5 ? ' · 👑 Dual Boss' : ''}`
+                        : `${selSpec.subtitle} · ${selSpec.totalWaves} 波渡劫 · 大妖：${selMidBoss?.name ?? ''} / <strong>${selFinalBoss?.name ?? ''}</strong>${selSpec.dualBossWave5 ? ' · 👑双王压境' : ''}`
+                    }</div>
                     <div class="spotlight-pills">
-                      <span class="power-readiness-pill is-${readiness.cssClass}">⚔️ 推荐 ${formatChineseNumber(selSpec.recCombatPower)} · ${readiness.label}</span>
+                      <span class="power-readiness-pill is-${readiness.cssClass}">${bi(`⚔️ 推荐 ${formatChineseNumber(selSpec.recCombatPower)} · ${readiness.label}`, `⚔️ Rec. Power ${formatChineseNumber(selSpec.recCombatPower)}`)}</span>
                       <span class="stage-terrain-pill" title="${escapeAttr(selSpec.terrainDesc)}">${selSpec.terrainTitle}</span>
-                      <span class="stage-reward-tag">${selCleared ? '✓ 已首通' : `首通 +💎${selSpec.firstClearStones}${selBpHint}`} · 灵石 ×${selSpec.rewardMult.toFixed(1)}</span>
+                      <span class="stage-reward-tag">${selCleared ? bi('✓ 已首通', '✓ Cleared') : bi(`首通 +💎${selSpec.firstClearStones}${selBpHint}`, `1st Clear +💎${selSpec.firstClearStones}${selBpHint}`)} · ${bi(`灵石 ×${selSpec.rewardMult.toFixed(1)}`, `Stones ×${selSpec.rewardMult.toFixed(1)}`)}</span>
                     </div>
                   </div>
                 </div>
-                <div class="spotlight-desc">${selSpec.biomeAffix ? `【${selSpec.biomeAffix}】` : ''}${selSpec.terrainDesc}</div>
+                <div class="spotlight-desc">${
+                  isEn()
+                    ? 'Click enemies to Focus (+18% Vuln), deploy Spirit Towers (18s auto-recharge), and Parry gold-flashing Boss telegraphs!'
+                    : `${selSpec.biomeAffix ? `【${selSpec.biomeAffix}】` : ''}${selSpec.terrainDesc}`
+                }</div>
                 <button class="btn-gold start-play-btn pulse-btn" id="btn-start-stage">
-                  ⚔️ 开始守山渡劫 · ${freeFirstRun ? '首战免灵气' : '耗5灵气'} <kbd class="cta-kbd">Enter</kbd>
+                  ${bi(
+                    `⚔️ 开始守山渡劫 · ${freeFirstRun ? '首战免灵气' : '耗5灵气'}`,
+                    `⚔️ Defend the Mountain · ${freeFirstRun ? 'Free 1st Run' : '5 Qi'}`
+                  )} <kbd class="cta-kbd">Enter</kbd>
                 </button>
               </div>
             </div>
 
             <div class="lobby-dock-bar jade-panel">
               <div class="dock-cluster">
-                <span class="dock-cluster-lbl">仙途养成</span>
-                <button class="dock-icon-btn" id="btn-start-sect"><span class="di">🏯</span><span class="dl">宗门</span></button>
-                <button class="dock-icon-btn" data-comm-tab="artifacts"><span class="di">🗡️</span><span class="dl">法宝</span>${renderDot(artifactDots)}</button>
-                <button class="dock-icon-btn" data-comm-tab="runes"><span class="di">🔮</span><span class="dl">道纹</span>${renderDot(runeDots)}</button>
-                <button class="dock-icon-btn" data-comm-tab="beasts"><span class="di">🐾</span><span class="dl">灵兽</span>${renderDot(beastDots)}</button>
+                <span class="dock-cluster-lbl">${bi('仙途养成', 'Upgrades')}</span>
+                <button class="dock-icon-btn" id="btn-start-sect"><span class="di">🏯</span><span class="dl">${bi('宗门', 'Sect')}</span></button>
+                <button class="dock-icon-btn" data-comm-tab="artifacts"><span class="di">🗡️</span><span class="dl">${bi('法宝', 'Relics')}</span>${renderDot(artifactDots)}</button>
+                <button class="dock-icon-btn" data-comm-tab="runes"><span class="di">🔮</span><span class="dl">${bi('道纹', 'Runes')}</span>${renderDot(runeDots)}</button>
+                <button class="dock-icon-btn" data-comm-tab="beasts"><span class="di">🐾</span><span class="dl">${bi('灵兽', 'Beasts')}</span>${renderDot(beastDots)}</button>
               </div>
               <span class="dock-divider" aria-hidden="true"></span>
               <div class="dock-cluster">
-                <span class="dock-cluster-lbl">秘境奇遇</span>
-                <button class="dock-icon-btn" data-comm-tab="dungeons"><span class="di">⚔️</span><span class="dl">试炼</span>${renderDot(dungeonDots)}</button>
-                <button class="dock-icon-btn" data-comm-tab="patrol"><span class="di">⛰️</span><span class="dl">闭关</span>${renderDot(patrolDots)}</button>
-                <button class="dock-icon-btn" id="btn-start-compendium"><span class="di">📖</span><span class="dl">图鉴</span>${renderDot(unclaimed)}</button>
-                <button class="dock-icon-btn" id="btn-start-codex"><span class="di">📚</span><span class="dl">藏经</span><span class="dock-count">${spellCodex.list().length}</span></button>
-                <button class="dock-icon-btn" data-comm-tab="seven_day"><span class="di">🎁</span><span class="dl">七日</span>${renderDot(sevenDayDots)}</button>
-                <button class="dock-icon-btn" data-comm-tab="ad_milestone"><span class="di">🏮</span><span class="dl">商道</span>${renderDot(adMilestoneDots)}</button>
+                <span class="dock-cluster-lbl">${bi('秘境奇遇', 'Modes')}</span>
+                <button class="dock-icon-btn" data-comm-tab="dungeons"><span class="di">⚔️</span><span class="dl">${bi('试炼', 'Trials')}</span>${renderDot(dungeonDots)}</button>
+                <button class="dock-icon-btn" data-comm-tab="patrol"><span class="di">⛰️</span><span class="dl">${bi('闭关', 'Idle')}</span>${renderDot(patrolDots)}</button>
+                <button class="dock-icon-btn" id="btn-start-compendium"><span class="di">📖</span><span class="dl">${bi('图鉴', 'Index')}</span>${renderDot(unclaimed)}</button>
+                <button class="dock-icon-btn" id="btn-start-codex"><span class="di">📚</span><span class="dl">${bi('藏经', 'Codex')}</span><span class="dock-count">${spellCodex.list().length}</span></button>
+                <button class="dock-icon-btn" data-comm-tab="seven_day"><span class="di">🎁</span><span class="dl">${bi('七日', '7-Day')}</span>${renderDot(sevenDayDots)}</button>
+                <button class="dock-icon-btn" data-comm-tab="ad_milestone"><span class="di">🏮</span><span class="dl">${bi('商道', 'Hall')}</span>${renderDot(adMilestoneDots)}</button>
               </div>
             </div>
 
             <div class="lobby-compliance-strip" role="contentinfo">
-              <span class="cadpa-badge" title="适龄提示：本游戏适用于年满12周岁及以上的用户">12+ 适龄提示</span>
+              ${
+                isEn()
+                  ? `<span class="cadpa-badge">12+</span><span class="health-notice-txt">Myriad Dao · 3D WebGL2 Action-Roguelike Tower Defense · Play free in browser (EN / 中文)</span>`
+                  : `<span class="cadpa-badge" title="适龄提示：本游戏适用于年满12周岁及以上的用户">12+ 适龄提示</span>
               <button type="button" class="privacy-link-btn" id="btn-lobby-privacy">📜 隐私保护指引</button>
-              <span class="health-notice-txt">抵制不良游戏，拒绝盗版游戏。注意自我保护，谨防受骗上当。适度游戏益脑，沉迷游戏伤身。合理安排时间，享受健康生活。</span>
+              <span class="health-notice-txt">抵制不良游戏，拒绝盗版游戏。注意自我保护，谨防受骗上当。适度游戏益脑，沉迷游戏伤身。合理安排时间，享受健康生活。</span>`
+              }
             </div>
           </div>
         </div>
@@ -1532,6 +1686,11 @@ export class XianxiaUiController {
           launchBattle();
         }
       };
+
+      this.modalWrap.querySelector('#btn-lobby-lang')?.addEventListener('click', () => {
+        const next = toggleUiLang();
+        this.showToast(next === 'en' ? '🌐 Switched to English UI' : '🌐 已切换为纯中文界面');
+      });
 
       this.modalWrap.querySelector('#btn-lobby-mute')?.addEventListener('click', () => {
         sfx.setMuted(!sfx.isMuted());
@@ -1634,10 +1793,10 @@ export class XianxiaUiController {
     this.lastHud = hud;
     const q = (sel: string) => this.hudWrap.querySelector(sel) as HTMLElement | null;
 
-    q('#hud-realm')!.textContent = `第 ${hud.level} 重 · ${hud.realmName}`;
+    q('#hud-realm')!.textContent = bi(`第 ${hud.level} 重 · ${hud.realmName}`, `Tier ${hud.level} · Cultivator`);
     const lvSeal = q('#hud-lv-seal');
     if (lvSeal) lvSeal.textContent = `${hud.level}`;
-    q('#hud-kills')!.textContent = `斩妖 ${hud.kills} · 同屏 ${hud.enemyCount}`;
+    q('#hud-kills')!.textContent = bi(`斩妖 ${hud.kills} · 同屏 ${hud.enemyCount}`, `Kills ${hud.kills} · Foes ${hud.enemyCount}`);
     const gateRatio = Math.max(0, hud.gateHp / Math.max(1, hud.gateMaxHp));
     const hpRatio = Math.max(0, hud.heroHp / Math.max(1, hud.heroMaxHp));
     q('#hud-gate-txt')!.textContent = `${hud.gateHp}/${hud.gateMaxHp}`;
@@ -1657,37 +1816,62 @@ export class XianxiaUiController {
     }
 
     const linkTxt = hud.triTowerActive
-      ? ' · 🔺诛仙大阵'
+      ? bi(' · 🔺诛仙大阵', ' · 🔺Tri-Array')
       : hud.towerLinkCount > 0
-      ? ` · 光栅×${hud.towerLinkCount}`
+      ? bi(` · 光栅×${hud.towerLinkCount}`, ` · Grid×${hud.towerLinkCount}`)
       : '';
-    const stageShort = hud.stageName || getStageSpec(hud.stageId || 'stage_qingyun').name;
+    const stageSpec = getStageSpec(hud.stageId || 'stage_qingyun');
+    const stageShort = locStageTitle(hud.chapter ?? stageSpec.chapter, hud.stageName || stageSpec.name);
     const wavePart = hud.endlessMode
-      ? `无尽第 ${hud.wave} 波`
-      : `第 ${hud.wave}/${hud.totalWaves || 5} 波`;
+      ? bi(`无尽第 ${hud.wave} 波`, `Endless Wave ${hud.wave}`)
+      : bi(`第 ${hud.wave}/${hud.totalWaves || 5} 波`, `Wave ${hud.wave}/${hud.totalWaves || 5}`);
     const statusPart = hud.boss
-      ? '大妖压境!'
+      ? bi('大妖压境!', 'BOSS ALERT!')
       : hud.towerSealed
-      ? '⚔️孤峰剑意'
-      : `阵塔 ${hud.activeTowerCount}/${hud.maxTowers}${linkTxt}`;
+      ? bi('⚔️孤峰剑意', '⚔️Lone Blade')
+      : bi(`阵塔 ${hud.activeTowerCount}/${hud.maxTowers}${linkTxt}`, `Towers ${hud.activeTowerCount}/${hud.maxTowers}${linkTxt}`);
     const waveEl = q('#hud-wave')!;
     if (hud.runMode === 'mine') {
       const secLeft = Math.max(0, Math.ceil(hud.dungeonTimerLeft ?? 0));
-      waveEl.textContent = `⛏️ 灵脉矿洞 · 剩余 ${secLeft}秒 · 斩妖爆灵石`;
+      waveEl.textContent = bi(`⛏️ 灵脉矿洞 · 剩余 ${secLeft}秒 · 斩妖爆灵石`, `⛏️ Spirit Mine · ${secLeft}s left`);
     } else if (hud.runMode === 'tower') {
       const secLeft = Math.max(0, Math.ceil(hud.dungeonTimerLeft ?? 0));
-      waveEl.textContent = `🗼 通天剑塔 · 第 ${hud.towerFloor ?? 1} 层 · 剩余 ${secLeft}秒`;
+      waveEl.textContent = bi(`🗼 通天剑塔 · 第 ${hud.towerFloor ?? 1} 层 · 剩余 ${secLeft}秒`, `🗼 Sword Tower · F${hud.towerFloor ?? 1} · ${secLeft}s`);
     } else if (hud.runMode === 'boss_trial') {
       const secLeft = Math.max(0, Math.ceil(hud.dungeonTimerLeft ?? 0));
       const dmgVal = Math.round(hud.bossTrialDamage ?? 0).toLocaleString();
-      waveEl.textContent = `👹 妖王试炼 · 累计伤害 ${dmgVal} · 剩余 ${secLeft}秒`;
+      waveEl.textContent = bi(`👹 妖王试炼 · 累计伤害 ${dmgVal} · 剩余 ${secLeft}秒`, `👹 Boss Trial · DMG ${dmgVal} · ${secLeft}s`);
     } else if (hud.runMode === 'weekly_trial') {
       const secLeft = Math.max(0, Math.ceil(hud.dungeonTimerLeft ?? 0));
-      waveEl.textContent = `⚡ 天劫周赛 · 剩余 ${secLeft}秒 · 冲刺周榜`;
+      waveEl.textContent = bi(`⚡ 天劫周赛 · 剩余 ${secLeft}秒 · 冲刺周榜`, `⚡ Weekly Trial · ${secLeft}s`);
     } else {
       waveEl.textContent = `${stageShort} · ${wavePart} · ${statusPart}`;
     }
     waveEl.classList.toggle('wave-boss', Boolean(hud.boss));
+
+    // Route A Focus Target Lock Pill (+18% Vulnerability / +25% Boss Shield Shred)
+    const focusPill = q('#hud-focus-pill');
+    if (focusPill) {
+      const ft = hud.focusTarget ?? null;
+      focusPill.classList.toggle('hidden', !ft);
+      if (ft) {
+        const fNameEl = q('#hud-focus-name');
+        const fBonusEl = q('#hud-focus-bonus');
+        const fFillEl = q('#hud-focus-fill');
+        const dispTarget = locFocusName(ft.mode, ft.name);
+        if (fNameEl) fNameEl.textContent = bi(`🎯 集火 · ${dispTarget}`, `🎯 Focus · ${dispTarget}`);
+        if (fBonusEl) {
+          fBonusEl.textContent = ft.isBoss
+            ? bi('易伤+18% · 破盾+25%', '+18% DMG · +25% Shield')
+            : bi(`易伤+18% · ${Math.ceil(ft.timeLeft)}秒`, `+18% Vuln · ${Math.ceil(ft.timeLeft)}s`);
+        }
+        if (fFillEl) {
+          const pct = ft.mode === 'point' ? Math.min(100, (ft.timeLeft / 5.0) * 100) : Math.max(0, Math.min(100, ft.hpRatio * 100));
+          fFillEl.style.width = `${pct.toFixed(1)}%`;
+        }
+        focusPill.classList.toggle('is-boss-focus', ft.isBoss);
+      }
+    }
 
     const modeStrip = q('#hud-mode-strip');
     const terrainChip = q('#hud-terrain-chip');
@@ -1699,8 +1883,9 @@ export class XianxiaUiController {
     const weeklyTxt = hud.weeklyAffixLabels?.length ? `⚡ ${hud.weeklyAffixLabels.join(' · ')}` : '';
     const portalOn = Boolean(hud.portalActive);
     if (modeStrip && terrainChip && forkChip) {
-      terrainChip.classList.toggle('hidden', !terrainTxt);
-      if (terrainTxt) terrainChip.textContent = terrainTxt;
+      const showTerrain = Boolean(terrainTxt) && !isEn();
+      terrainChip.classList.toggle('hidden', !showTerrain);
+      if (showTerrain) terrainChip.textContent = terrainTxt;
       forkChip.classList.toggle('hidden', !forkTxt);
       if (forkTxt) forkChip.textContent = `🧭 ${forkTxt}`;
       if (weeklyChip) {
@@ -1710,7 +1895,7 @@ export class XianxiaUiController {
       if (portalChip) {
         portalChip.classList.toggle('hidden', !portalOn);
       }
-      modeStrip.classList.toggle('hidden', !terrainTxt && !forkTxt && !weeklyTxt && !portalOn);
+      modeStrip.classList.toggle('hidden', !showTerrain && !forkTxt && !weeklyTxt && !portalOn);
     }
 
     const beastPill = q('#hud-beast-pill');
@@ -1744,8 +1929,9 @@ export class XianxiaUiController {
         const dCycles = q('#hud-dantian-cycles');
         const dFill = q('#hud-dantian-fill');
         if (dIcon && dIcon.textContent !== dc.icon) dIcon.textContent = dc.icon;
-        if (dName && dName.textContent !== dc.shortName) dName.textContent = dc.shortName;
-        const cycTxt = `${dc.cyclesCompleted}转 · ${dc.charge}%`;
+        const dNameDisp = locDantianName(dc.activeId, dc.shortName);
+        if (dName && dName.textContent !== dNameDisp) dName.textContent = dNameDisp;
+        const cycTxt = bi(`${dc.cyclesCompleted}转 · ${dc.charge}%`, `${dc.cyclesCompleted}× · ${dc.charge}%`);
         if (dCycles && dCycles.textContent !== cycTxt) dCycles.textContent = cycTxt;
         if (dFill) {
           dFill.style.width = `${Math.max(0, Math.min(100, dc.charge))}%`;
@@ -1760,7 +1946,10 @@ export class XianxiaUiController {
     if (ultBuffEl) {
       ultBuffEl.classList.toggle('hidden', ultLeft <= 0);
       if (ultLeft > 0) {
-        ultBuffEl.textContent = `✨ 剑仙真身 ${ultLeft.toFixed(1)}秒 · 12剑 · 调息减半 · 伤+40%`;
+        ultBuffEl.textContent = bi(
+          `✨ 剑仙真身 ${ultLeft.toFixed(1)}秒 · 10剑 · 急速+50% · 伤+35%`,
+          `✨ Sword Avatar ${ultLeft.toFixed(1)}s · Haste +50% · DMG +35%`
+        );
       }
     }
     q('#hud-domain-buff')!.classList.toggle('hidden', !hud.inDomainBuff);
@@ -1769,10 +1958,14 @@ export class XianxiaUiController {
     if (perfectBuffEl) {
       perfectBuffEl.classList.toggle('hidden', pLeft <= 0);
       if (pLeft > 0) {
-        perfectBuffEl.textContent = `⚡ 极限剑意 ${pLeft.toFixed(1)}秒 · 攻速+35% 伤害+30%`;
+        perfectBuffEl.textContent = bi(
+          `⚡ 极限剑意 ${pLeft.toFixed(1)}秒 · 急速+20% 伤害+25%`,
+          `⚡ Perfect Parry ${pLeft.toFixed(1)}s · Haste +20% · DMG +25%`
+        );
       }
     }
     q('#hud-buff-row')?.classList.toggle('hidden', !hud.inDomainBuff && pLeft <= 0 && ultLeft <= 0);
+    this.updateBalanceObserverStrip();
 
     // Active Dynamic Encounter (8-Encounter Pool) or legacy Field Event
     const evEl = q('#hud-field-event');
@@ -1791,7 +1984,7 @@ export class XianxiaUiController {
         if (track) track.classList.toggle('hidden', isChest);
         if (fill) fill.style.width = `${Math.min(100, Math.max(0, enc.progress * 100))}%`;
         if (timeEl) {
-          timeEl.textContent = isChest ? '靠近拾取!' : `${Math.ceil(enc.timeLeft)}秒`;
+          timeEl.textContent = isChest ? bi('点击引渡!', 'Tap to Claim!') : `${Math.ceil(enc.timeLeft)}${bi('秒', 's')}`;
         }
       } else if (ev) {
         evEl.classList.toggle('is-chest', ev.kind === 'chest');
@@ -1803,7 +1996,7 @@ export class XianxiaUiController {
         if (track) track.classList.toggle('hidden', ev.kind === 'chest');
         if (fill) fill.style.width = `${Math.min(100, Math.max(0, ev.progress * 100))}%`;
         if (timeEl) {
-          timeEl.textContent = ev.kind === 'chest' ? '靠近拾取!' : `${Math.ceil(ev.timeLeft)}秒`;
+          timeEl.textContent = ev.kind === 'chest' ? bi('点击引渡!', 'Tap to Claim!') : `${Math.ceil(ev.timeLeft)}${bi('秒', 's')}`;
         }
       }
     }
@@ -1826,25 +2019,43 @@ export class XianxiaUiController {
     }
 
     const speedBtn = q('#btn-speed')!;
-    speedBtn.textContent = hud.speed2x ? '二倍' : '一倍';
+    speedBtn.textContent = hud.speed2x ? bi('二倍', '2×') : bi('一倍', '1×');
     speedBtn.classList.toggle('active-tool', hud.speed2x);
 
     const towerSpec = TOWER_CATALOG[hud.selectedTowerKind];
+    const towerWrap = q('#tower-action-wrap');
+    const towerUnlocked = !hud.towerSealed && (hud.towerCharges > 0 || (hud.unlockedTowers?.length ?? 0) > 0);
+    if (towerWrap) {
+      towerWrap.classList.toggle('hidden', !towerUnlocked && !hud.towerSealed);
+    }
     const towerBtn = q('#btn-tower')!;
     const towerFallback = q('#tower-fallback-emoji');
     if (towerFallback) towerFallback.textContent = towerSpec.icon;
     const towerLbl = q('#tower-lbl');
-    const shortTowerName = hud.towerSealed ? '已封阵' : TOWER_SHORT_NAMES[hud.selectedTowerKind] ?? '布阵';
+    const towerMaxCap = hud.towerMaxCharges ?? 3;
+    const towerRechRatio = hud.towerRechargeRatio ?? 1;
+    const towerRechSec = hud.towerRechargeSecLeft ?? 0;
+    const isTowerRecharging = !hud.towerSealed && hud.towerCharges < towerMaxCap && towerRechSec > 0;
+    const shortTowerName = hud.towerSealed
+      ? bi('已封阵', 'Sealed')
+      : hud.towerCharges <= 0 && isTowerRecharging
+        ? bi(`${towerRechSec}秒蓄塔`, `${towerRechSec}s`)
+        : locTowerShort(hud.selectedTowerKind, TOWER_SHORT_NAMES[hud.selectedTowerKind] ?? '布阵');
     if (towerLbl && towerLbl.textContent !== shortTowerName) {
       towerLbl.textContent = shortTowerName;
     }
     towerBtn.style.setProperty('--tower-accent', ELEMENT_META[towerSpec.element].cssColor);
+    towerBtn.style.setProperty('--tower-rech-deg', `${((isTowerRecharging ? towerRechRatio : 1) * 360).toFixed(1)}deg`);
     towerBtn.title = hud.towerSealed
-      ? '【孤峰剑意】誓约已永久封印灵塔布阵'
-      : `按 E 布阵：${towerSpec.name}（${towerSpec.description}）${(hud.unlockedTowers?.length ?? 1) > 1 ? '\n按 R 切换灵塔类型' : ''}`;
-    q('#tower-badge')!.textContent = hud.towerSealed ? '🔒' : `×${hud.towerCharges}`;
+      ? bi('【孤峰剑意】誓约已永久封印灵塔布阵', 'Spirit Towers sealed by Lone Blade Oath')
+      : bi(
+          `按 E 布阵：${towerSpec.name}（每18秒自动蓄能，上限${towerMaxCap}）${(hud.unlockedTowers?.length ?? 1) > 1 ? '\n按 R 切换灵塔类型' : ''}`,
+          `Press E / Drag: ${locTowerName(hud.selectedTowerKind, towerSpec.name)} (auto-recharges every 18s, cap ${towerMaxCap})`
+        );
+    q('#tower-badge')!.textContent = hud.towerSealed ? '🔒' : `${hud.towerCharges}/${towerMaxCap}`;
     towerBtn.classList.toggle('is-sealed-tower', Boolean(hud.towerSealed));
     towerBtn.classList.toggle('empty-tower', Boolean(hud.towerSealed) || hud.towerCharges <= 0);
+    towerBtn.classList.toggle('is-recharging', isTowerRecharging);
     towerBtn.classList.toggle('is-ready', !hud.towerSealed && hud.towerCharges > 0);
     const cycleBtn = q('#btn-cycle-tower');
     if (cycleBtn) {
@@ -1853,9 +2064,15 @@ export class XianxiaUiController {
 
     const dashBtn = q('#btn-dash')!;
     const dashCdRatio = Math.min(1, Math.max(0, hud.dashCooldownRatio));
+    const parryDanger = Boolean(hud.parryDangerActive) && dashCdRatio <= 0.01;
     q('#dash-cd')!.style.height = `${dashCdRatio * 100}%`;
     dashBtn.classList.toggle('is-cooling', dashCdRatio > 0.01);
     dashBtn.classList.toggle('is-ready', dashCdRatio <= 0.01);
+    dashBtn.classList.toggle('is-parry-window', parryDanger);
+    const dashLblEl = q('#dash-lbl-txt');
+    if (dashLblEl) {
+      dashLblEl.textContent = parryDanger ? bi('反斩!', 'PARRY!') : bi('破招', 'Parry');
+    }
     if (hud.dashElement) {
       dashBtn.style.setProperty('--dash-accent', ELEMENT_META[hud.dashElement].cssColor);
     } else {
@@ -1873,13 +2090,13 @@ export class XianxiaUiController {
       ultBtn.classList.toggle('is-active-ult', isActive);
       const pctEl = q('#ult-pct');
       const lblEl = q('#ult-lbl');
-      if (pctEl) pctEl.textContent = isActive ? `${ultLeft.toFixed(1)}秒` : isCharged ? '满!' : `${Math.floor(charge)}%`;
-      if (lblEl) lblEl.textContent = isActive ? '真身中' : isCharged ? '按Q爆发!' : '剑心 Q';
+      if (pctEl) pctEl.textContent = isActive ? `${ultLeft.toFixed(1)}${bi('秒', 's')}` : isCharged ? bi('满!', 'MAX!') : `${Math.floor(charge)}%`;
+      if (lblEl) lblEl.textContent = isActive ? bi('真身中', 'ACTIVE') : isCharged ? bi('按Q爆发!', 'PRESS Q!') : bi('剑心 Q', 'Avatar Q');
     }
 
     const forgeBadge = q('#forge-badge')!;
     const forgeBtn = q('#btn-open-forge')!;
-    forgeBadge.textContent = hud.freeForgesLeft > 0 ? `免费×${hud.freeForgesLeft}` : '📺 广告';
+    forgeBadge.textContent = hud.freeForgesLeft > 0 ? bi(`免费×${hud.freeForgesLeft}`, `Free×${hud.freeForgesLeft}`) : bi('📺 广告', '📺 Bonus');
     forgeBadge.classList.toggle('is-ad', hud.freeForgesLeft <= 0);
     forgeBtn.classList.toggle('has-free', hud.freeForgesLeft > 0);
 
@@ -1904,10 +2121,18 @@ export class XianxiaUiController {
       const bMeta = ELEMENT_META[hud.boss.element];
       const wMeta = ELEMENT_META[hud.boss.weakness];
       bossBox.style.setProperty('--boss-accent', bMeta.cssColor);
-      q('#hud-boss-name')!.textContent = `${bMeta.icon} ${hud.boss.name}${hud.boss.stunned ? '（破盾虚弱!）' : ''}${hud.boss.antiHealActive ? ' [🔥禁疗]' : ''}`;
-      q('#hud-boss-phase')?.classList.toggle('hidden', hud.boss.phase !== 2);
-      q('#hud-boss-weak')!.textContent = `弱点：${wMeta.icon}${wMeta.label} ×300%`;
-      q('#hud-boss-trait')!.textContent = hud.boss.traitHint;
+      const bossDisp = locBossName(hud.boss.id, hud.boss.name);
+      q('#hud-boss-name')!.textContent = `${bMeta.icon} ${bossDisp}${hud.boss.stunned ? bi('（破盾虚弱!）', ' (STUNNED!)') : ''}${hud.boss.antiHealActive ? bi(' [🔥禁疗]', ' [🔥No-Heal]') : ''}`;
+      const phaseBadge = q('#hud-boss-phase');
+      if (phaseBadge) {
+        phaseBadge.classList.toggle('hidden', hud.boss.phase !== 2);
+        phaseBadge.textContent = bi('🔥 二阶段狂暴', '🔥 PHASE 2 ENRAGED');
+      }
+      q('#hud-boss-weak')!.textContent = bi(
+        `弱点：${wMeta.icon}${wMeta.label} ×300%`,
+        `Weak: ${wMeta.icon}${locElement(hud.boss.weakness, wMeta.label)} ×300%`
+      );
+      q('#hud-boss-trait')!.textContent = locBossTrait(hud.boss.id, hud.boss.traitHint);
       q('#hud-boss-hp')!.style.width = `${Math.max(0, (hud.boss.hp / hud.boss.maxHp) * 100)}%`;
 
       const shieldWrap = q('#hud-boss-shield-wrap')!;
@@ -1985,17 +2210,17 @@ export class XianxiaUiController {
       const fallback = el.querySelector('.icon-fallback');
       if (fallback) fallback.textContent = s.icon;
       const nameEl = el.querySelector('.slot-name');
-      if (nameEl) nameEl.textContent = s.name;
+      if (nameEl) nameEl.textContent = locSpellName(s.slotKey, s.name);
       const lvEl = el.querySelector('.slot-lv');
       if (lvEl) {
         const ascend = s.ascendStacks ?? 0;
         lvEl.textContent = isSealed
-          ? '封印'
+          ? bi('封印', 'Sealed')
           : ascend > 0
-            ? `化境+${ascend}`
+            ? bi(`化境+${ascend}`, `Asc+${ascend}`)
             : s.level > 0
-              ? `${s.level}重`
-              : '创法';
+              ? bi(`${s.level}重`, `T${s.level}`)
+              : bi('创法', 'Forge');
       }
 
       const corePip = el.querySelector('.slot-core-pip') as HTMLElement | null;
@@ -2011,7 +2236,11 @@ export class XianxiaUiController {
       }
 
       const sealOverlay = el.querySelector('.slot-seal-overlay') as HTMLElement | null;
-      if (sealOverlay) sealOverlay.classList.toggle('hidden', !isSealed);
+      if (sealOverlay) {
+        sealOverlay.classList.toggle('hidden', !isSealed);
+        const sm = sealOverlay.querySelector('small');
+        if (sm) sm.textContent = bi('待习得', 'Locked');
+      }
 
       const branchTag = el.querySelector('.slot-branch-tag') as HTMLElement | null;
       if (branchTag) {
@@ -2119,14 +2348,15 @@ export class XianxiaUiController {
     pill.classList.remove('hidden');
     if (this.guideLastRenderedStep !== this.guideStep) {
       this.guideLastRenderedStep = this.guideStep;
-      const cur = GUIDE_STEPS[Math.min(this.guideStep, GUIDE_STEPS.length - 1)];
+      const guideSteps = getGuideSteps();
+      const cur = guideSteps[Math.min(this.guideStep, guideSteps.length - 1)];
       const badgeEl = pill.querySelector('#guide-step-badge');
       const textEl = pill.querySelector('#guide-step-text');
       const dotsEl = pill.querySelector('#guide-step-dots');
       if (badgeEl) badgeEl.textContent = cur.badge;
       if (textEl) textEl.textContent = cur.text;
       if (dotsEl) {
-        dotsEl.innerHTML = GUIDE_STEPS.map(
+        dotsEl.innerHTML = guideSteps.map(
           (_, idx) => `<i class="guide-dot ${idx < this.guideStep ? 'done' : idx === this.guideStep ? 'active' : ''}"></i>`
         ).join('');
       }
@@ -2185,8 +2415,8 @@ export class XianxiaUiController {
       const tierEl = q('#hud-causal-tier');
       const omniEl = q('#hud-omniscient-pill');
 
-      comboEl.textContent = `⛓️ 因果 ×${combo}`;
-      bonusEl.textContent = `+${hud.causalBonusPct ?? 0}% 增伤`;
+      comboEl.textContent = bi(`⛓️ 因果 ×${combo}`, `⛓️ Combo ×${combo}`);
+      bonusEl.textContent = bi(`+${hud.causalBonusPct ?? 0}% 增伤`, `+${hud.causalBonusPct ?? 0}% DMG`);
 
       const tierSpec = getCausalTierForCombo(combo);
       if (tierEl) {
@@ -2262,8 +2492,10 @@ export class XianxiaUiController {
       this.lastBondsSig = bondsSig;
       const fusionBadges = fusions
         .map(
-          (f) =>
-            `<span class="fusion-badge" style="--fc:${escapeAttr(f.accent)}" title="${escapeAttr(f.desc)}">${f.icon}${f.name}</span>`
+          (f) => {
+            const lf = locFusion(f.id, f.name, f.desc);
+            return `<span class="fusion-badge" style="--fc:${escapeAttr(f.accent)}" title="${escapeAttr(lf.desc)}">${f.icon}${lf.name}</span>`;
+          }
         )
         .join('');
       const bondBadges = bonds
@@ -2399,7 +2631,7 @@ export class XianxiaUiController {
         const pos = getMinionAtlasPosition(col, row);
         return `
           <div class="bestiary-card ${discovered ? 'is-discovered' : 'is-silhouette'}" style="--bc:${el.cssColor}">
-            <div class="bestiary-sprite-box minion-atlas-crop" style="background-image:url('./assets/sprites/minions_atlas.png');background-position:${pos}" title="${escapeAttr(m.name)}"></div>
+            <div class="bestiary-sprite-box minion-atlas-crop" style="background-image:url('./assets/sprites/minions_atlas.webp');background-position:${pos}" title="${escapeAttr(m.name)}"></div>
             <div class="bestiary-info">
               <div class="bestiary-top">
                 <div class="bestiary-name-wrap">
@@ -2897,6 +3129,8 @@ export class XianxiaUiController {
     const renderLevelUp = () => {
       const freeRerolls = this.handlers.getFreeRerollsLeft();
       const hasCursedOffer = currentChoices.some((c) => Boolean(c.isCursed));
+      const rerollRem = this.getRunAdRemaining('reroll_upgrades') ?? 2;
+      const canRerollAd = this.canUseRunAd('reroll_upgrades');
       const takeAllRem = this.getRunAdRemaining('take_all_upgrades') ?? 2;
       const canTakeAllAd = this.canUseRunAd('take_all_upgrades');
 
@@ -2905,21 +3139,27 @@ export class XianxiaUiController {
           const art = getUpgradeArtUrl(c);
           const elMeta = ELEMENT_META[c.element];
           const arch = ARCHETYPE_LABELS[c.archetype] ?? ARCHETYPE_LABELS.universal;
+          const lu = locUpgrade(c);
           const isUnseal = Boolean(c.unlocksSlot);
           const isCursed = Boolean(c.isCursed);
+          const isFusion = c.id.startsWith('fusion_card_');
           const rarityLabel = isCursed
-            ? '⚠️ 禁忌誓约'
+            ? bi('⚠️ 禁忌誓约', '⚠️ Cursed Oath')
+            : isFusion
+            ? bi('✨ 合道超武', '✨ FUSION')
             : isUnseal
-            ? '🔓 习得新神通'
+            ? bi('🔓 习得新神通', '🔓 New Spell')
             : c.rarity === 'mythic'
-            ? '鸿蒙秘传'
+            ? bi('鸿蒙秘传', 'Mythic')
             : c.rarity === 'epic'
-            ? '天阶灵诀'
-            : '玄阶妙法';
+            ? bi('天阶灵诀', 'Epic')
+            : bi('玄阶妙法', 'Rare');
           const deltaText = c.previewDelta?.(buildState) ?? '';
-          const isBreakthrough = deltaText.includes('★质变') || isUnseal;
+          const isBreakthrough = deltaText.includes('★质变') || isUnseal || isFusion;
           const extraCardCls = isCursed
             ? 'is-cursed-card'
+            : isFusion
+            ? 'is-fusion-card mythic-shimmer'
             : isUnseal
             ? 'is-unseal-card mythic-shimmer'
             : c.rarity === 'mythic'
@@ -2933,31 +3173,31 @@ export class XianxiaUiController {
           <button class="upgrade-card rarity-${c.rarity} ${extraCardCls}" data-choice="${i}" style="--up-accent:${elMeta.cssColor};--arch-c:${arch.color}">
             <span class="modal-keycap">${i + 1}</span>
             <div class="up-top-row">
-              <span class="up-arch-pill">${arch.icon} ${arch.label}</span>
-              <span class="up-rarity-pill ${isCursed ? 'is-cursed-pill' : isUnseal ? 'is-unseal-pill' : ''}">${rarityLabel}</span>
+              <span class="up-arch-pill">${arch.icon} ${locArchetype(c.archetype, arch.label)}</span>
+              <span class="up-rarity-pill ${isCursed ? 'is-cursed-pill' : isFusion ? 'is-fusion-pill' : isUnseal ? 'is-unseal-pill' : ''}">${rarityLabel}</span>
             </div>
             <div class="up-icon-medallion">
-              ${renderBespokeImg(art, c.icon, 'up-art-img', c.title)}
+              ${renderBespokeImg(art, c.icon, 'up-art-img', lu.title)}
             </div>
-            <div class="up-title">${c.title}</div>
+            <div class="up-title">${lu.title}</div>
             <div class="up-tag-row">
-              <span class="up-tag-inline">${c.tag}</span>
-              ${roleChip ? `<span class="role-tag-chip" style="--rc:${roleChip.color}">${roleChip.icon}${roleChip.label}</span>` : ''}
+              <span class="up-tag-inline">${lu.tag}</span>
+              ${roleChip && !isEn() ? `<span class="role-tag-chip" style="--rc:${roleChip.color}">${roleChip.icon}${roleChip.label}</span>` : ''}
             </div>
             ${
-              deltaText
+              deltaText && !isEn()
                 ? `<div class="up-delta ${isBreakthrough ? 'is-breakthrough' : ''}">${deltaText}</div>`
                 : ''
             }
-            <div class="up-desc">${c.description}</div>
+            <div class="up-desc">${lu.desc}</div>
             ${
-              isCursed && c.tradeoffText
-                ? `<div class="up-tradeoff"><strong>⚠️ 禁忌代价：</strong>${c.tradeoffText}</div>`
+              isCursed && lu.tradeoff
+                ? `<div class="up-tradeoff"><strong>${bi('⚠️ 禁忌代价：', '⚠️ Tradeoff: ')}</strong>${lu.tradeoff}</div>`
                 : ''
             }
             ${
-              c.synergyHint
-                ? `<div class="up-synergy"><strong>⛓️ 联动：</strong>${c.synergyHint}</div>`
+              lu.synergy
+                ? `<div class="up-synergy"><strong>${bi('⛓️ 联动：', '⛓️ Synergy: ')}</strong>${lu.synergy}</div>`
                 : ''
             }
           </button>`;
@@ -2971,8 +3211,8 @@ export class XianxiaUiController {
       this.modalWrap.classList.remove('is-start-backdrop');
       this.modalWrap.innerHTML = `
         <div class="levelup-modal guochao-modal ${jackpot?.triggered ? 'mythic-shimmer' : ''}" id="levelup-modal">
-          <div class="levelup-kicker">✦ 灵脉贯通 · 构筑取舍 ✦</div>
-          <h2>⚡ 境界突破：【${realmName}】</h2>
+          <div class="levelup-kicker">${bi('✦ 灵脉贯通 · 构筑取舍 ✦', '✦ CULTIVATION BREAKTHROUGH · CHOOSE 1 ✦')}</div>
+          <h2>${bi(`⚡ 境界突破：【${realmName}】`, '⚡ Breakthrough · Choose Your Upgrade')}</h2>
           ${
             jackpot?.triggered
               ? `<div class="jackpot-ribbon"><strong>🌟 ${jackpot.label}</strong><span>${jackpot.desc}</span></div>`
@@ -2980,27 +3220,33 @@ export class XianxiaUiController {
           }
           <p class="modal-sub">${
             hasCursedOffer
-              ? '本轮现身【禁忌誓约】双刃剑！须亲手权衡取舍，不可「我全都要」！'
-              : '择一仙法破封解禁或点亮流派质变，或「换一批 / 我全都要」！'
+              ? bi(
+                  '本轮现身【禁忌誓约】双刃剑！须亲手权衡取舍，不可「我全都要」！',
+                  'A Cursed Oath appeared! Choose carefully — Take All is disabled.'
+                )
+              : bi(
+                  '择一仙法破封解禁或点亮流派质变，或「换一批 / 我全都要」！',
+                  'Pick 1 spell or synergy upgrade (keys 1 / 2 / 3), or Reroll / Take All!'
+                )
           }</p>
           <div class="upgrade-grid">${cardsHtml}</div>
           <div class="levelup-actions ${hasCursedOffer ? 'is-cursed-footer' : ''}">
-            <button class="btn-outline reroll-btn" id="btn-reroll-upgrades" ${freeRerolls <= 0 && !canTakeAllAd ? 'disabled' : ''}>
+            <button class="btn-outline reroll-btn" id="btn-reroll-upgrades" ${freeRerolls <= 0 && !canRerollAd ? 'disabled' : ''}>
               ${
                 freeRerolls > 0
-                  ? `🎲 换一批（免费×${freeRerolls}）`
-                  : canTakeAllAd
-                    ? `📺 看广告换一批（本局剩 ${takeAllRem} 次）`
-                    : '本局观礼换批次数已达上限'
+                  ? bi(`🎲 换一批（免费×${freeRerolls}）`, `🎲 Reroll (Free×${freeRerolls})`)
+                  : canRerollAd
+                    ? bi(`📺 看广告换一批（本局剩 ${rerollRem} 次）`, `📺 Reroll (${rerollRem} left)`)
+                    : bi('本局观礼换批次数已达上限', 'Reroll Limit Reached')
               }
             </button>
             ${
               hasCursedOffer
-                ? `<div class="cursed-lock-note">⚖️ 含禁忌誓约：须亲自做出流派取舍（已禁用我全都要）</div>`
+                ? `<div class="cursed-lock-note">${bi('⚖️ 含禁忌誓约：须亲自做出流派取舍（已禁用我全都要）', '⚖️ Cursed Oath present: Take All disabled')}</div>`
                 : `<button class="btn-gold ${canTakeAllAd ? 'pulse-btn' : ''} take-all-btn" id="btn-take-all" ${!canTakeAllAd ? 'disabled' : ''}>${
                     canTakeAllAd
-                      ? `📺 看广告【我全都要！】（3 项全收 · 本局剩 ${takeAllRem} 次）`
-                      : '本局「我全都要」次数已用完（请择一突破）'
+                      ? bi(`📺 看广告【我全都要！】（3 项全收 · 本局剩 ${takeAllRem} 次）`, `📺 Take All 3 Upgrades (${takeAllRem} left)`)
+                      : bi('本局「我全都要」次数已用完（请择一突破）', 'Take All Limit Reached — Pick 1')
                   }</button>`
             }
           </div>
@@ -3014,20 +3260,21 @@ export class XianxiaUiController {
           const chosen = currentChoices[idx];
           this.closeModal(true);
           this.handlers.onApplyUpgrade(chosen);
-          this.showToast(`✨ 已领悟「${chosen.title}」！`);
+          const lu = locUpgrade(chosen);
+          this.showToast(bi(`✨ 已领悟「${chosen.title}」！`, `✨ Learned "${lu.title}"!`));
         });
       });
 
       this.modalWrap.querySelector('#btn-reroll-upgrades')?.addEventListener('click', async () => {
         const hasFree = this.handlers.getFreeRerollsLeft() > 0;
         if (!hasFree) {
-          if (!this.canUseRunAd('take_all_upgrades')) {
-            this.showToast('本局观礼换批次数已达上限，请直接择一突破！');
+          if (!this.canUseRunAd('reroll_upgrades')) {
+            this.showToast(bi('本局观礼换批次数已达上限，请直接择一突破！', 'Reroll cap reached for this run!'));
             return;
           }
-          const ok = await platform.showRewardedAd('take_all_upgrades', '换一批境界突破神通');
+          const ok = await platform.showRewardedAd('reroll_upgrades', bi('换一批境界突破神通', 'Reroll Breakthrough Upgrades'));
           if (!ok) return;
-          this.recordRunAdUse('take_all_upgrades');
+          this.recordRunAdUse('reroll_upgrades');
           progression.syncDailyAdProgress();
         }
         const excludeIds = currentChoices.map((c) => c.id);
@@ -3037,7 +3284,7 @@ export class XianxiaUiController {
           buildState = this.handlers.getUpgradeBuildState();
           platform.vibrate('light');
           renderLevelUp();
-          this.showToast('🎲 已推演一批全新境界神通！');
+          this.showToast(bi('🎲 已推演一批全新境界神通！', '🎲 Rolled 3 fresh upgrades!'));
         }
       });
 
@@ -3082,9 +3329,10 @@ export class XianxiaUiController {
           }
         : CORE_SLOT_META.find((m) => m.key === slotKey) ?? CORE_SLOT_META[0];
     const isTriple = branches.length >= 3;
-    const choiceLabel = isTriple ? '互斥进化三选一' : '互斥进化二选一';
+    const choiceLabel = isTriple ? bi('互斥进化三选一', '3-Way Evolution') : bi('互斥进化二选一', '2-Way Evolution');
     const sideLabel = (side: 'A' | 'B' | 'C') =>
-      side === 'C' ? '大道分歧 · 丙' : side === 'B' ? '大道分歧 · 乙' : '大道分歧 · 甲';
+      side === 'C' ? bi('大道分歧 · 丙', 'Path C') : side === 'B' ? bi('大道分歧 · 乙', 'Path B') : bi('大道分歧 · 甲', 'Path A');
+    const dispSlotName = locSpellName(slotKey, slotMeta.name);
 
     this.hideSkillTooltip();
     this.mandatoryModalOpenedAt = performance.now();
@@ -3094,34 +3342,37 @@ export class XianxiaUiController {
       <div class="branch-modal guochao-modal ${isTriple ? 'is-wide-3' : ''}" id="branch-evolution-modal">
         <div class="branch-header">
           <span class="branch-spell-medallion">
-            ${renderBespokeImg(slotMeta.icon, slotMeta.fallback, 'branch-spell-img', slotMeta.name)}
+            ${renderBespokeImg(slotMeta.icon, slotMeta.fallback, 'branch-spell-img', dispSlotName)}
           </span>
           <div>
-            <div class="levelup-kicker">✦ 神通三重突破 · 大道分歧 ✦</div>
-            <h2>☯ 【${escapeAttr(slotMeta.name)}】${choiceLabel}</h2>
+            <div class="levelup-kicker">${bi('✦ 神通三重突破 · 大道分歧 ✦', '✦ SPELL TIER-3 EVOLUTION · EXCLUSIVE PATH ✦')}</div>
+            <h2>☯ ${bi(`【${dispSlotName}】${choiceLabel}`, `${escapeAttr(dispSlotName)} · ${choiceLabel}`)}</h2>
           </div>
         </div>
         <div class="branch-lock-warning">
-          ⚠️ 不可逆互斥抉择：一旦择定本局永久锁定流派形态，绝无「我全都要」！
+          ${bi('⚠️ 不可逆互斥抉择：一旦择定本局永久锁定流派形态，绝无「我全都要」！', '⚠️ Permanent choice for this run — locks your spell evolution form!')}
         </div>
         <div class="branch-grid ${isTriple ? 'cols-3' : ''}">
           ${branches
             .map(
-              (b, idx) => `
+              (b, idx) => {
+                const lb = locBranch(b);
+                return `
               <button class="branch-card mythic-shimmer ${b.side === 'C' ? 'is-side-c' : ''}" data-branch-id="${b.id}" style="--bc:${b.accent}">
                 <span class="modal-keycap">${idx + 1}</span>
                 <div class="branch-card-top">
                   <span class="branch-side-pill ${b.side === 'C' ? 'is-side-c' : ''}">${sideLabel(b.side)}</span>
-                  <span class="branch-sub-pill">${b.subtitle}</span>
+                  <span class="branch-sub-pill">${lb.subtitle}</span>
                 </div>
                 <div class="branch-icon-big">${b.icon}</div>
-                <div class="branch-title">${b.name}</div>
-                <div class="branch-summary">${b.summary}</div>
-                <div class="branch-pros"><strong>✦ 强化收益：</strong>${b.pros}</div>
-                <div class="branch-cons"><strong>⚠ 路线代价：</strong>${b.cons}</div>
-                <span class="branch-pick-cta">⚔️ 择定【${b.name}】</span>
+                <div class="branch-title">${lb.name}</div>
+                <div class="branch-summary">${isEn() ? lb.subtitle : b.summary}</div>
+                <div class="branch-pros"><strong>${bi('✦ 强化收益：', '✦ Strength: ')}</strong>${lb.pros}</div>
+                <div class="branch-cons"><strong>${bi('⚠ 路线代价：', '⚠ Tradeoff: ')}</strong>${lb.cons}</div>
+                <span class="branch-pick-cta">${bi(`⚔️ 择定【${lb.name}】`, `⚔️ Choose ${lb.name}`)}</span>
               </button>
-            `
+            `;
+              }
             )
             .join('')}
         </div>
@@ -3808,10 +4059,10 @@ export class XianxiaUiController {
             <div><small>斩获灵石</small><strong class="stone-val">+💎 ${shownStones}</strong></div>
           `
             : `
-            <div><small>本局斩妖</small><strong>${info.kills}</strong></div>
-            <div><small>斩杀大妖</small><strong>${info.bossKills} 尊</strong></div>
-            <div><small>最高因果</small><strong>×${info.maxCausalCombo}</strong></div>
-            <div><small>斩获灵石</small><strong class="stone-val">+💎 ${shownStones}</strong></div>
+            <div><small>${bi('本局斩妖', 'Kills')}</small><strong>${info.kills}</strong></div>
+            <div><small>${bi('斩杀大妖', 'Bosses')}</small><strong>${bi(`${info.bossKills} 尊`, `${info.bossKills}`)}</strong></div>
+            <div><small>${bi('最高因果', 'Max Combo')}</small><strong>×${info.maxCausalCombo}</strong></div>
+            <div><small>${bi('斩获灵石', 'Stones')}</small><strong class="stone-val">+💎 ${shownStones}</strong></div>
           `;
 
       this.hideSkillTooltip();
@@ -3820,8 +4071,8 @@ export class XianxiaUiController {
       this.modalWrap.innerHTML = `
         <div class="victory-modal guochao-modal mythic-shimmer" id="victory-modal">
           <div class="victory-stars-row">${starsHtml}</div>
-          <div class="levelup-kicker">✦ 镇山圆满 · 大道功成 ✦</div>
-          <h2>${titleLine}</h2>
+          <div class="levelup-kicker">${bi('✦ 镇山圆满 · 大道功成 ✦', '✦ VICTORY · MOUNTAIN DEFENDED ✦')}</div>
+          <h2>${isEn() && !isDungeon ? `🏆 Stage Cleared · ${locStageTitle(getStageSpec(this.handlers.getCurrentStageId()).chapter, info.stageName)}` : titleLine}</h2>
           <p class="modal-sub">
             成就境界 <strong>${info.realmName}</strong>
             ${info.bossTrialRank ? ` · <span class="first-clear-badge">🏅 ${info.bossTrialRank}</span>` : ''}
@@ -3889,9 +4140,9 @@ export class XianxiaUiController {
           </div>
 
           <div class="victory-util-row">
-            <button class="btn-outline" id="btn-victory-poster">📜 炫耀海报</button>
-            <button class="btn-outline" id="btn-victory-sect">🏯 宗门养成</button>
-            <button class="btn-outline" id="btn-victory-home">🏠 返回主界面</button>
+            <button class="btn-outline" id="btn-victory-poster">${bi('📜 炫耀海报', '📜 Share Card')}</button>
+            <button class="btn-outline" id="btn-victory-sect">${bi('🏯 宗门养成', '🏯 Sect Talents')}</button>
+            <button class="btn-outline" id="btn-victory-home">${bi('🏠 返回主界面', '🏠 Lobby')}</button>
           </div>
         </div>
       `;
@@ -4027,13 +4278,13 @@ export class XianxiaUiController {
           <div class="gameover-emblem">
             ${renderBespokeImg(ASSET_ICONS.towerPagoda, '⛩️', 'gameover-emblem-img', '护山灵塔')}
           </div>
-          <h2>护山大阵险些失守！</h2>
-          <p class="modal-sub">境界 <strong>${realmName}</strong> · 宗门余额 <strong>💎 ${totalStones}</strong></p>
+          <h2>${bi('护山大阵险些失守！', 'The Mountain Gate Nearly Fell!')}</h2>
+          <p class="modal-sub">${bi(`境界 <strong>${realmName}</strong> · 宗门余额 <strong>💎 ${totalStones}</strong>`, `Stones <strong>💎 ${totalStones}</strong>`)}</p>
           <div class="settlement-kpis">
-            <div><small>闯至波次</small><strong>第 ${wave} 波</strong></div>
-            <div><small>本局斩妖</small><strong>${kills}</strong></div>
-            <div><small>最高因果</small><strong>×${safeCombo}</strong></div>
-            <div><small>获得灵石</small><strong class="stone-val">+💎 ${doubled ? safeEarned * 2 : safeEarned}</strong></div>
+            <div><small>${bi('闯至波次', 'Wave')}</small><strong>${bi(`第 ${wave} 波`, `Wave ${wave}`)}</strong></div>
+            <div><small>${bi('本局斩妖', 'Kills')}</small><strong>${kills}</strong></div>
+            <div><small>${bi('最高因果', 'Max Combo')}</small><strong>×${safeCombo}</strong></div>
+            <div><small>${bi('获得灵石', 'Earned')}</small><strong class="stone-val">+💎 ${doubled ? safeEarned * 2 : safeEarned}</strong></div>
           </div>
           ${this.renderDamageBreakdownHtml('本局输出构成 · 构筑诊断')}
           <div class="revenge-diag-card ${diag.isNearMiss ? 'is-near-miss' : ''}">
@@ -4061,12 +4312,12 @@ export class XianxiaUiController {
           }</button>
           ${milestoneHtml ? `<div class="settlement-ms-wrap">${milestoneHtml}</div>` : ''}
           <div class="gameover-dual-row">
-            <button class="btn-outline" id="btn-gameover-sect">🏯 宗门心法养成</button>
-            <button class="btn-outline" id="btn-gameover-poster">📜 炫耀战绩海报</button>
+            <button class="btn-outline" id="btn-gameover-sect">${bi('🏯 宗门心法养成', '🏯 Sect Talents')}</button>
+            <button class="btn-outline" id="btn-gameover-poster">${bi('📜 炫耀战绩海报', '📜 Share Card')}</button>
           </div>
           <div class="gameover-dual-row">
-            <button class="btn-outline" id="btn-reopen">⚔️ 立刻复仇再战</button>
-            <button class="btn-outline" id="btn-gameover-home">🏠 返回主界面</button>
+            <button class="btn-outline" id="btn-reopen">${bi('⚔️ 立刻复仇再战', '⚔️ Retry Stage')}</button>
+            <button class="btn-outline" id="btn-gameover-home">${bi('🏠 返回主界面', '🏠 Lobby')}</button>
           </div>
         </div>
       `;
@@ -4219,10 +4470,13 @@ export class XianxiaUiController {
         <div class="tel-list">${rows}</div>
         <div class="tel-tip">按人均日观礼 ${t.totalAdsWatched || 8} 次、千展价 ¥${t.assumedEcpmCny} 估算：一万日活预计日流水 ≈ <strong>¥${est10k.toLocaleString()}/天</strong></div>
         <div class="gameover-dual-row">
-          <button class="btn-gold" id="btn-open-feel-diag">🩺 十八项爽点诊断</button>
+          <button class="btn-gold" id="btn-open-feel-diag">🩺 爽点与怪物韧性观测</button>
           <button class="btn-gold" id="btn-open-bi-viewer">📈 查看天机录埋点流</button>
         </div>
-        <button class="btn-outline" id="tel-reset" style="margin-top:6px">清空统计</button>
+        <div class="gameover-dual-row" style="margin-top:6px">
+          <button class="btn-outline" id="btn-toggle-balance-strip">${this.showBalanceOverlay ? '🔬 关闭战场实时数值条' : '🔬 开启战场实时数值条'}</button>
+          <button class="btn-outline" id="tel-reset">清空统计</button>
+        </div>
       `
       : '';
 
@@ -4270,6 +4524,11 @@ export class XianxiaUiController {
         this.showToast(`🎨 已切换至【${found?.label ?? preset}】画质档位！`);
         this.openTelemetryModal();
       });
+    });
+    this.modalWrap.querySelector('#btn-toggle-balance-strip')?.addEventListener('click', () => {
+      const on = this.toggleBalanceOverlay();
+      this.showToast(on ? '🔬 已开启战场顶部实时怪物韧性观测条' : '🔬 已关闭战场实时数值观测条');
+      this.openTelemetryModal();
     });
     this.modalWrap.querySelector('#tel-reset')?.addEventListener('click', () => {
       platform.resetTelemetry();

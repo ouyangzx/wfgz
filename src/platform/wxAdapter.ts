@@ -32,13 +32,13 @@ function createOrClaimMainCanvas(): HTMLCanvasElement {
     const c = sdk.createCanvas();
     // Provide no-op DOM methods expected by Three.js WebGLRenderer on mini-game Canvas objects
     if (typeof (c as any).addEventListener !== 'function') {
-      (c as any).addEventListener = () => {};
+      safeSetGlobalProp(c as any, 'addEventListener', () => {});
     }
     if (typeof (c as any).removeEventListener !== 'function') {
-      (c as any).removeEventListener = () => {};
+      safeSetGlobalProp(c as any, 'removeEventListener', () => {});
     }
     if (!(c as any).style) {
-      (c as any).style = { width: '', height: '' };
+      safeSetGlobalProp(c as any, 'style', { width: '', height: '' });
     }
     platform.registerMainCanvas(c);
     return c;
@@ -74,32 +74,103 @@ function createOrClaimMainCanvas(): HTMLCanvasElement {
 export const mainCanvas: HTMLCanvasElement = createOrClaimMainCanvas();
 
 /**
- * Patches a WeChat/Douyin native Image object so Three.js r187 ImageLoader
- * receives proper `this` binding (`fn.call(img, ev)`) and multi-listener support.
+ * Safely assigns a property on host globals (e.g. GameGlobal.window) without throwing
+ * TypeError in strict mode when WeChat/Douyin base libraries define getter-only properties.
+ */
+function safeSetGlobalProp(target: Record<string, any>, key: string, value: unknown): void {
+  try {
+    const desc = Object.getOwnPropertyDescriptor(target, key);
+    if (desc && !desc.writable && !desc.set) {
+      return;
+    }
+    target[key] = value;
+  } catch {
+    // Ignore read-only host properties on WeChat/Douyin runtimes
+  }
+}
+
+/**
+ * Patches a WeChat/Douyin native Image object so BOTH Three.js r187 ImageLoader
+ * (`addEventListener('load'/'error')` with proper `this` binding) AND direct
+ * `img.onload = fn` / `img.onerror = fn` callers coexist without clobbering each other.
  */
 function patchNativeImage(img: any): HTMLImageElement {
   if (!img || img.__wanfaPatched) return img;
   img.__wanfaPatched = true;
   const loadListeners: Array<(ev?: any) => void> = [];
   const errListeners: Array<(ev?: any) => void> = [];
+  let directOnLoad: ((ev?: any) => void) | null = typeof img.onload === 'function' ? img.onload : null;
+  let directOnError: ((ev?: any) => void) | null = typeof img.onerror === 'function' ? img.onerror : null;
 
-  img.onload = (ev?: any) => {
+  const dispatchLoad = (ev?: any) => {
     try {
       if (!img.complete) img.complete = true;
     } catch {
       // read-only property on some hosts
+    }
+    if (typeof directOnLoad === 'function') {
+      try {
+        directOnLoad.call(img, ev);
+      } catch {
+        // isolate listener error
+      }
     }
     const snapshot = loadListeners.slice();
     for (let i = 0; i < snapshot.length; i++) {
       snapshot[i].call(img, ev);
     }
   };
-  img.onerror = (ev?: any) => {
+
+  const dispatchError = (ev?: any) => {
+    if (typeof directOnError === 'function') {
+      try {
+        directOnError.call(img, ev);
+      } catch {
+        // isolate listener error
+      }
+    }
     const snapshot = errListeners.slice();
     for (let i = 0; i < snapshot.length; i++) {
       snapshot[i].call(img, ev);
     }
   };
+
+  img.onload = dispatchLoad;
+  img.onerror = dispatchError;
+
+  // Only intercept `img.onload = fn` via defineProperty when the host exposes a prototype setter
+  // (WebKit/V8 native Image). On plain-property mini-game objects, keep `img.onload = dispatchLoad`
+  // untouched so C++ host lookup always invokes `dispatchLoad` (uiAtlasLoader uses addEventListener).
+  try {
+    const proto = Object.getPrototypeOf(img);
+    const protoLoadDesc = proto ? Object.getOwnPropertyDescriptor(proto, 'onload') : undefined;
+    const protoErrDesc = proto ? Object.getOwnPropertyDescriptor(proto, 'onerror') : undefined;
+    if (protoLoadDesc?.set && protoLoadDesc.configurable !== false) {
+      Object.defineProperty(img, 'onload', {
+        configurable: true,
+        enumerable: true,
+        get: () => directOnLoad,
+        set: (fn: ((ev?: any) => void) | null) => {
+          directOnLoad = typeof fn === 'function' ? fn : null;
+        },
+      });
+      protoLoadDesc.set.call(img, dispatchLoad);
+    }
+    if (protoErrDesc?.set && protoErrDesc.configurable !== false) {
+      Object.defineProperty(img, 'onerror', {
+        configurable: true,
+        enumerable: true,
+        get: () => directOnError,
+        set: (fn: ((ev?: any) => void) | null) => {
+          directOnError = typeof fn === 'function' ? fn : null;
+        },
+      });
+      protoErrDesc.set.call(img, dispatchError);
+    }
+  } catch {
+    // Fallback if host Image locks property definitions
+  }
+
   img.addEventListener = (ev: string, fn: (e?: any) => void) => {
     if (typeof fn !== 'function') return;
     if (ev === 'load' && !loadListeners.includes(fn)) loadListeners.push(fn);
@@ -143,46 +214,50 @@ export function installNativeRuntimeShims(): void {
   const metrics = platform.getViewportMetrics();
 
   if (typeof g.window === 'undefined') {
-    g.window = g;
+    safeSetGlobalProp(g, 'window', g);
   }
   if (typeof g.self === 'undefined') {
-    g.self = g;
+    safeSetGlobalProp(g, 'self', g);
   }
 
-  g.window.innerWidth = metrics.width;
-  g.window.innerHeight = metrics.height;
-  g.window.devicePixelRatio = metrics.pixelRatio;
+  safeSetGlobalProp(g.window, 'innerWidth', metrics.width);
+  safeSetGlobalProp(g.window, 'innerHeight', metrics.height);
+  safeSetGlobalProp(g.window, 'devicePixelRatio', metrics.pixelRatio);
   if (typeof g.window.addEventListener !== 'function') {
-    g.window.addEventListener = () => {};
+    safeSetGlobalProp(g.window, 'addEventListener', () => {});
   }
   if (typeof g.window.removeEventListener !== 'function') {
-    g.window.removeEventListener = () => {};
+    safeSetGlobalProp(g.window, 'removeEventListener', () => {});
   }
 
   // Performance.now fallback for constrained JS engines
   if (!g.performance || typeof g.performance.now !== 'function') {
     const startMs = Date.now();
-    g.performance = {
+    safeSetGlobalProp(g, 'performance', {
       now: () => Date.now() - startMs,
-    };
+    });
   }
 
   // Minimal AbortController polyfill if absent (Three.js r187 FileLoader/ImageLoader safety)
   if (typeof g.AbortController === 'undefined') {
-    g.AbortController = class MiniAbortController {
-      public signal = { aborted: false, addEventListener: () => {}, removeEventListener: () => {} };
-      public abort(): void {
-        this.signal.aborted = true;
+    safeSetGlobalProp(
+      g,
+      'AbortController',
+      class MiniAbortController {
+        public signal = { aborted: false, addEventListener: () => {}, removeEventListener: () => {} };
+        public abort(): void {
+          this.signal.aborted = true;
+        }
       }
-    };
+    );
   }
 
   // Bridge Image constructor & document.createElementNS for THREE.TextureLoader / ImageLoader
   if (typeof sdk.createImage === 'function') {
     if (typeof g.Image === 'undefined') {
-      g.Image = function NativeImage() {
+      safeSetGlobalProp(g, 'Image', function NativeImage() {
         return patchNativeImage(sdk.createImage!());
-      };
+      });
     }
   }
 
@@ -195,7 +270,7 @@ export function installNativeRuntimeShims(): void {
     }
     if (tag === 'canvas') {
       const c = platform.createOffscreenCanvas(256, 256) as any;
-      if (c && !c.style) c.style = { width: '', height: '' };
+      if (c && !c.style) safeSetGlobalProp(c, 'style', { width: '', height: '' });
       return c;
     }
     return {
@@ -210,7 +285,7 @@ export function installNativeRuntimeShims(): void {
   };
 
   if (typeof g.document === 'undefined') {
-    g.document = {
+    safeSetGlobalProp(g, 'document', {
       createElement: createNativeElement,
       createElementNS: (_ns: string, tagName: string) => createNativeElement(tagName),
       getElementById: () => null,
@@ -218,22 +293,56 @@ export function installNativeRuntimeShims(): void {
       removeEventListener: () => {},
       documentElement: { style: {} },
       body: { appendChild: () => {}, removeChild: () => {}, style: {} },
-    };
+    });
   } else {
     if (typeof g.document.createElementNS !== 'function') {
-      g.document.createElementNS = (_ns: string, tagName: string) => createNativeElement(tagName);
+      safeSetGlobalProp(g.document, 'createElementNS', (_ns: string, tagName: string) => createNativeElement(tagName));
+    } else {
+      // WeChat DevTools exposes a real frozen #<HTMLDocument> whose <img> already supports addEventListener.
+      // Only attempt wrapping when a probed element actually lacks addEventListener, and guard with safeSetGlobalProp!
+      let needsImgWrap = false;
+      try {
+        const probe = g.document.createElementNS('http://www.w3.org/1999/xhtml', 'img');
+        needsImgWrap = Boolean(probe && typeof probe.addEventListener !== 'function');
+      } catch {
+        needsImgWrap = false;
+      }
+      if (needsImgWrap) {
+        const origCreateNS = g.document.createElementNS.bind(g.document);
+        safeSetGlobalProp(g.document, 'createElementNS', (ns: string, tagName: string) => {
+          const el = origCreateNS(ns, tagName);
+          const tag = String(tagName || '').toLowerCase();
+          return tag === 'img' || tag === 'image' ? patchNativeImage(el) : el;
+        });
+      }
     }
     if (typeof g.document.createElement !== 'function') {
-      g.document.createElement = createNativeElement;
+      safeSetGlobalProp(g.document, 'createElement', createNativeElement);
+    } else {
+      let needsCreateImgWrap = false;
+      try {
+        const probe = g.document.createElement('img');
+        needsCreateImgWrap = Boolean(probe && typeof probe.addEventListener !== 'function');
+      } catch {
+        needsCreateImgWrap = false;
+      }
+      if (needsCreateImgWrap) {
+        const origCreate = g.document.createElement.bind(g.document);
+        safeSetGlobalProp(g.document, 'createElement', (tagName: string) => {
+          const el = origCreate(tagName);
+          const tag = String(tagName || '').toLowerCase();
+          return tag === 'img' || tag === 'image' ? patchNativeImage(el) : el;
+        });
+      }
     }
   }
 
   // Forward requestAnimationFrame / cancelAnimationFrame if only exposed on mainCanvas
   if (typeof g.requestAnimationFrame !== 'function' && typeof (mainCanvas as any).requestAnimationFrame === 'function') {
-    g.requestAnimationFrame = (cb: FrameRequestCallback) => (mainCanvas as any).requestAnimationFrame(cb);
+    safeSetGlobalProp(g, 'requestAnimationFrame', (cb: FrameRequestCallback) => (mainCanvas as any).requestAnimationFrame(cb));
   }
   if (typeof g.cancelAnimationFrame !== 'function' && typeof (mainCanvas as any).cancelAnimationFrame === 'function') {
-    g.cancelAnimationFrame = (id: number) => (mainCanvas as any).cancelAnimationFrame(id);
+    safeSetGlobalProp(g, 'cancelAnimationFrame', (id: number) => (mainCanvas as any).cancelAnimationFrame(id));
   }
 
   sdk.setKeepScreenOn?.({ keepScreenOn: true });

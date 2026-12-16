@@ -487,27 +487,39 @@ export function drawLevelUpModal(mc: ModalContext, st: LevelUpModalState): void 
     ctx.fillStyle = '#ffffff';
     ctx.fillText(u.icon, px + 44, cy + 41 + dy);
 
-    // Rarity tag + title
+    // Rarity / Fusion / Unseal tag + title
+    const isFusionCard = u.id.startsWith('fusion_card_');
+    const isUnsealCard = Boolean(u.unlocksSlot);
+    const pillLabel = u.isCursed
+      ? '禁忌誓约'
+      : isFusionCard
+        ? '✨合道超武'
+        : isUnsealCard
+          ? '🔓新神通'
+          : rStyle.label;
+    const pillAccent = u.isCursed ? '#fb7185' : isFusionCard ? '#fde047' : isUnsealCard ? '#5eead4' : rStyle.border;
+    const pillW = isFusionCard || u.isCursed ? 70 : 58;
     const tx = px + 78;
     const tw = pw - 100;
     ctx.textAlign = 'left';
     ctx.font = `800 15px ${UI_FONT}`;
-    ctx.fillStyle = '#fff8dc';
-    ctx.fillText(truncateText(ctx, u.title, tw - 62), tx, cy + 25 + dy);
+    ctx.fillStyle = isFusionCard ? '#fef08a' : '#fff8dc';
+    ctx.fillText(truncateText(ctx, u.title, tw - pillW - 6), tx, cy + 25 + dy);
 
-    // Rarity pill right
-    drawPillBadge(ctx, px + pw - 74, cy + 14 + dy, 54, 20, rStyle.label, rStyle.border, 'rgba(6, 18, 24, 0.9)');
+    // Rarity / Fusion pill right
+    drawPillBadge(ctx, px + pw - pillW - 18, cy + 14 + dy, pillW, 20, pillLabel, pillAccent, 'rgba(6, 18, 24, 0.92)');
 
     // Bright numeric preview delta
     const deltaTxt = u.previewDelta ? u.previewDelta(st.buildState) : u.tag;
     ctx.font = `800 12px ${UI_FONT}`;
-    ctx.fillStyle = '#4ade80';
+    ctx.fillStyle = u.isCursed ? '#fda4af' : isFusionCard ? '#fde047' : '#4ade80';
     ctx.fillText(truncateText(ctx, deltaTxt, tw), tx, cy + 48 + dy);
 
-    // Short wrapped description
+    // Short wrapped description (includes tradeoff on Cursed Oath)
     ctx.font = `600 11px ${UI_FONT}`;
     ctx.fillStyle = '#cbeae9';
-    drawWrappedText(ctx, u.description, tx, cy + 68 + dy, tw, 15, 2);
+    const bodyCopy = u.isCursed && u.tradeoffText ? `${u.description} ⚠${u.tradeoffText}` : u.description;
+    drawWrappedText(ctx, bodyCopy, tx, cy + 68 + dy, tw, 15, 2);
     ctx.restore();
 
     cy += cardH + 10;
@@ -962,7 +974,7 @@ export function drawUpgradeSheetModal(
   drawBackdrop(ctx, frame);
   const px = frame.frameX + 14;
   const pw = frame.frameW - 28;
-  const ph = Math.min(frame.viewH - frame.safeTop - frame.safeBottom - 20, 520);
+  const ph = Math.min(frame.viewH - frame.safeTop - frame.safeBottom - 16, 560);
   const py = Math.max(frame.safeTop + 10, Math.round((frame.viewH - ph) * 0.5));
 
   drawJadePanel(ctx, px, py, pw, ph, 18, 'rgba(232, 194, 107, 0.72)', 0.96);
@@ -1140,6 +1152,29 @@ export function drawUpgradeSheetModal(
     pressed: pressedId === 'upg_beast_btn',
     onClick: activeEntry ? () => opts.onEquipBeast(activeSpec.id) : opts.onOpenSevenDay,
   });
+
+  // Block 4 (P0-2): Auto-equipped 7-Day / Milestone Rune Inscription Status Bar (closes reward black hole!)
+  const runeY = cy + 84;
+  if (runeY + 34 <= py + ph - 8) {
+    const activeNotes: string[] = [];
+    if (meta.gateShieldBlocks > 0) activeNotes.push(`护山玄盾免疫×${meta.gateShieldBlocks}`);
+    if (meta.runeCooldownReduction > 0) activeNotes.push(`冷却-${Math.round(meta.runeCooldownReduction * 100)}%`);
+    if (meta.runeBossShieldShred > 0) activeNotes.push(`破盾+${Math.round(meta.runeBossShieldShred * 100)}%`);
+    if (meta.startingUltCharge > 0) activeNotes.push(`开局剑心+${Math.round(meta.startingUltCharge)}%`);
+    if (meta.stoneGainBonus > 0) activeNotes.push(`灵石+${Math.round(meta.stoneGainBonus * 100)}%`);
+    const summaryText =
+      activeNotes.length > 0
+        ? `🛡️ 护道铭文已生效：${activeNotes.join(' · ')}`
+        : '🛡️ 护道铭文：领七日礼自动激活护山玄盾与灵脉词条';
+    drawJadePanel(ctx, px + 12, runeY, pw - 24, 34, 10, 'rgba(94, 234, 212, 0.34)', 0.84);
+    ctx.save();
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.font = `700 10.5px ${UI_FONT}`;
+    ctx.fillStyle = activeNotes.length > 0 ? '#9efcf0' : '#94a3b8';
+    ctx.fillText(truncateText(ctx, summaryText, pw - 44), px + 22, runeY + 17);
+    ctx.restore();
+  }
 }
 
 // ==================== SCREEN 4C: 三槽万法参悟台弹窗 ====================

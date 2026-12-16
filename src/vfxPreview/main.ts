@@ -297,6 +297,7 @@ class VfxPreviewStudio {
     this.scene.add(fieldMesh);
 
     this.scene.add(
+      this.glowBursts.inkPoints,
       this.glowBursts.points,
       this.slashArcs.group,
       this.flipbooks.group,

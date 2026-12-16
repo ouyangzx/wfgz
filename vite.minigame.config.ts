@@ -1,4 +1,7 @@
+import path from 'node:path';
 import { defineConfig } from 'vite';
+
+const stubRoot = path.resolve(__dirname, 'src/platform/nativeStubs');
 
 /**
  * Dedicated Zero-DOM Native Mini-Game Build Configuration (WeChat / Douyin 9:16 Portrait · Pure IAA).
@@ -7,14 +10,44 @@ import { defineConfig } from 'vite';
  * - Compile-time defines:
  *     `__IAA_ONLY__: 'true'`        -> Tree-shakes all dormant IAP SKUs/copy out of main bundle
  *     `__MINIGAME_NATIVE__: 'true'` -> Tree-shakes EffectComposer / UnrealBloomPass / RoomEnvironment / GLTFLoader
+ * - Native Stub Plugin: strips Web-only UI-less stores (Compendium / Artifacts / Dungeons) from main bundle
  * - Output: split CJS chunks (< 700 KB each, 0 Vite chunk-size warnings) required cleanly by `dist-minigame/game.js`
  */
 export default defineConfig({
   base: './',
   publicDir: 'public',
+  plugins: [
+    {
+      name: 'wanfa-native-stub-pruner',
+      enforce: 'pre',
+      resolveId(source, importer) {
+        if (!importer) return null;
+        if (source.endsWith('/core/compendium') || source === './compendium') {
+          return path.join(stubRoot, 'compendiumStub.ts');
+        }
+        if (source.endsWith('/core/feelTelemetry') || source === './feelTelemetry') {
+          return path.join(stubRoot, 'feelTelemetryStub.ts');
+        }
+        if (source.endsWith('/core/dantianCircuit') || source === './dantianCircuit') {
+          return path.join(stubRoot, 'dantianCircuitStub.ts');
+        }
+        if (source.endsWith('/meta/artifacts') || source === './artifacts') {
+          return path.join(stubRoot, 'artifactsStub.ts');
+        }
+        if (source.endsWith('/meta/dungeons') || source === './dungeons') {
+          return path.join(stubRoot, 'dungeonsStub.ts');
+        }
+        return null;
+      },
+    },
+  ],
   define: {
     __IAA_ONLY__: 'true',
     __MINIGAME_NATIVE__: 'true',
+  },
+  esbuild: {
+    drop: ['debugger'],
+    legalComments: 'none',
   },
   build: {
     target: 'es2020',

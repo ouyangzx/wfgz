@@ -34,9 +34,9 @@ export const MYRIAD_SWORD_CONFIG = {
   /** Solo-Boss 「游剑绕斩」 orbit loop */
   bossOrbitTangentDist: 3.2,
   bossMaxOrbitLoops: 3,
-  /** Lv.5 「万剑归宗 · 诛仙剑海」 3rd-volley burst */
+  /** Lv.5 「万剑归宗 · 诛仙剑海」 3rd-volley burst (Plan A: 14-sword twin-ring climax) */
   grandBurstCycle: 3,
-  grandBurstCount: 18,
+  grandBurstCount: 14,
   /** Knockback factor (-40% vs straight swords per DOC-05 §4.1) */
   knockbackScale: 0.6,
   /** Max candidate pool evaluated per volley (0-GC preallocated) */
@@ -76,13 +76,13 @@ export function computeMyriadVolleyLayout(
   const isGrandBurst = level >= 5 && volleyIndex > 0 && volleyIndex % MYRIAD_SWORD_CONFIG.grandBurstCycle === 0;
   if (isGrandBurst) {
     return {
-      count: Math.min(24, MYRIAD_SWORD_CONFIG.grandBurstCount + extraCount),
+      count: Math.min(18, MYRIAD_SWORD_CONFIG.grandBurstCount + extraCount),
       isGrandBurst: true,
     };
   }
-  const base = level >= 5 ? 12 : level >= 4 ? 9 : 7;
+  const base = level >= 5 ? 7 : level >= 4 ? 6 : 5;
   return {
-    count: Math.min(18, base + extraCount),
+    count: Math.min(11, base + extraCount),
     isGrandBurst: false,
   };
 }

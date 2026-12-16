@@ -144,6 +144,8 @@ function bootstrapMiniGame(): void {
   });
 
   if (!hasWebGL2Support(mainCanvas)) {
+    analytics.track('webgl_unsupported', { platform: platform.kind });
+    analytics.flushRemote(true);
     console.error('[WanfaMiniGame] 当前设备基础库暂不支持 WebGL2，请升级微信/抖音客户端后重试。');
     const ctx2d = mainCanvas.getContext?.('2d');
     if (ctx2d) {
@@ -172,9 +174,28 @@ function bootstrapMiniGame(): void {
     throw new Error('[main-minigame] Offscreen 2D HUD canvas unavailable');
   }
 
-  // Background silent subpackage load for enhanced PBR VFX & Meta Art textures (never blocks first combat frame)
-  void platform.loadSubpackage('vfx_pbr');
-  void platform.loadSubpackage('meta_art');
+  // Background silent subpackage load with explicit latency & success telemetry (never blocks first combat frame)
+  const subpkgChannel = launchQuery.channel || platform.kind;
+  analytics.track('res_load_start', { channel: subpkgChannel, device_tier: platform.kind });
+  const subpkgStart = performance.now();
+  const trackSubpkg = (name: string): Promise<boolean> => {
+    const t0 = performance.now();
+    return platform.loadSubpackage(name).then((ok) => {
+      analytics.track('subpackage_load', {
+        name,
+        ok,
+        duration_ms: Math.round(performance.now() - t0),
+      });
+      return ok;
+    });
+  };
+  void Promise.all([trackSubpkg('vfx_pbr'), trackSubpkg('meta_art')]).then(() => {
+    analytics.track('res_load_done', {
+      duration_ms: Math.round(performance.now() - subpkgStart),
+      device_tier: platform.kind,
+      channel: subpkgChannel,
+    });
+  });
 
   // Phase 2 Zero-DOM 9:16 Canvas 2D UI Engine (Screen 1 Lobby / Screen 2 HUD / Screen 3 Level-Up / Screen 4 Modals)
   const ui = new CanvasUiManager();
@@ -228,12 +249,15 @@ function bootstrapMiniGame(): void {
   }
 
   // PERF-02 & UI-09: Suspend RAF/WebGL completely on hide (prevents iOS Metal background kill) and respect modal lock on show
+  analytics.startHeartbeat(platform.kind);
   platform.onLifecycle({
     onHide: () => {
+      analytics.pauseHeartbeat();
       ui.cancelActivePointer();
       engine.suspendRendering();
     },
     onShow: () => {
+      analytics.resumeHeartbeat();
       engine.resumeRendering(!ui.isModalBlockingCombat());
     },
   });

@@ -4,6 +4,7 @@ import { AD_PLACEMENT_SPECS } from '../../platform/monetizationConfig';
 import { sfx } from '../audio';
 import { ELEMENT_META } from '../content/elements';
 import { STAGE_CATALOG } from '../content/enemies';
+import { TOWER_CATALOG } from '../content/towers';
 import { formatChineseNumber } from '../core/balanceFormulas';
 import { spellCodex } from '../core/codex';
 import { SectTalentId, sectMeta } from '../core/sectMeta';
@@ -627,7 +628,7 @@ export class CanvasUiManager {
           choices: curChoices,
           buildState,
           freeRerollsLeft: this.engine?.getFreeRerollsLeft() ?? 0,
-          canRerollAd: this.canUseRunAd('take_all_upgrades'),
+          canRerollAd: this.canUseRunAd('reroll_upgrades'),
           canTakeAllAd: this.canUseRunAd('take_all_upgrades'),
           hasCursed,
           onPick: (u) => {
@@ -981,7 +982,8 @@ export class CanvasUiManager {
     const xpW = Math.max(120, Math.min(w, f.menuButtonRight - x0));
     drawProgressBar(ctx, x0, yTop, xpW, 14, xpRatio, '#d49b38', '#fef08a', realmLabel);
 
-    // 2. Top Controls Row: Pause | 1×/2× Speed | Wave Pill | Lobby Shortcut
+    // 2. Top Controls Row: Pause | 1×/2× Speed | Wave Pill | Lobby Shortcut (hidden during First-180s Zero-Lobby run!)
+    const isFirstRun = sectMeta.getProfile().runsPlayed === 0;
     const rowY = yTop + 19;
     drawButton(ctx, this.hits, {
       id: 'hud_pause',
@@ -1020,26 +1022,28 @@ export class CanvasUiManager {
       },
     });
 
-    // Right-side Lobby quick-home button (respecting menuButtonRight)
-    const homeW = 54;
+    // Right-side Lobby quick-home button (hidden on First Run to protect 180s onboarding flow; Pause menu still has exit!)
+    const homeW = isFirstRun ? 0 : 54;
     const homeX = Math.min(x0 + w - homeW, f.menuButtonRight - homeW);
-    drawButton(ctx, this.hits, {
-      id: 'hud_home',
-      x: homeX,
-      y: rowY,
-      w: homeW,
-      h: 30,
-      label: '🏠大厅',
-      variant: 'ghost',
-      fontSize: 11,
-      radius: 10,
-      pressed: this.pressedId === 'hud_home',
-      onClick: () => this.openLobby(),
-    });
+    if (!isFirstRun) {
+      drawButton(ctx, this.hits, {
+        id: 'hud_home',
+        x: homeX,
+        y: rowY,
+        w: homeW,
+        h: 30,
+        label: '🏠大厅',
+        variant: 'ghost',
+        fontSize: 11,
+        radius: 10,
+        pressed: this.pressedId === 'hud_home',
+        onClick: () => this.openLobby(),
+      });
+    }
 
     // Center Wave & Remaining Enemies Pill
     const waveX = x0 + 88;
-    const waveW = Math.max(100, homeX - waveX - 6);
+    const waveW = Math.max(100, homeX - waveX - (isFirstRun ? 2 : 6));
     const waveTxt = hud
       ? hud.endlessMode
         ? `无尽第${hud.wave}波 · 妖${hud.enemyCount}`
@@ -1084,11 +1088,13 @@ export class CanvasUiManager {
     }
 
     // 4. Dynamic Boss HP + Shield Bar + Counter-Loan Ad Strip
+    let topDynamicBottomY = kpiY + 28;
+    const focus = hud?.focusTarget ?? null;
     if (hud?.boss) {
       const b = hud.boss;
       const bMeta = ELEMENT_META[b.element];
       const wMeta = ELEMENT_META[b.weakness];
-      const bossY = kpiY + 28;
+      const bossY = topDynamicBottomY;
       const hasShield = b.shield > 0;
       const showLoan = hasShield && this.canUseRunAd('counter_boss_loan');
       const boxH = showLoan ? 80 : hasShield ? 56 : 50;
@@ -1099,15 +1105,20 @@ export class CanvasUiManager {
       ctx.textBaseline = 'middle';
       ctx.font = `800 12.5px ${UI_FONT}`;
       ctx.fillStyle = '#fff5cc';
+      const focusBossTag = focus?.isBoss ? ' 🎯集火' : '';
       ctx.fillText(
-        `${bMeta.icon} ${b.name}${b.phase === 2 ? '·狂暴' : ''}${b.stunned ? '（破盾虚弱）' : ''}`,
+        `${bMeta.icon} ${b.name}${b.phase === 2 ? '·狂暴' : ''}${b.stunned ? '（破盾虚弱）' : ''}${focusBossTag}`,
         x0 + 10,
         bossY + 14
       );
       ctx.textAlign = 'right';
       ctx.font = `700 11px ${UI_FONT}`;
-      ctx.fillStyle = wMeta.cssColor;
-      ctx.fillText(`弱点：${wMeta.icon}${wMeta.label} ×300%`, x0 + w - 10, bossY + 14);
+      ctx.fillStyle = focus?.isBoss ? '#fde047' : wMeta.cssColor;
+      ctx.fillText(
+        focus?.isBoss ? `易伤+18% · 破盾+25%` : `弱点：${wMeta.icon}${wMeta.label} ×300%`,
+        x0 + w - 10,
+        bossY + 14
+      );
       ctx.restore();
 
       drawProgressBar(ctx, x0 + 10, bossY + 25, w - 20, 12, b.hp / Math.max(1, b.maxHp), '#b91c1c', '#fb7185');
@@ -1141,6 +1152,41 @@ export class CanvasUiManager {
           });
         }
       }
+      topDynamicBottomY = bossY + boxH + 6;
+    }
+
+    // 4B. Route A Focus Target Lock Strip (+18% Vulnerability visual feedback; auto-omitted when already merged into Boss bar)
+    if (focus && !focus.isBoss) {
+      const fY = topDynamicBottomY;
+      const fW = Math.min(w, 232);
+      const fLabel =
+        focus.mode === 'point'
+          ? `🎯 集火阵眼 · 区域易伤+18% (${Math.ceil(focus.timeLeft)}秒)`
+          : `🎯 集火 ${focus.name} · 易伤+18%`;
+      drawProgressBar(
+        ctx,
+        x0,
+        fY,
+        fW,
+        18,
+        focus.mode === 'point' ? Math.min(1, focus.timeLeft / 5.0) : focus.hpRatio,
+        '#d97706',
+        '#fde047',
+        fLabel,
+        'rgba(18, 14, 6, 0.88)',
+        'rgba(250, 204, 21, 0.82)'
+      );
+      this.hits.push({
+        id: 'hud_focus_clear',
+        x: x0,
+        y: fY,
+        w: fW,
+        h: 20,
+        onClick: () => {
+          this.engine?.clearFocusTarget();
+          this.markDirty();
+        },
+      });
     }
 
     // 5. Bottom Comfort Zone: Active Skill Strip (Left) + Thumb Action Arc (Right)
@@ -1196,14 +1242,26 @@ export class CanvasUiManager {
       ctx.restore();
     }
 
-    // Brief Wave-1 Route A one-hand tip (auto-fades once player gets going — zero bottom-left joystick clutter!)
-    if ((hud?.wave ?? 1) === 1 && (hud?.kills ?? 0) < 12) {
+    // Active Dual-Spell Fusions Strip (above bottom-left skill dock — rewards v0.20 76%+ fusion reachability!)
+    const activeFusions = hud?.activeFusions ?? [];
+    if (activeFusions.length > 0) {
+      let fx = x0;
+      const fy = slotStartY - 24;
+      for (let i = 0; i < Math.min(2, activeFusions.length); i++) {
+        const fu = activeFusions[i];
+        const fw = Math.min(108, rightClusterLeft - fx - 4);
+        if (fw < 54) break;
+        drawPillBadge(ctx, fx, fy, fw, 19, `${fu.icon}${fu.name}`, fu.accent || '#fde047', 'rgba(28, 16, 6, 0.92)');
+        fx += fw + 4;
+      }
+    } else if ((hud?.wave ?? 1) === 1 && (hud?.kills ?? 0) < 16) {
+      // Brief Wave-1 Route A one-hand tip (auto-fades once player gets going — crisp agency cue!)
       ctx.save();
-      ctx.font = `600 10px ${UI_FONT}`;
-      ctx.fillStyle = 'rgba(158, 252, 240, 0.78)';
+      ctx.font = `700 10.5px ${UI_FONT}`;
+      ctx.fillStyle = 'rgba(253, 230, 138, 0.92)';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'bottom';
-      ctx.fillText('🎯 点战场集火 · 点戳奇遇 · 拖放落塔', x0 + 2, slotStartY - 6);
+      ctx.fillText('🎯 点妖魔集火（易伤+18%）· 亮金按 ⚡ 破招', x0 + 2, slotStartY - 6);
       ctx.restore();
     }
 
@@ -1235,29 +1293,58 @@ export class CanvasUiManager {
       },
     });
 
-    // Tower Drag-or-Tap Ring (above Ultimate)
+    // Tower Drag-or-Tap Ring + Cycle Tower Pill (P0-2 + P1-1 + v0.20 18s live recharge ring!)
     const towerCharges = hud?.towerCharges ?? 0;
+    const towerMaxCharges = hud?.towerMaxCharges ?? 3;
+    const towerRechRatio = hud?.towerRechargeRatio ?? 1;
+    const towerRechSec = hud?.towerRechargeSecLeft ?? 0;
+    const unlockedTowers = hud?.unlockedTowers ?? [];
+    const showTowerCluster = !hud?.towerSealed && (towerCharges > 0 || unlockedTowers.length > 0);
+    const activeTowerSpec = TOWER_CATALOG[hud?.selectedTowerKind ?? 'thunder_pagoda'] ?? TOWER_CATALOG.thunder_pagoda;
     const towR = 27;
     const towCx = rightEdge - towR - 4;
     const towCy = ultCy - ultR - towR - 14;
-    drawCircleActionButton(ctx, this.hits, {
-      id: 'hud_tower',
-      cx: towCx,
-      cy: towCy,
-      r: towR,
-      icon: '⛩️',
-      label: '拖放塔',
-      accent: '#c084fc',
-      badgeText: String(towerCharges),
-      disabled: towerCharges <= 0 || Boolean(hud?.towerSealed),
-      pressed: this.pressedId === 'hud_tower',
-      onClick: () => {
-        this.engine?.triggerDeployTower();
-      },
-    });
+    if (showTowerCluster) {
+      const isRecharging = towerCharges < towerMaxCharges && towerRechSec > 0;
+      drawCircleActionButton(ctx, this.hits, {
+        id: 'hud_tower',
+        cx: towCx,
+        cy: towCy,
+        r: towR,
+        icon: activeTowerSpec.icon,
+        label: towerCharges > 0 ? '拖放塔' : isRecharging ? `${towerRechSec}秒蓄塔` : '拖放塔',
+        accent: '#c084fc',
+        fillRatio: isRecharging ? towerRechRatio : 1,
+        showArcWhenDisabled: true,
+        badgeText: `${towerCharges}/${towerMaxCharges}`,
+        disabled: towerCharges <= 0 || Boolean(hud?.towerSealed),
+        pressed: this.pressedId === 'hud_tower',
+        onClick: () => {
+          this.engine?.triggerDeployTower();
+        },
+      });
+      if (unlockedTowers.length >= 2) {
+        drawButton(ctx, this.hits, {
+          id: 'hud_tower_cycle',
+          x: towCx - towR - 58,
+          y: towCy - 14,
+          w: 52,
+          h: 28,
+          label: '⇄切塔',
+          variant: 'jade',
+          fontSize: 10.5,
+          radius: 14,
+          pressed: this.pressedId === 'hud_tower_cycle',
+          onClick: () => {
+            this.engine?.cycleTowerKind();
+          },
+        });
+      }
+    }
 
-    // Sword-Intent Parry Wave Ring (left of Ultimate)
+    // Sword-Intent Parry Wave Ring (left of Ultimate — erupts gold-amber glow when Perfect Parry window opens!)
     const dashCd = hud?.dashCooldownRatio ?? 0;
+    const parryDanger = Boolean(hud?.parryDangerActive) && dashCd <= 0.01;
     const dashR = 27;
     const dashCx = ultCx - ultR - dashR - 14;
     const dashCy = botY - dashR - 4;
@@ -1268,35 +1355,39 @@ export class CanvasUiManager {
       r: dashR,
       icon: '⚡',
       atlasIcon: 'icon_parry',
-      label: '破招',
-      accent: '#67e8f9',
+      label: parryDanger ? '反斩!' : '破招',
+      accent: parryDanger ? '#fbbf24' : '#67e8f9',
       fillRatio: 1 - dashCd,
+      activeGlow: parryDanger,
+      glowColor: 'rgba(251, 146, 60, 0.52)',
       pressed: this.pressedId === 'hud_dash',
       onClick: () => {
         this.engine?.triggerDash();
       },
     });
 
-    // Compact Dao Pavilion quick button above Tower button
+    // Compact Dao Pavilion quick button (P1-1: hidden on First Run so novices stay in core 180s flow without modal interruption!)
     const freeForges = hud?.freeForgesLeft ?? 0;
-    drawButton(ctx, this.hits, {
-      id: 'hud_dao',
-      x: rightEdge - 78,
-      y: towCy - towR - 42,
-      w: 76,
-      h: 30,
-      label: freeForges > 0 ? `☯ 参悟×${freeForges}` : '☯ 参悟',
-      variant: freeForges > 0 ? 'gold' : 'jade',
-      fontSize: 11.5,
-      radius: 15,
-      redDot: freeForges,
-      pressed: this.pressedId === 'hud_dao',
-      onClick: () => {
-        this.engine?.setPaused(true);
-        this.modal = { kind: 'dao', returnTo: 'none' };
-        this.markDirty();
-      },
-    });
+    if (!isFirstRun) {
+      drawButton(ctx, this.hits, {
+        id: 'hud_dao',
+        x: rightEdge - 78,
+        y: (showTowerCluster ? towCy - towR : ultCy - ultR) - 42,
+        w: 76,
+        h: 30,
+        label: freeForges > 0 ? `☯ 参悟×${freeForges}` : '☯ 参悟',
+        variant: freeForges > 0 ? 'gold' : 'jade',
+        fontSize: 11.5,
+        radius: 15,
+        redDot: freeForges,
+        pressed: this.pressedId === 'hud_dao',
+        onClick: () => {
+          this.engine?.setPaused(true);
+          this.modal = { kind: 'dao', returnTo: 'none' };
+          this.markDirty();
+        },
+      });
+    }
   }
 
   private paintToast(ctx: CanvasRenderingContext2D): void {
@@ -1403,16 +1494,16 @@ export class CanvasUiManager {
     if (!this.engine || this.adInFlight || this.modal.kind !== 'levelup') return;
     const hasFree = this.engine.getFreeRerollsLeft() > 0;
     if (!hasFree) {
-      if (!this.canUseRunAd('take_all_upgrades')) {
+      if (!this.canUseRunAd('reroll_upgrades')) {
         this.showToast('本局观礼换批次数已达上限，请直接择一突破');
         return;
       }
       this.adInFlight = true;
       this.markDirty();
       try {
-        const ok = await platform.showRewardedAd('take_all_upgrades', '观礼换一批境界突破神通');
+        const ok = await platform.showRewardedAd('reroll_upgrades', '观礼换一批境界突破神通');
         if (!ok || this.modal.kind !== 'levelup' || this.modal.choices !== curChoices) return;
-        this.recordRunAd('take_all_upgrades');
+        this.recordRunAd('reroll_upgrades');
       } finally {
         this.adInFlight = false;
         this.markDirty();
@@ -1493,15 +1584,15 @@ export class CanvasUiManager {
     }
   }
 
-  private async handleVictoryDoubleStones(): Promise<void> {
-    if (this.adInFlight || this.modal.kind !== 'victory' || this.modal.doubled) return;
-    const amt = this.modal.info.earnedStones;
+  private async handleSettlementDoubleStones(expectedKind: 'victory' | 'gameover'): Promise<void> {
+    if (this.adInFlight || this.modal.kind !== expectedKind || this.modal.doubled) return;
+    const amt = this.modal.kind === 'victory' ? this.modal.info.earnedStones : this.modal.earnedStones;
     if (amt <= 0 || !canUseNativeAd('double_spirit_stones')) return;
     this.adInFlight = true;
     this.markDirty();
     try {
       const ok = await platform.showRewardedAd('double_spirit_stones', `看广告双倍领取本局灵石 +💎 ${amt}`);
-      if (!ok || this.modal.kind !== 'victory' || this.modal.doubled) return;
+      if (!ok || this.modal.kind !== expectedKind || this.modal.doubled) return;
       progression.syncDailyAdProgress();
       sectMeta.grantStones(amt);
       this.modal = { ...this.modal, doubled: true };
@@ -1514,25 +1605,12 @@ export class CanvasUiManager {
     }
   }
 
+  private async handleVictoryDoubleStones(): Promise<void> {
+    await this.handleSettlementDoubleStones('victory');
+  }
+
   private async handleGameOverDoubleStones(): Promise<void> {
-    if (this.adInFlight || this.modal.kind !== 'gameover' || this.modal.doubled) return;
-    const amt = this.modal.earnedStones;
-    if (amt <= 0 || !canUseNativeAd('double_spirit_stones')) return;
-    this.adInFlight = true;
-    this.markDirty();
-    try {
-      const ok = await platform.showRewardedAd('double_spirit_stones', `看广告双倍领取本局灵石 +💎 ${amt}`);
-      if (!ok || this.modal.kind !== 'gameover' || this.modal.doubled) return;
-      progression.syncDailyAdProgress();
-      sectMeta.grantStones(amt);
-      this.modal = { ...this.modal, doubled: true };
-      sfx.playBreakthrough();
-      this.showToast(`💎 灵石翻倍成功！额外获得 +${amt} 灵石！`);
-      this.markDirty();
-    } finally {
-      this.adInFlight = false;
-      this.markDirty();
-    }
+    await this.handleSettlementDoubleStones('gameover');
   }
 
   private getLobbyFreeForgesLeft(): number {

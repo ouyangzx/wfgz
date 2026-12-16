@@ -384,9 +384,9 @@ export const RUNE_AFFIX_SPECS: Record<RuneAffixId, RuneAffixSpec> = {
     shortTag: '反应减息',
     icon: '🌀',
     accent: '#818cf8',
-    tierValues: [0.05, 0.08, 0.12, 0.17, 0.22],
-    descTemplate: '触发元素因果反应时缩减全部神通 {val} 调息（0.4秒内置冷却）',
-    formatValue: (v) => `${v.toFixed(2)}秒`,
+    tierValues: [0.02, 0.028, 0.036, 0.044, 0.052],
+    descTemplate: '触发元素因果反应时返还全部神通 {val} 调息（0.85秒内置冷却，受单循环上限约束）',
+    formatValue: (v) => `${(v * 100).toFixed(1)}%`,
   },
 };
 
@@ -704,7 +704,8 @@ class RuneWorkshopStore {
     this.cachedBonuses.frostPercentHp = Math.min(0.03, Number(frostPercentHp.toFixed(4)));
     this.cachedBonuses.bossShieldShred = Math.min(0.6, Number(bossShieldShred.toFixed(4)));
     this.cachedBonuses.counterAmp = Math.min(0.35, Number(counterAmp.toFixed(4)));
-    this.cachedBonuses.reactionCdrSec = Math.min(0.35, Number(reactionCdrSec.toFixed(4)));
+    // Plan A: reaction_cdr stores proportional refund fraction (capped at 10% per trigger, subject to 25% cycle cap)
+    this.cachedBonuses.reactionCdrSec = Math.min(0.1, Number(reactionCdrSec.toFixed(4)));
     this.cachedBonuses.equippedCount = equippedCount;
     this.cachedBonuses.powerScore = powerScore;
   }

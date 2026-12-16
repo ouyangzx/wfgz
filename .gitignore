@@ -3,13 +3,15 @@ node_modules/
 
 # Build artifacts
 dist/
+dist-itch/
 dist-minigame/
 dist-minigame-bundle/
 
-# Python cache & raw AI source plates
+# Python cache, raw AI source plates & generated copyright PDFs
 __pycache__/
 *.py[cod]
 scripts/source_plates/
+docs/copyright/*.pdf
 
 # Local tooling / graph cache
 .graphflow/

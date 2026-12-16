@@ -609,9 +609,10 @@ export function createDemonTwinHornGeometry(): THREE.BufferGeometry {
   ]);
 }
 
-// ==================== 3. ZERO-GC ADDITIVE GLOW PARTICLE BURST SYSTEM ====================
+// ==================== 3. ZERO-GC DUAL-LAYER INK-BONE + DUNHUANG MINERAL PARTICLE SYSTEM ====================
 
 const MAX_GLOW_PARTICLES = 1500;
+const MAX_INK_PARTICLES = 460;
 
 export interface GlowEmitOptions {
   speedMin?: number;
@@ -624,10 +625,15 @@ export interface GlowEmitOptions {
   lifeMax?: number;
   gravity?: number;
   drag?: number;
+  /** Skip paired dark sumi-e ink underlay when pure glow is desired. */
+  noInk?: boolean;
 }
 
 export class GlowBurstSystem {
+  /** Additive Dunhuang Mineral Heavy-Color + Razor Starburst + Talisman Ember layer (renderOrder 21). */
   public readonly points: THREE.Points;
+  /** NormalBlending Sumi-e Ink Splatter & Brush-Smoke Underlay layer (renderOrder 19, 1 DC total). */
+  public readonly inkPoints: THREE.Points;
 
   private readonly positions = new Float32Array(MAX_GLOW_PARTICLES * 3);
   private readonly colors = new Float32Array(MAX_GLOW_PARTICLES * 3);
@@ -645,11 +651,31 @@ export class GlowBurstSystem {
   private readonly startSize = new Float32Array(MAX_GLOW_PARTICLES);
   private readonly endSize = new Float32Array(MAX_GLOW_PARTICLES);
 
+  // Paired zero-GC Sumi-e Ink Splatter / Smoke Underlay pool
+  private readonly inkPositions = new Float32Array(MAX_INK_PARTICLES * 3);
+  private readonly inkColors = new Float32Array(MAX_INK_PARTICLES * 3);
+  private readonly inkSizes = new Float32Array(MAX_INK_PARTICLES);
+  private readonly inkAlphas = new Float32Array(MAX_INK_PARTICLES);
+  private readonly inkSeeds = new Float32Array(MAX_INK_PARTICLES);
+  private readonly inkVx = new Float32Array(MAX_INK_PARTICLES);
+  private readonly inkVy = new Float32Array(MAX_INK_PARTICLES);
+  private readonly inkVz = new Float32Array(MAX_INK_PARTICLES);
+  private readonly inkGravity = new Float32Array(MAX_INK_PARTICLES);
+  private readonly inkDrag = new Float32Array(MAX_INK_PARTICLES);
+  private readonly inkLife = new Float32Array(MAX_INK_PARTICLES);
+  private readonly inkMaxLife = new Float32Array(MAX_INK_PARTICLES);
+  private readonly inkStartSize = new Float32Array(MAX_INK_PARTICLES);
+  private readonly inkEndSize = new Float32Array(MAX_INK_PARTICLES);
+
   private cursor = 0;
   private activeCount = 0;
+  private inkCursor = 0;
+  private inkActiveCount = 0;
   private readonly tmpColor = new THREE.Color();
   private readonly geometry: THREE.BufferGeometry;
   private readonly material: THREE.ShaderMaterial;
+  private readonly inkGeometry: THREE.BufferGeometry;
+  private readonly inkMaterial: THREE.ShaderMaterial;
 
   constructor(pixelRatio = 1) {
     this.positions.fill(-999);
@@ -657,6 +683,12 @@ export class GlowBurstSystem {
     this.sizes.fill(0);
     this.life.fill(1);
     this.maxLife.fill(1);
+
+    this.inkPositions.fill(-999);
+    this.inkAlphas.fill(0);
+    this.inkSizes.fill(0);
+    this.inkLife.fill(1);
+    this.inkMaxLife.fill(1);
 
     this.geometry = new THREE.BufferGeometry();
     const posAttr = new THREE.BufferAttribute(this.positions, 3);
@@ -696,8 +728,8 @@ export class GlowBurstSystem {
           vAlpha = aAlpha;
           vCell = aCell;
           vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-          float ps = aSize * uPixelRatio * (275.0 / max(1.0, -mvPosition.z));
-          gl_PointSize = clamp(ps, 0.0, 48.0);
+          float ps = aSize * uPixelRatio * (290.0 / max(1.0, -mvPosition.z));
+          gl_PointSize = clamp(ps, 0.0, 54.0);
           gl_Position = projectionMatrix * mvPosition;
         }
       `,
@@ -713,10 +745,16 @@ export class GlowBurstSystem {
           float row = floor((vCell + 0.5) * 0.5);
           vec2 cellUv = vec2(col * 0.5 + 0.015 + gl_PointCoord.x * 0.47, (1.0 - row) * 0.5 - 0.015 - gl_PointCoord.y * 0.47);
           vec4 tex = texture2D(uMap, cellUv);
-          float alpha = tex.a * vAlpha * 0.72;
+          float alpha = tex.a * vAlpha * 0.84;
           if (alpha <= 0.01) discard;
-          vec3 tint = mix(vec3(1.0), vColor, 0.62);
-          gl_FragColor = vec4(tex.rgb * tint * 1.25, alpha);
+          // Preserve jewel-like Dunhuang mineral saturation (no pastel washout!) + razor HDR starburst core
+          float lum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
+          float coreHot = smoothstep(0.76, 0.99, lum);
+          vec3 mineralRgb = vColor * mix(0.68, 1.38, lum);
+          vec3 baseCol = mix(mineralRgb, tex.rgb * mix(vec3(1.0), vColor, 0.72), 0.34);
+          float cellPunch = vCell > 0.5 && vCell < 1.5 ? 1.48 : (vCell > 1.5 ? 1.35 : 1.18);
+          vec3 finalCol = mix(baseCol * cellPunch, vec3(1.22, 1.16, 1.0), coreHot * 0.46);
+          gl_FragColor = vec4(finalCol, alpha);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }
@@ -728,17 +766,198 @@ export class GlowBurstSystem {
 
     this.points = new THREE.Points(this.geometry, this.material);
     this.points.frustumCulled = false;
-    this.points.renderOrder = 20;
+    this.points.renderOrder = 21;
+
+    // Build paired NormalBlending Sumi-e Ink Splatter & Brush-Smoke Underlay (1 DC total, 0 extra textures)
+    this.inkGeometry = new THREE.BufferGeometry();
+    const inkPosAttr = new THREE.BufferAttribute(this.inkPositions, 3);
+    inkPosAttr.setUsage(THREE.DynamicDrawUsage);
+    const inkColAttr = new THREE.BufferAttribute(this.inkColors, 3);
+    inkColAttr.setUsage(THREE.DynamicDrawUsage);
+    const inkSizeAttr = new THREE.BufferAttribute(this.inkSizes, 1);
+    inkSizeAttr.setUsage(THREE.DynamicDrawUsage);
+    const inkAlphaAttr = new THREE.BufferAttribute(this.inkAlphas, 1);
+    inkAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+    const inkSeedAttr = new THREE.BufferAttribute(this.inkSeeds, 1);
+    inkSeedAttr.setUsage(THREE.DynamicDrawUsage);
+
+    this.inkGeometry.setAttribute('position', inkPosAttr);
+    this.inkGeometry.setAttribute('aColor', inkColAttr);
+    this.inkGeometry.setAttribute('aSize', inkSizeAttr);
+    this.inkGeometry.setAttribute('aAlpha', inkAlphaAttr);
+    this.inkGeometry.setAttribute('aSeed', inkSeedAttr);
+
+    this.inkMaterial = new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: hitAtlas },
+        uPixelRatio: { value: pixelRatio },
+      },
+      vertexShader: `
+        attribute float aSize;
+        attribute vec3 aColor;
+        attribute float aAlpha;
+        attribute float aSeed;
+        uniform float uPixelRatio;
+        varying vec3 vColor;
+        varying float vAlpha;
+        varying float vSeed;
+        void main() {
+          vColor = aColor;
+          vAlpha = aAlpha;
+          vSeed = aSeed;
+          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+          float ps = aSize * uPixelRatio * (310.0 / max(1.0, -mvPosition.z));
+          gl_PointSize = clamp(ps, 0.0, 66.0);
+          gl_Position = projectionMatrix * mvPosition;
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D uMap;
+        varying vec3 vColor;
+        varying float vAlpha;
+        varying float vSeed;
+        void main() {
+          if (vAlpha <= 0.006) discard;
+          vec2 centered = gl_PointCoord - 0.5;
+          float c = cos(vSeed * 6.28318);
+          float s = sin(vSeed * 6.28318);
+          vec2 rotUv = vec2(centered.x * c - centered.y * s, centered.x * s + centered.y * c) + 0.5;
+          // Sample cell 0 (top-left ink cloud) in 2x2 hitParticlesAtlas
+          vec2 smokeUv = vec2(0.015 + clamp(rotUv.x, 0.0, 1.0) * 0.47, 0.985 - clamp(rotUv.y, 0.0, 1.0) * 0.47);
+          vec4 smokeTex = texture2D(uMap, smokeUv);
+
+          // Procedural sumi-e ink splatter droplet breakup for calligraphic flying-ink specs
+          float r = length(centered) * 2.0;
+          float ang = atan(centered.y, centered.x);
+          float splatterEdge = 0.62 + 0.24 * sin(ang * 5.0 + vSeed * 18.0) + 0.14 * cos(ang * 9.0 - vSeed * 11.0);
+          float droplet = smoothstep(splatterEdge, splatterEdge * 0.38, r);
+          float isDroplet = step(0.48, fract(vSeed * 7.31));
+          float mask = mix(smokeTex.a * 0.88, max(droplet * 0.94, smokeTex.a * 0.42), isDroplet);
+
+          float alpha = mask * vAlpha * 0.82;
+          if (alpha <= 0.012) discard;
+
+          // Deep pine-soot black core with subtle dark-mineral ink rim (no gray haze!)
+          float rim = smoothstep(0.28, 0.88, r);
+          vec3 inkCore = vec3(0.018, 0.024, 0.032);
+          vec3 col = mix(inkCore, vColor * 0.22, rim * 0.68);
+          gl_FragColor = vec4(col, alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+    });
+
+    this.inkPoints = new THREE.Points(this.inkGeometry, this.inkMaterial);
+    this.inkPoints.frustumCulled = false;
+    this.inkPoints.renderOrder = 19;
   }
 
   public setPixelRatio(dpr: number): void {
     this.material.uniforms.uPixelRatio.value = dpr;
+    this.inkMaterial.uniforms.uPixelRatio.value = dpr;
   }
 
   private allocSlot(): number {
     const idx = this.cursor;
     this.cursor = (this.cursor + 1) % MAX_GLOW_PARTICLES;
     return idx;
+  }
+
+  private allocInkSlot(): number {
+    const idx = this.inkCursor;
+    this.inkCursor = (this.inkCursor + 1) % MAX_INK_PARTICLES;
+    return idx;
+  }
+
+  private spawnOneInk(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    r: number,
+    g: number,
+    b: number,
+    startSz: number,
+    endSz: number,
+    dur: number,
+    grav: number,
+    dragVal: number
+  ): void {
+    const idx = this.allocInkSlot();
+    if (this.inkLife[idx] >= this.inkMaxLife[idx]) {
+      this.inkActiveCount = Math.min(MAX_INK_PARTICLES, this.inkActiveCount + 1);
+    }
+    const i3 = idx * 3;
+    this.inkPositions[i3] = x;
+    this.inkPositions[i3 + 1] = y;
+    this.inkPositions[i3 + 2] = z;
+    this.inkColors[i3] = r;
+    this.inkColors[i3 + 1] = g;
+    this.inkColors[i3 + 2] = b;
+    this.inkVx[idx] = vx;
+    this.inkVy[idx] = vy;
+    this.inkVz[idx] = vz;
+    this.inkGravity[idx] = grav;
+    this.inkDrag[idx] = dragVal;
+    this.inkLife[idx] = 0;
+    this.inkMaxLife[idx] = Math.max(0.12, dur);
+    this.inkStartSize[idx] = startSz;
+    this.inkEndSize[idx] = endSz;
+    this.inkSizes[idx] = startSz;
+    this.inkAlphas[idx] = 1.0;
+    this.inkSeeds[idx] = Math.random();
+  }
+
+  public emitInkSplash(
+    x: number,
+    y: number,
+    z: number,
+    tintHex: number,
+    count: number,
+    opts?: GlowEmitOptions
+  ): void {
+    this.tmpColor.setHex(tintHex);
+    const cr = this.tmpColor.r;
+    const cg = this.tmpColor.g;
+    const cb = this.tmpColor.b;
+    const sMin = (opts?.speedMin ?? 3.2) * 0.72;
+    const sMax = (opts?.speedMax ?? 10.5) * 0.82;
+    const uMin = (opts?.upMin ?? 1.4) * 0.65;
+    const uMax = (opts?.upMax ?? 5.2) * 0.75;
+    const szMin = (opts?.sizeMin ?? 0.85) * 1.18;
+    const szMax = (opts?.sizeMax ?? 1.65) * 1.32;
+    const lMin = (opts?.lifeMin ?? 0.28) * 1.15;
+    const lMax = (opts?.lifeMax ?? 0.56) * 1.2;
+    const grav = (opts?.gravity ?? 10.0) * 0.65;
+    const dragVal = (opts?.drag ?? 3.8) * 1.1;
+
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = sMin + Math.random() * (sMax - sMin);
+      const sz = szMin + Math.random() * (szMax - szMin);
+      this.spawnOneInk(
+        x + (Math.random() - 0.5) * 0.42,
+        Math.max(0.18, y + (Math.random() - 0.5) * 0.25),
+        z + (Math.random() - 0.5) * 0.42,
+        Math.cos(ang) * spd,
+        uMin + Math.random() * (uMax - uMin),
+        Math.sin(ang) * spd,
+        cr,
+        cg,
+        cb,
+        sz,
+        sz * 1.48,
+        lMin + Math.random() * (lMax - lMin),
+        grav,
+        dragVal
+      );
+    }
   }
 
   private spawnOne(
@@ -827,8 +1046,14 @@ export class GlowBurstSystem {
         lMin + Math.random() * (lMax - lMin),
         grav,
         dragVal,
-        cr > 0.7 && cb < 0.45 ? (i % 3 === 0 ? 2 : 1) : cb > 0.72 && cr < 0.55 ? (i % 3 === 0 ? 3 : 1) : i % 4 === 0 ? 0 : 1
+        cr > 0.7 && cb < 0.45 ? (i % 3 === 0 ? 2 : 1) : cb > 0.72 && cr < 0.55 ? (i % 3 === 0 ? 3 : 1) : i % 4 === 0 ? 2 : 1
       );
+    }
+
+    // Paired NormalBlending sumi-e ink splatter bone beneath every mineral burst!
+    if (!opts?.noInk && count >= 3) {
+      const inkCount = Math.min(12, Math.max(2, Math.round(count * 0.38)));
+      this.emitInkSplash(x, y, z, colorHex, inkCount, opts);
     }
   }
 
@@ -867,8 +1092,33 @@ export class GlowBurstSystem {
         0.08,
         0.18 + Math.random() * 0.22,
         14.0,
-        4.2
+        4.2,
+        cr > 0.7 && cb < 0.45 ? (i % 3 === 0 ? 2 : 1) : cb > 0.72 && cr < 0.55 ? (i % 3 === 0 ? 3 : 1) : 1
       );
+    }
+    if (count >= 3) {
+      const inkCount = Math.min(6, Math.max(1, Math.round(count * 0.34)));
+      for (let i = 0; i < inkCount; i++) {
+        const ang = baseAng + (Math.random() - 0.5) * spread * 2.2;
+        const spd = 4.2 + Math.random() * 8.5;
+        const sz = 0.88 + Math.random() * 0.75;
+        this.spawnOneInk(
+          x,
+          Math.max(0.18, y),
+          z,
+          Math.cos(ang) * spd,
+          1.4 + Math.random() * 3.4,
+          Math.sin(ang) * spd,
+          cr,
+          cg,
+          cb,
+          sz,
+          sz * 1.45,
+          0.26 + Math.random() * 0.24,
+          8.5,
+          4.5
+        );
+      }
     }
   }
 
@@ -1006,50 +1256,95 @@ export class GlowBurstSystem {
   }
 
   public update(dt: number): void {
-    if (this.activeCount <= 0) return;
+    if (this.activeCount > 0) {
+      let aliveNow = 0;
+      for (let i = 0; i < MAX_GLOW_PARTICLES; i++) {
+        const ml = this.maxLife[i];
+        const l = this.life[i];
+        if (l >= ml) continue;
 
-    let aliveNow = 0;
-    for (let i = 0; i < MAX_GLOW_PARTICLES; i++) {
-      const ml = this.maxLife[i];
-      const l = this.life[i];
-      if (l >= ml) continue;
+        const nl = l + dt;
+        this.life[i] = nl;
+        if (nl >= ml) {
+          this.alphas[i] = 0;
+          this.sizes[i] = 0;
+          this.positions[i * 3 + 1] = -999;
+          continue;
+        }
 
-      const nl = l + dt;
-      this.life[i] = nl;
-      if (nl >= ml) {
-        this.alphas[i] = 0;
-        this.sizes[i] = 0;
-        this.positions[i * 3 + 1] = -999;
-        continue;
+        aliveNow++;
+        const t = nl / ml;
+        const damp = Math.exp(-this.drag[i] * dt);
+        this.vx[i] *= damp;
+        this.vz[i] *= damp;
+        this.vy[i] -= this.gravity[i] * dt;
+
+        const i3 = i * 3;
+        this.positions[i3] += this.vx[i] * dt;
+        this.positions[i3 + 1] += this.vy[i] * dt;
+        this.positions[i3 + 2] += this.vz[i] * dt;
+
+        if (this.positions[i3 + 1] < 0.08 && this.gravity[i] > 0) {
+          this.positions[i3 + 1] = 0.08;
+          this.vy[i] = Math.abs(this.vy[i]) * 0.35;
+        }
+
+        this.sizes[i] = this.startSize[i] + (this.endSize[i] - this.startSize[i]) * t;
+        this.alphas[i] = t < 0.14 ? t / 0.14 : Math.max(0, (1 - t) * (1 - t * 0.35));
       }
 
-      aliveNow++;
-      const t = nl / ml;
-      const damp = Math.exp(-this.drag[i] * dt);
-      this.vx[i] *= damp;
-      this.vz[i] *= damp;
-      this.vy[i] -= this.gravity[i] * dt;
-
-      const i3 = i * 3;
-      this.positions[i3] += this.vx[i] * dt;
-      this.positions[i3 + 1] += this.vy[i] * dt;
-      this.positions[i3 + 2] += this.vz[i] * dt;
-
-      if (this.positions[i3 + 1] < 0.08 && this.gravity[i] > 0) {
-        this.positions[i3 + 1] = 0.08;
-        this.vy[i] = Math.abs(this.vy[i]) * 0.35;
-      }
-
-      this.sizes[i] = this.startSize[i] + (this.endSize[i] - this.startSize[i]) * t;
-      this.alphas[i] = t < 0.14 ? t / 0.14 : Math.max(0, (1 - t) * (1 - t * 0.35));
+      this.activeCount = aliveNow;
+      (this.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+      (this.geometry.getAttribute('aColor') as THREE.BufferAttribute).needsUpdate = true;
+      (this.geometry.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
+      (this.geometry.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
+      (this.geometry.getAttribute('aCell') as THREE.BufferAttribute).needsUpdate = true;
     }
 
-    this.activeCount = aliveNow;
-    (this.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
-    (this.geometry.getAttribute('aColor') as THREE.BufferAttribute).needsUpdate = true;
-    (this.geometry.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
-    (this.geometry.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
-    (this.geometry.getAttribute('aCell') as THREE.BufferAttribute).needsUpdate = true;
+    if (this.inkActiveCount > 0) {
+      let inkAlive = 0;
+      for (let i = 0; i < MAX_INK_PARTICLES; i++) {
+        const ml = this.inkMaxLife[i];
+        const l = this.inkLife[i];
+        if (l >= ml) continue;
+
+        const nl = l + dt;
+        this.inkLife[i] = nl;
+        if (nl >= ml) {
+          this.inkAlphas[i] = 0;
+          this.inkSizes[i] = 0;
+          this.inkPositions[i * 3 + 1] = -999;
+          continue;
+        }
+
+        inkAlive++;
+        const t = nl / ml;
+        const damp = Math.exp(-this.inkDrag[i] * dt);
+        this.inkVx[i] *= damp;
+        this.inkVz[i] *= damp;
+        this.inkVy[i] -= this.inkGravity[i] * dt;
+
+        const i3 = i * 3;
+        this.inkPositions[i3] += this.inkVx[i] * dt;
+        this.inkPositions[i3 + 1] += this.inkVy[i] * dt;
+        this.inkPositions[i3 + 2] += this.inkVz[i] * dt;
+
+        if (this.inkPositions[i3 + 1] < 0.08 && this.inkGravity[i] > 0) {
+          this.inkPositions[i3 + 1] = 0.08;
+          this.inkVy[i] = 0;
+        }
+
+        this.inkSizes[i] = this.inkStartSize[i] + (this.inkEndSize[i] - this.inkStartSize[i]) * t;
+        this.inkAlphas[i] = t < 0.12 ? t / 0.12 : Math.max(0, (1 - t) * (1 - t * 0.45));
+      }
+
+      this.inkActiveCount = inkAlive;
+      (this.inkGeometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+      (this.inkGeometry.getAttribute('aColor') as THREE.BufferAttribute).needsUpdate = true;
+      (this.inkGeometry.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
+      (this.inkGeometry.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
+      (this.inkGeometry.getAttribute('aSeed') as THREE.BufferAttribute).needsUpdate = true;
+    }
   }
 
   public clear(): void {
@@ -1063,11 +1358,24 @@ export class GlowBurstSystem {
     (this.geometry.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
     (this.geometry.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
     (this.geometry.getAttribute('aCell') as THREE.BufferAttribute).needsUpdate = true;
+
+    this.inkPositions.fill(-999);
+    this.inkAlphas.fill(0);
+    this.inkSizes.fill(0);
+    this.inkLife.fill(1);
+    this.inkMaxLife.fill(1);
+    this.inkActiveCount = 0;
+    (this.inkGeometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+    (this.inkGeometry.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
+    (this.inkGeometry.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
+    (this.inkGeometry.getAttribute('aSeed') as THREE.BufferAttribute).needsUpdate = true;
   }
 
   public dispose(): void {
     this.geometry.dispose();
     this.material.dispose();
+    this.inkGeometry.dispose();
+    this.inkMaterial.dispose();
   }
 }
 
@@ -1970,6 +2278,10 @@ export interface FlameVortexUserData {
   innerFunnel: THREE.Mesh;
   outerShader: THREE.ShaderMaterial;
   innerShader: THREE.ShaderMaterial;
+  inkUnderlayMesh?: THREE.Mesh;
+  inkUnderlayMat?: THREE.ShaderMaterial;
+  inkShroudMesh?: THREE.Mesh;
+  inkShroudMat?: THREE.ShaderMaterial;
   ringsMesh: THREE.Mesh;
   floorRune: THREE.Mesh;
 }
@@ -2005,6 +2317,17 @@ function createHelicalFunnelGeometry(
 export function buildFlameVortexMesh(radius: number, primaryHex: number, secondaryHex: number): THREE.Group {
   const group = new THREE.Group();
 
+  // 0. Dark Sumi-e Ink Underlay on floor (NormalBlending ink vortex anchor so cinnabar fire pops!)
+  const inkUnderlayMat = createInkSmokeUnderlayShaderMaterial(0x0b0505, primaryHex, 'radial');
+  inkUnderlayMat.uniforms.uOpacity.value = 0.86;
+  inkUnderlayMat.uniforms.uScrollSpeed.value = 1.15;
+  const inkUnderlayMesh = new THREE.Mesh(getUnitPlane(), inkUnderlayMat);
+  inkUnderlayMesh.rotation.x = -Math.PI / 2;
+  inkUnderlayMesh.position.y = 0.06;
+  inkUnderlayMesh.scale.set(radius * 2.38, radius * 2.38, 1);
+  inkUnderlayMesh.renderOrder = 11;
+  group.add(inkUnderlayMesh);
+
   // 1. Glowing scorched rune ring on floor
   const floorRune = new THREE.Mesh(
     getUnitPlane(),
@@ -2012,7 +2335,7 @@ export function buildFlameVortexMesh(radius: number, primaryHex: number, seconda
       map: getCachedRuneCircleTexture(hexToCss(primaryHex)),
       color: 0xffffff,
       transparent: true,
-      opacity: 0.58,
+      opacity: 0.56,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
@@ -2024,6 +2347,30 @@ export function buildFlameVortexMesh(radius: number, primaryHex: number, seconda
   floorRune.scale.set(radius * 2.15, radius * 2.15, 1);
   group.add(floorRune);
 
+  // 1b. Calligraphy Black-Ink Outer Swirl Shroud (NormalBlending wrapping the cinnabar-gold flame core!)
+  const inkShroudMat = createPainterlyErosionRibbonMaterial(
+    {
+      darkHex: 0x070404,
+      mineralHex: primaryHex,
+      hotHex: secondaryHex,
+      accentHex: secondaryHex,
+    },
+    {
+      additive: false,
+      scrollSpeed: 1.85,
+      opacity: 0.88,
+      noiseScale: 1.65,
+      coreBoost: 1.12,
+    }
+  );
+  const inkShroudMesh = new THREE.Mesh(
+    createHelicalFunnelGeometry(radius * 0.88, radius * 0.24, 6.4, 16, 8, -3.1),
+    inkShroudMat
+  );
+  inkShroudMesh.position.y = 3.15;
+  inkShroudMesh.renderOrder = 14;
+  group.add(inkShroudMesh);
+
   // 2. Helical outer fiery energy cone powered by scrolling 2D FBM GLSL flame shader
   const outerShader = createFlameVortexShaderMaterial(primaryHex, secondaryHex);
   const outerFunnel = new THREE.Mesh(
@@ -2031,20 +2378,22 @@ export function buildFlameVortexMesh(radius: number, primaryHex: number, seconda
     outerShader
   );
   outerFunnel.position.y = 3.1;
+  outerFunnel.renderOrder = 16;
   group.add(outerFunnel);
 
   // 3. Blazing inner plasma flame core shader (counter-twisting for rich fiery depth)
   const innerShader = createFlameVortexShaderMaterial(secondaryHex, 0xfff3b0);
-  innerShader.uniforms.uOpacity.value = 0.68;
+  innerShader.uniforms.uOpacity.value = 0.72;
   const innerFunnel = new THREE.Mesh(
     createHelicalFunnelGeometry(radius * 0.38, radius * 0.09, 5.7, 12, 6, -3.4),
     innerShader
   );
   innerFunnel.position.y = 2.85;
+  innerFunnel.renderOrder = 17;
   group.add(innerFunnel);
 
   // 4. Six stacked swirling ember rings merged into ONE vertex-colored BufferGeometry!
-  const ringColors = [primaryHex, secondaryHex, 0xffb703, 0xff5a26, 0xffe066, primaryHex];
+  const ringColors = [primaryHex, secondaryHex, 0xffb703, 0xd9381e, 0xffe066, primaryHex];
   const ringParts: MergeGeoPart[] = [];
   for (let i = 0; i < 6; i++) {
     const frac = i / 5;
@@ -2062,11 +2411,12 @@ export function buildFlameVortexMesh(radius: number, primaryHex: number, seconda
       color: 0xffffff,
       vertexColors: true,
       transparent: true,
-      opacity: 0.46,
+      opacity: 0.48,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     })
   );
+  ringsMesh.renderOrder = 18;
   group.add(ringsMesh);
 
   group.userData.vfx = {
@@ -2074,6 +2424,10 @@ export function buildFlameVortexMesh(radius: number, primaryHex: number, seconda
     innerFunnel,
     outerShader,
     innerShader,
+    inkUnderlayMesh,
+    inkUnderlayMat,
+    inkShroudMesh,
+    inkShroudMat,
     ringsMesh,
     floorRune,
   } satisfies FlameVortexUserData;
@@ -2089,6 +2443,14 @@ export function updateFlameVortexMesh(group: THREE.Group, life: number, dt: numb
   data.outerFunnel.rotation.y += dt * 4.2;
   data.innerFunnel.rotation.y -= dt * 7.2;
   data.floorRune.rotation.z -= dt * 3.8;
+  if (data.inkUnderlayMat && data.inkUnderlayMesh) {
+    data.inkUnderlayMat.uniforms.uTime.value = life;
+    data.inkUnderlayMesh.rotation.z += dt * 2.2;
+  }
+  if (data.inkShroudMat && data.inkShroudMesh) {
+    data.inkShroudMat.uniforms.uTime.value = life;
+    data.inkShroudMesh.rotation.y -= dt * 3.4;
+  }
   data.ringsMesh.rotation.y += dt * 8.4;
   data.ringsMesh.position.x = Math.cos(life * 9) * 0.16;
   data.ringsMesh.position.z = Math.sin(life * 9) * 0.16;
@@ -2424,39 +2786,46 @@ export function updateMeteorEffectMesh(
 export interface ImpactDecalUserData {
   mats: THREE.MeshBasicMaterial[];
   baseOpacities: number[];
+  scorchMat?: THREE.ShaderMaterial;
 }
 
 /**
- * Glowing cracked-rune crater decal left after Meteor Slam or Boss Shield Break!
+ * Sumi-e Ink Splatter + Dunhuang Mineral Scorch Crater Decal left on the dark flagstones after impacts!
  */
 export function buildImpactDecalMesh(radius: number, colorHex: number): THREE.Group {
   const group = new THREE.Group();
   const mats: THREE.MeshBasicMaterial[] = [];
   const baseOpacities: number[] = [];
 
-  // Scorched dark crater core
-  const craterMat = new THREE.MeshBasicMaterial({
-    color: 0x0b0a10,
-    transparent: true,
-    opacity: 0.52,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    forceSinglePass: true,
-  });
-  const crater = new THREE.Mesh(getUnitCircle(), craterMat);
-  crater.rotation.x = -Math.PI / 2;
-  crater.position.y = 0.05;
-  crater.scale.setScalar(radius * 0.82);
-  group.add(crater);
-  mats.push(craterMat);
-  baseOpacities.push(0.52);
+  // 1. Hand-painted Sumi-e Scorch & Cracked Mineral Seal (NormalBlending dark ink crater + mineral fissures!)
+  const scorchMat = createGroundScorchGlyphShaderMaterial(
+    {
+      darkHex: 0x06090d,
+      mineralHex: colorHex,
+      hotHex: 0xfff2c2,
+      accentHex: colorHex,
+    },
+    {
+      glyphQuad: [Math.random() < 0.5 ? 0 : 1, Math.random() < 0.5 ? 0 : 1],
+      glyphIntensity: 0.72,
+      crackIntensity: 1.18,
+      opacity: 0.92,
+    }
+  );
+  const scorchPlane = new THREE.Mesh(getUnitPlane(), scorchMat);
+  scorchPlane.rotation.x = -Math.PI / 2;
+  scorchPlane.rotation.z = Math.random() * Math.PI * 2;
+  scorchPlane.position.y = 0.055;
+  scorchPlane.scale.set(radius * 2.18, radius * 2.18, 1);
+  scorchPlane.renderOrder = 9;
+  group.add(scorchPlane);
 
-  // Glowing cracked rune ring
+  // 2. Glowing mineral cracked rune ring accent
   const runeMat = new THREE.MeshBasicMaterial({
     map: getCachedRuneCircleTexture(hexToCss(colorHex)),
     color: 0xffffff,
     transparent: true,
-    opacity: 0.95,
+    opacity: 0.78,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
@@ -2464,49 +2833,52 @@ export function buildImpactDecalMesh(radius: number, colorHex: number): THREE.Gr
   });
   const rune = new THREE.Mesh(getUnitPlane(), runeMat);
   rune.rotation.x = -Math.PI / 2;
-  rune.position.y = 0.09;
-  rune.scale.set(radius * 2.05, radius * 2.05, 1);
+  rune.position.y = 0.085;
+  rune.scale.set(radius * 1.85, radius * 1.85, 1);
+  rune.renderOrder = 10;
   group.add(rune);
   mats.push(runeMat);
-  baseOpacities.push(0.92);
+  baseOpacities.push(0.78);
 
-  // 7 radial glowing ground fissure cracks merged into 1 BufferGeometry!
+  // 3. Radial molten-gold / mineral ground fissure shards merged into 1 BufferGeometry
   const crackMat = new THREE.MeshBasicMaterial({
-    color: 0xffe066,
+    color: colorHex,
     transparent: true,
-    opacity: 0.85,
+    opacity: 0.72,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
     forceSinglePass: true,
   });
   mats.push(crackMat);
-  baseOpacities.push(0.85);
+  baseOpacities.push(0.72);
 
   const plane = getUnitPlane();
   const crackParts: MergeGeoPart[] = [];
-  for (let i = 0; i < 7; i++) {
-    const ang = (i / 7) * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
-    const len = radius * (0.65 + Math.random() * 0.42);
+  for (let i = 0; i < 6; i++) {
+    const ang = (i / 6) * Math.PI * 2 + (Math.random() - 0.5) * 0.32;
+    const len = radius * (0.58 + Math.random() * 0.4);
     crackParts.push({
       geo: plane,
       matrix: makePartMatrix(
-        Math.cos(ang) * len * 0.48,
-        0.1,
-        Math.sin(ang) * len * 0.48,
+        Math.cos(ang) * len * 0.45,
+        0.095,
+        Math.sin(ang) * len * 0.45,
         -Math.PI / 2,
         -ang,
         0,
         len,
-        0.14 + Math.random() * 0.1,
+        0.12 + Math.random() * 0.08,
         1,
         'YXZ'
       ),
     });
   }
-  group.add(new THREE.Mesh(mergeVfxParts(crackParts, false), crackMat));
+  const crackMesh = new THREE.Mesh(mergeVfxParts(crackParts, false), crackMat);
+  crackMesh.renderOrder = 11;
+  group.add(crackMesh);
 
-  group.userData.vfx = { mats, baseOpacities } satisfies ImpactDecalUserData;
+  group.userData.vfx = { mats, baseOpacities, scorchMat } satisfies ImpactDecalUserData;
   return group;
 }
 
@@ -2516,6 +2888,11 @@ export function updateImpactDecalMesh(group: THREE.Group, progress: number): voi
   const fade = Math.max(0, 1 - progress * progress);
   for (let i = 0; i < data.mats.length; i++) {
     data.mats[i].opacity = data.baseOpacities[i] * fade;
+  }
+  if (data.scorchMat) {
+    data.scorchMat.uniforms.uTime.value = progress * 3.0;
+    data.scorchMat.uniforms.uDissolve.value = Math.max(0, (progress - 0.42) / 0.58);
+    data.scorchMat.uniforms.uOpacity.value = 0.92 * Math.max(0, 1 - progress * 0.72);
   }
 }
 
@@ -2684,36 +3061,41 @@ export function updateFrostWaveMesh(group: THREE.Group, life: number): void {
  * Upgraded Boss Telegraph ring using etched crimson Xianxia rune circle!
  */
 export function buildBossTelegraphRings(radius: number): { outerRing: THREE.Mesh; fillDisc: THREE.Mesh } {
+  // P1-4 Muted Readability: NormalBlending crimson fill + toneMapped=false ring cuts crisply through bright Ice/Fire/Thunder ground fields!
   const outerRing = new THREE.Mesh(
     getUnitPlane(),
     new THREE.MeshBasicMaterial({
-      map: getCachedRuneCircleTexture('#ff3b30'),
+      map: getCachedRuneCircleTexture('#ff2d20'),
       color: 0xffffff,
       side: THREE.DoubleSide,
       forceSinglePass: true,
       transparent: true,
-      opacity: 0.96,
-      blending: THREE.AdditiveBlending,
+      opacity: 0.98,
+      blending: THREE.NormalBlending,
       depthWrite: false,
+      toneMapped: false,
     })
   );
   outerRing.rotation.x = -Math.PI / 2;
   outerRing.scale.set(radius * 2.08, radius * 2.08, 1);
+  outerRing.renderOrder = 15;
 
   const fillDisc = new THREE.Mesh(
     getUnitCircle(),
     new THREE.MeshBasicMaterial({
-      color: 0xff3b30,
+      color: 0xdc1e1e,
       side: THREE.DoubleSide,
       forceSinglePass: true,
       transparent: true,
-      opacity: 0.32,
-      blending: THREE.AdditiveBlending,
+      opacity: 0.42,
+      blending: THREE.NormalBlending,
       depthWrite: false,
+      toneMapped: false,
     })
   );
   fillDisc.rotation.x = -Math.PI / 2;
   fillDisc.scale.set(0.01, 0.01, 1);
+  fillDisc.renderOrder = 14;
 
   return { outerRing, fillDisc };
 }

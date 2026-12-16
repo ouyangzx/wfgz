@@ -58,16 +58,16 @@ export function computeChapterHpMult(chapterNum: number): number {
   return Number(m.toFixed(2));
 }
 
-/** M_gateDmg(c) = 1 + 0.35*(c-1) + 0.018*(c-1)^1.85 -> 1.00x (Ch.1) to 20.29x (Ch.30). */
+/** M_gateDmg(c) = 1 + 0.52*(c-1) + 0.024*(c-1)^1.85 -> Ch.1=1.00x, Ch.4=2.74x, Ch.6=4.07x (20-26 hit tension corridor!). */
 export function computeChapterGateDamageMult(chapterNum: number): number {
   const d = Math.max(0, Math.floor(chapterNum) - 1);
-  return Number((1 + 0.35 * d + 0.018 * Math.pow(d, 1.85)).toFixed(2));
+  return Number((1 + 0.52 * d + 0.024 * Math.pow(d, 1.85)).toFixed(2));
 }
 
-/** M_speed(c) = min(1.48, 1 + 0.0165*(c-1)) -> caps at 1.48x to preserve combat readability. */
+/** M_speed(c) = min(1.30, 1 + 0.0105*(c-1)) -> Plan A caps at 1.30x so Ch.30 rushers stay readable (>=7.5s crossing). */
 export function computeChapterSpeedMult(chapterNum: number): number {
   const d = Math.max(0, Math.floor(chapterNum) - 1);
-  return Number(Math.min(1.48, 1 + 0.0165 * d).toFixed(2));
+  return Number(Math.min(1.3, 1 + 0.0105 * d).toFixed(2));
 }
 
 /** RecPower(c) = round(100 * M_hp(c)^1.45) -> 100 (Ch.1) to 348,667 (Ch.30). */
@@ -78,27 +78,47 @@ export function computeChapterRecPower(hpMult: number): number {
 // ==================== 2. WAVE, ELITE & BOSS SCALING (§6.1) ====================
 
 /**
- * Wave resilience multipliers:
- * W1=1.00, W2=1.34, W3=1.68, W4=1.55 (deliberately lower for PEAK musou flood!), W5=2.15,
- * Endless W6+ = 2.15 * 1.22^(w-5) for natural soft-cap ceiling around W12-W20.
+ * Plan A+ Mid-Game Calibrated wave resilience multipliers aligned with the 8x-13x in-run DPS curve:
+ * - W1 = 1.00x (crisp mortal opening, 1-2 hits on fodder so Lv.2 breaks through in 14-19s)
+ * - W2 = 2.45x (prevents 1-hit stray melts; enables primer->detonator elemental reactions!)
+ * - W3 = 4.10x (chunky mid-game frontline alongside Mid-Boss so Lv.3 branch power spike is felt!)
+ * - W4 = 3.65x (deliberately < W3 for PEAK musou flood relief, yet +70% tankier than old 2.15x so mobs enter mid-field!)
+ * - W5 = 5.60x (serious final-wave vanguard pressure alongside Final Boss!)
+ * - Endless W6+ = 5.60 * 1.24^(w-5) for a real late-game survival wall.
+ *
+ * Optional `waveProgress` in [0, 1] adds a gentle 0% -> +18% intra-wave ramp on W2+ so late-wave
+ * spawns keep pace with mid-wave level-ups without jarring wave-boundary cliffs.
  */
-export function computeWaveMinionHpScale(wave: number): number {
+export function computeWaveMinionHpScale(wave: number, waveProgress = 0): number {
   const w = Math.max(1, Math.floor(wave));
+  const clampedProg = Math.max(0, Math.min(1, Number.isFinite(waveProgress) ? waveProgress : 0));
+  const intraWaveRamp = w >= 2 ? 1 + clampedProg * 0.18 : 1.0;
+  let base: number;
   switch (w) {
     case 1:
-      return 1.0;
+      base = 1.0;
+      break;
     case 2:
-      return 1.34;
+      base = 2.45;
+      break;
     case 3:
-      return 1.68;
+      base = 4.1;
+      break;
     case 4:
-      return 1.55;
+      base = 3.65;
+      break;
     case 5:
-      return 2.15;
+      base = 5.6;
+      break;
     default:
-      return Number((2.15 * Math.pow(1.22, w - 5)).toFixed(3));
+      base = 5.6 * Math.pow(1.24, w - 5);
+      break;
   }
+  return Number((base * intraWaveRamp).toFixed(3));
 }
+
+/** Minimum base HP floor for Elite minions so squishy imp/runner rolls never become paper elites. */
+export const ELITE_MIN_BASE_HP = 48;
 
 /** Elite HP multiplier: 7.8x (Ch.1) scaling smoothly to 10.8x (Ch.26-30). */
 export function computeEliteHpMultiplier(chapterNum: number): number {
@@ -200,18 +220,18 @@ export function computeQualityDensityProfile(
 
 // ==================== 5. WAVE XP BUDGET & ANTI-MATTHEW-EFFECT DROPPER (§5.3) ====================
 
-/** 15-level in-run cultivation curve (Lv.1-10 core + Lv.11-15 late transcendence). */
+/** 15-level Plan A in-run cultivation curve (14-19s first breakthrough, smooth +2 lv/wave pacing). */
 export const XP_TABLE_EXTENDED: readonly number[] = [
-  18, 32, 52, 78, 112, 155, 208, 272, 350, 440, 540, 660, 800, 960, 1150,
+  28, 52, 82, 120, 168, 225, 295, 380, 480, 600, 740, 900, 1080, 1280, 1500,
 ];
 
-/** Exact per-wave XP budgets aligned to WAVE_TARGET_LEVELS = [3, 5, 6, 8, 10] (cumul: 50, 180, 292, 655, 1277). */
-export const WAVE_XP_BUDGETS: readonly number[] = [50, 130, 112, 363, 622];
+/** Exact per-wave XP budgets aligned to WAVE_TARGET_LEVELS = [2, 4, 6, 8, 10] (cumul: 32, 162, 442, 942, 1762). */
+export const WAVE_XP_BUDGETS: readonly number[] = [32, 130, 280, 500, 820];
 
 export function getWaveXpBudget(wave: number): number {
   const w = Math.max(1, Math.floor(wave));
   if (w <= WAVE_XP_BUDGETS.length) return WAVE_XP_BUDGETS[w - 1];
-  return Math.round(622 + (w - 5) * 140);
+  return Math.round(820 + (w - 5) * 180);
 }
 
 /**
@@ -303,4 +323,81 @@ export function getPowerReadinessBadge(
   if (ratio >= 1.05) return { label: '稳妥破境', cssClass: 'ready', ratio };
   if (ratio >= 0.72) return { label: '克制可胜', cssClass: 'tight', ratio };
   return { label: '高压越级', cssClass: 'hard', ratio };
+}
+
+// ==================== 8. UNIFIED COOLDOWN, HASTE & REFUND BUDGET (Plan A) ====================
+
+/** Hard ceiling on additive static haste pool: maxCooldown >= baseCD / (1 + 0.85) ≈ 0.54x baseCD. */
+export const STATIC_HASTE_CAP = 0.85;
+/** Hard ceilings on dynamic cooldown tick-rate multiplier (additive burst haste, never multiplicative 5.28x!). */
+export const DYNAMIC_TICK_CAP_NORMAL = 1.45;
+export const DYNAMIC_TICK_CAP_ULT = 1.85;
+/** Maximum fraction of a slot's maxCooldown that all refund sources combined may shave in a single cast cycle. */
+export const PER_CYCLE_CD_REFUND_CAP_RATIO = 0.25;
+
+/** Per-slot physical minimum cooldown floor so heavy skills never collapse to 0.25s machine-gun spam. */
+export function computeSlotMinCooldownFloor(baseCooldown: number): number {
+  const safeBase = Math.max(0.5, baseCooldown);
+  return Math.max(0.55, Number((safeBase * 0.42).toFixed(2)));
+}
+
+/**
+ * Unified Static Cooldown (Gate 1):
+ * Replaces unconstrained multiplicative CDR chains with a diminishing-returns additive haste pool:
+ *   effectiveCD = max(slotFloor, baseCD * branchCdMult * heavyCastMult / (1 + min(0.85, staticHaste)))
+ * Note: `inDomainBuff` is intentionally EXCLUDED here and applied ONLY once inside `computeDynamicCdTickRate`
+ * (fixes the former 0.68 / 1.45 = 2.13x Sword Domain double-dipping bug!).
+ */
+export function computeUnifiedStaticCooldown(opts: {
+  baseCooldown: number;
+  level: number;
+  hasRapid?: boolean;
+  branchCdMult?: number;
+  heavyCastMult?: number;
+  /** Out-of-run + weekly cooldown multiplier (e.g. 1.0 -> 0.62); converted smoothly into additive haste. */
+  metaCooldownMult?: number;
+  /** Extra additive static haste from Lv.8 breakthrough (+0.08), lone_blade (+0.25), etc. */
+  extraStaticHaste?: number;
+  /** Transcension ascend stacks (Lv.6+ / endless): +4% haste/stack, capped at +24%. */
+  ascendStacks?: number;
+}): number {
+  const safeBase = Math.max(0.5, opts.baseCooldown);
+  const clampedLv = Math.max(1, Math.min(5, Math.floor(opts.level)));
+  const levelHaste = (clampedLv - 1) * 0.03; // Lv.1=0%, Lv.5=+12%
+  const rapidHaste = opts.hasRapid ? 0.15 : 0;
+  const metaMult = Math.max(0.62, Math.min(1.5, opts.metaCooldownMult ?? 1.0));
+  // If weekly affix slows cooldown (>1.0), treat it as a penalty multiplier; if <1.0 convert cleanly to haste.
+  const metaHaste = metaMult < 1.0 ? 1 / metaMult - 1 : 0;
+  const metaSlowPenalty = metaMult > 1.0 ? metaMult : 1.0;
+  const extraLevels = Math.max(0, Math.floor(opts.level) - 5) + Math.max(0, Math.floor(opts.ascendStacks ?? 0));
+  const transcendHaste = Math.min(0.24, extraLevels * 0.04);
+
+  const staticHaste = Math.min(
+    STATIC_HASTE_CAP,
+    Math.max(0, levelHaste + rapidHaste + metaHaste + (opts.extraStaticHaste ?? 0) + transcendHaste)
+  );
+
+  const penaltyMult = (opts.branchCdMult ?? 1.0) * (opts.heavyCastMult ?? 1.0) * metaSlowPenalty;
+  const floor = computeSlotMinCooldownFloor(safeBase);
+  const raw = (safeBase * penaltyMult) / (1 + staticHaste);
+  return Number(Math.max(floor, raw).toFixed(3));
+}
+
+/**
+ * Unified Dynamic Cooldown Tick-Rate (Gate 2):
+ * Additive burst haste capped at 1.45x (normal) / 1.85x (during Sword Immortal Ultimate).
+ */
+export function computeDynamicCdTickRate(opts: {
+  inDomainBuff: boolean;
+  perfectDashActive: boolean;
+  thunderPylonActive: boolean;
+  ultimateActive: boolean;
+}): number {
+  let burstHaste = 0;
+  if (opts.inDomainBuff) burstHaste += 0.25;
+  if (opts.perfectDashActive) burstHaste += 0.2;
+  if (opts.thunderPylonActive) burstHaste += 0.2;
+  if (opts.ultimateActive) burstHaste += 0.5;
+  const cap = opts.ultimateActive ? DYNAMIC_TICK_CAP_ULT : DYNAMIC_TICK_CAP_NORMAL;
+  return Number(Math.min(cap, 1 + burstHaste).toFixed(3));
 }

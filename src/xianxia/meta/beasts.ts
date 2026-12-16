@@ -188,9 +188,9 @@ export const BEAST_SPECS: Record<BeastId, BeastSpec> = {
     bgTint: 'rgba(14, 72, 108, 0.42)',
     tier: 'heaven',
     tierLabel: '天阶神兽',
-    activeIntervalSec: 8,
+    activeIntervalSec: 11,
     activeName: '寒渊霜风',
-    activeDesc: '主战每 8 秒喷吐寒渊霜风，大范围铺冰并大幅削减大妖护盾',
+    activeDesc: '主战每 11 秒喷吐寒渊霜风，大范围铺冰并大幅削减大妖护盾',
     auraName: '碎盾寒威',
     formatAuraAtStar: (star) => {
       const a = getBeastAuraStats('ice_tiger', star);
@@ -206,9 +206,9 @@ export const BEAST_SPECS: Record<BeastId, BeastSpec> = {
     bgTint: 'rgba(72, 24, 118, 0.44)',
     tier: 'hongmeng',
     tierLabel: '鸿蒙圣兽',
-    activeIntervalSec: 7,
+    activeIntervalSec: 10,
     activeName: '紫霄雷链',
-    activeDesc: '主战每 7 秒锁敌精英或残血妖将，劈出四跳紫霄雷链并附加感电',
+    activeDesc: '主战每 10 秒锁敌精英或残血妖将，劈出四跳紫霄雷链并附加感电',
     auraName: '天雷破妄',
     formatAuraAtStar: (star) => {
       const a = getBeastAuraStats('thunder_roc', star);
@@ -224,9 +224,9 @@ export const BEAST_SPECS: Record<BeastId, BeastSpec> = {
     bgTint: 'rgba(116, 38, 14, 0.44)',
     tier: 'hongmeng',
     tierLabel: '鸿蒙圣兽',
-    activeIntervalSec: 9,
+    activeIntervalSec: 12.5,
     activeName: '赤莲火羽环',
-    activeDesc: '主战每 9 秒绽放赤莲火羽环焚尽近身妖潮，并回复护山阵 4% 气血',
+    activeDesc: '主战每 12.5 秒绽放赤莲火羽环焚尽近身妖潮，并回复护山阵 4% 气血',
     auraName: '焚穹火意',
     formatAuraAtStar: (star) => {
       const a = getBeastAuraStats('flame_phoenix', star);
@@ -242,9 +242,9 @@ export const BEAST_SPECS: Record<BeastId, BeastSpec> = {
     bgTint: 'rgba(14, 78, 52, 0.42)',
     tier: 'heaven',
     tierLabel: '天阶神兽',
-    activeIntervalSec: 8,
+    activeIntervalSec: 11.5,
     activeName: '青木灵露',
-    activeDesc: '主战每 8 秒播撒青木灵露，于场中催生两枚可引爆的「青木灵丹」',
+    activeDesc: '主战每 11.5 秒播撒青木灵露，于场中催生两枚可引爆的「青木灵丹」',
     auraName: '青帝护脉',
     formatAuraAtStar: (star) => {
       const a = getBeastAuraStats('wood_tortoise', star);
@@ -260,9 +260,9 @@ export const BEAST_SPECS: Record<BeastId, BeastSpec> = {
     bgTint: 'rgba(120, 84, 14, 0.44)',
     tier: 'hongmeng',
     tierLabel: '鸿蒙圣兽',
-    activeIntervalSec: 8,
+    activeIntervalSec: 11.5,
     activeName: '太白麒麟印',
-    activeDesc: '主战每 8 秒降下金霄瑞印斩裂妖潮并赋予目标【脆弱】易伤',
+    activeDesc: '主战每 11.5 秒降下金霄瑞印斩裂妖潮并赋予目标【脆弱】易伤',
     auraName: '瑞金破军',
     formatAuraAtStar: (star) => {
       const a = getBeastAuraStats('gold_qilin', star);
@@ -278,9 +278,9 @@ export const BEAST_SPECS: Record<BeastId, BeastSpec> = {
     bgTint: 'rgba(42, 34, 108, 0.46)',
     tier: 'hongmeng',
     tierLabel: '鸿蒙圣兽',
-    activeIntervalSec: 9,
+    activeIntervalSec: 12.5,
     activeName: '北冥星涡',
-    activeDesc: '主战每 9 秒掀动归墟星涡牵引妖潮并引爆虚空震荡',
+    activeDesc: '主战每 12.5 秒掀动归墟星涡牵引妖潮并引爆虚空震荡',
     auraName: '扶摇九万',
     formatAuraAtStar: (star) => {
       const a = getBeastAuraStats('void_kunpeng', star);
@@ -296,9 +296,9 @@ export const BEAST_SPECS: Record<BeastId, BeastSpec> = {
     bgTint: 'rgba(92, 58, 18, 0.44)',
     tier: 'heaven',
     tierLabel: '天阶神兽',
-    activeIntervalSec: 9,
+    activeIntervalSec: 12.5,
     activeName: '五岳镇山震',
-    activeDesc: '主战每 9 秒以土系重震眩晕妖潮克雷破盾，并回复护山大阵 5% 气血',
+    activeDesc: '主战每 12.5 秒以土系重震眩晕妖潮克雷破盾，并回复护山大阵 5% 气血',
     auraName: '昆仑镇岳',
     formatAuraAtStar: (star) => {
       const a = getBeastAuraStats('earth_xuanwu', star);
@@ -314,9 +314,9 @@ export const BEAST_SPECS: Record<BeastId, BeastSpec> = {
     bgTint: 'rgba(13, 86, 82, 0.46)',
     tier: 'hongmeng',
     tierLabel: '鸿蒙圣兽',
-    activeIntervalSec: 7.5,
+    activeIntervalSec: 10.5,
     activeName: '青霄风雷吟',
-    activeDesc: '主战每 7.5 秒呼唤风雷龙吟贯穿全场并引爆极寒超导与感电',
+    activeDesc: '主战每 10.5 秒呼唤风雷龙吟贯穿全场并引爆极寒超导与感电',
     auraName: '真龙天威',
     formatAuraAtStar: (star) => {
       const a = getBeastAuraStats('azure_dragon', star);

@@ -77,8 +77,8 @@ const SLASH_FRAG = /* glsl */ `
     vec4 tex = texture2D(uMap, vUv);
     float alpha = tex.a * vMeta.z;
     if (alpha < 0.01) discard;
-    float hotCore = smoothstep(0.55, 0.98, tex.r);
-    vec3 col = mix(vColor * tex.rgb, vec3(1.0, 0.99, 0.92), hotCore * 0.48) * vMeta.y;
+    float hotCore = smoothstep(0.68, 0.98, tex.r);
+    vec3 col = mix(vColor * tex.rgb * 1.24, vec3(1.16, 1.08, 0.88), hotCore * 0.42) * vMeta.y;
     gl_FragColor = vec4(col, alpha);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -374,9 +374,10 @@ const FLIPBOOK_FRAG = /* glsl */ `
     float alpha = tex.a * vFrameData.y;
     if (alpha < 0.015) discard;
 
-    // Preserve hand-painted Crimson Lotus / Glacial Crystal RGB richness while harmonizing with element tint
-    vec3 tint = mix(vec3(1.0), vColor, 0.42);
-    vec3 col = tex.rgb * tint * 1.24 * vFrameData.z;
+    // Preserve hand-painted Dunhuang Mineral RGB richness with crisp contrast over dark-ink slate
+    vec3 tint = mix(vec3(1.0), vColor, 0.56);
+    float lum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
+    vec3 col = tex.rgb * tint * (1.16 + smoothstep(0.55, 0.98, lum) * 0.34) * vFrameData.z;
     gl_FragColor = vec4(col, alpha);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
